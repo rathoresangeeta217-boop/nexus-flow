@@ -8,8 +8,9 @@ import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { deletePurchase } from '../lib/purchases';
 import { getAllVendorPayments, deleteVendorPaymentRecord, subscribeToVendorPayments, VendorPaymentRecord } from '../lib/vendorPayments';
-import { subscribeToOrders, Order } from '../lib/orders';
+import { subscribeToOrders, Order, filterOrdersForUser, isSalesExecutiveUser } from '../lib/orders';
 import { subscribeToPurchases, Purchase } from '../lib/purchases';
+import { useAuth } from '../contexts/AuthContext';
 import { PaymentManagementModal } from '../components/PaymentManagementModal';
 import { VendorPaymentModal } from '../components/VendorPaymentModal';
 import { ProjectVendorSummaryModal } from '../components/ProjectVendorSummaryModal';
@@ -137,9 +138,11 @@ import { BASELINE_ORDERS } from '../lib/ordersCache';
 import { BASELINE_PAYMENTS } from '../lib/paymentsCache';
 
 export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
+  const { user, profile } = useAuth();
+  const isSalesExec = isSalesExecutiveUser(profile, user);
   const [activeTab, setActiveTab] = useState<'customer' | 'vendor'>('customer');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilterType>('all');
-  const [orders, setOrders] = useState<Order[]>(BASELINE_ORDERS);
+  const [orders, setOrders] = useState<Order[]>(() => filterOrdersForUser(BASELINE_ORDERS, profile, user));
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   
   const [customerPayments, setCustomerPayments] = useState<PaymentRecord[]>(BASELINE_PAYMENTS);
@@ -183,7 +186,7 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
               id: doc.data().id || doc.id, 
               docId: doc.id 
             } as Order));
-            setOrders(rawOrders);
+            setOrders(filterOrdersForUser(rawOrders, profile, user));
           }
         }
       } catch (e: any) {
@@ -196,9 +199,8 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
     loadInitialFallback();
 
     const unsubOrders = subscribeToOrders((fetchedOrders) => {
-      if (fetchedOrders && fetchedOrders.length > 0) {
-        setOrders(fetchedOrders);
-      }
+      if (!isMounted) return;
+      setOrders(filterOrdersForUser(fetchedOrders || [], profile, user));
     });
     const unsubPurchases = subscribeToPurchases((fetchedPurchases) => {
       if (fetchedPurchases && fetchedPurchases.length > 0) {
@@ -237,7 +239,7 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
       unsubVendPayments();
       window.removeEventListener('payments-updated', onPaymentsUpdated);
     };
-  }, []);
+  }, [profile?.uid, profile?.role, user?.uid]);
 
   const aggregatedProjects = useMemo(() => {
     const projectGroups: Record<string, any> = {};
@@ -309,8 +311,9 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
   // Synthesize effective orders list combining orders and payment records so zero payments are ever missed
   const effectiveOrders = useMemo(() => {
     const map = new Map<string, Order>();
+    const scopedOrders = filterOrdersForUser(orders, profile, user);
     
-    orders.forEach(o => {
+    scopedOrders.forEach(o => {
       let cust = (o.customer || '').trim();
       if (!cust || cust.toLowerCase() === 'customer') {
         const resolved = getKnownCustomerForOrderId(o.id, o.amount) || getKnownCustomerForOrderId(o.docId, o.amount);
@@ -337,7 +340,7 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
         }
       }
 
-      if (!exists) {
+      if (!exists && !isSalesExec) {
         let resolvedCustomer = (p.customer || '').trim();
         if (!resolvedCustomer || resolvedCustomer.toLowerCase() === 'customer') {
           if (p.orderId.includes(' - ')) {
@@ -372,7 +375,7 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
     });
 
     return Array.from(new Map(Array.from(map.values()).map(o => [o.id || o.docId, o])).values());
-  }, [orders, customerPayments]);
+  }, [orders, customerPayments, profile, user, isSalesExec]);
 
   // Overall metrics and counts for Customer orders
   const customerMetrics = useMemo(() => {
@@ -592,7 +595,7 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
         const paymentsData: any[] = [];
         const historyData: any[] = [];
         
-        orders.forEach(order => {
+        effectiveOrders.forEach(order => {
           const paymentRecord = allPayments.find(p => p.orderId === order.id);
           if (paymentRecord && paymentRecord.phases && paymentRecord.phases.length > 0) {
             paymentRecord.phases.forEach((phase, index) => {

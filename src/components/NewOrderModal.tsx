@@ -17,7 +17,7 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
   const [extractError, setExtractError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [formData, setFormData] = useState({
-    employeeName: '',
+    employeeName: employeeName || '',
     orderDate: new Date().toISOString().split('T')[0],
     customerName: '',
     companyName: '',
@@ -176,6 +176,15 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
   };
 
   useEffect(() => {
+    if (isOpen && employeeName) {
+      setFormData(prev => ({
+        ...prev,
+        employeeName
+      }));
+    }
+  }, [isOpen, employeeName]);
+
+  useEffect(() => {
     if (isOpen && fileName && fileData) {
       parseOrder();
     } else if (!isOpen) {
@@ -232,6 +241,7 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
       if (onAddOrder) {
         await onAddOrder({
           ...formData,
+          employeeName: formData.employeeName || employeeName || '',
           products: parsedProducts,
           quotationFileName: fileName,
           poFileName: poFile?.name,

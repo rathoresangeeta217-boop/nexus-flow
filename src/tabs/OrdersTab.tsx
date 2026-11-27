@@ -31,7 +31,7 @@ import { Badge } from '../components/Badge';
 import { NewOrderModal } from '../components/NewOrderModal';
 import { OrderDetailsModal } from '../components/OrderDetailsModal';
 import { UploadDrawingChecklistModal } from '../components/UploadDrawingChecklistModal';
-import { subscribeToOrders, saveOrder, deleteOrder, resetOrderToPendingDispatch, Order, getOverdueUnconfirmedDispatches } from '../lib/orders';
+import { subscribeToOrders, saveOrder, deleteOrder, resetOrderToPendingDispatch, Order, getOverdueUnconfirmedDispatches, filterOrdersForUser, isSalesExecutiveUser, getCanonicalSalespersonName } from '../lib/orders';
 import { BASELINE_ORDERS } from '../lib/ordersCache';
 import { useAuth } from '../contexts/AuthContext';
 import { saveOrderFiles } from '../lib/fileStorage';
@@ -39,11 +39,13 @@ import { generatePaymentReminderPDF } from '../lib/pdfHelper';
 import { getPaymentForOrder } from '../lib/payments';
 
 export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
-  const { profile } = useAuth();
-  const canResetOrder = !profile || profile.role !== 'sales_executive';
+  const { user, profile } = useAuth();
+  const isSalesExec = isSalesExecutiveUser(profile, user);
+  const canonicalSalesperson = getCanonicalSalespersonName(profile, user);
+  const canResetOrder = !isSalesExec;
   const [orderPendingReset, setOrderPendingReset] = useState<Order | null>(null);
   const [isResettingOrder, setIsResettingOrder] = useState(false);
-  const [orders, setOrders] = useState<Order[]>(BASELINE_ORDERS);
+  const [orders, setOrders] = useState<Order[]>(() => filterOrdersForUser(BASELINE_ORDERS, profile, user));
   const [isLoading, setIsLoading] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [dateFilter, setDateFilter] = useState('all');
@@ -82,13 +84,12 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
 
     const unsubscribe = subscribeToOrders((fetchedOrders) => {
       if (!isMounted) return;
-      if (fetchedOrders && fetchedOrders.length > 0) {
-        setOrders(fetchedOrders);
-      }
+      const scoped = filterOrdersForUser(fetchedOrders || [], profile, user);
+      setOrders(scoped);
       setIsLoading(false);
       setSelectedOrder(current => {
         if (!current) return null;
-        return fetchedOrders.find(o => o.id === current.id || o.docId === current.docId) || current;
+        return scoped.find(o => o.id === current.id || o.docId === current.docId) || null;
       });
     });
 
@@ -96,9 +97,10 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
       isMounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [profile?.uid, profile?.role, user?.uid]);
 
-  const overdueDispatches = getOverdueUnconfirmedDispatches(orders);
+  const visibleOrders = filterOrdersForUser(orders, profile, user);
+  const overdueDispatches = getOverdueUnconfirmedDispatches(visibleOrders);
 
   const handleNewOrderClick = () => {
     if (overdueDispatches.length > 0) {
@@ -110,6 +112,9 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
         `You cannot schedule any new order until dispatch is confirmed for Order #${overdue.id}.`
       );
       return;
+    }
+    if (isSalesExec && canonicalSalesperson) {
+      setSelectedEmployee(canonicalSalesperson);
     }
     setIsEmployeeModalOpen(true);
   };
@@ -181,7 +186,7 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
       profile?.role === 'super_admin'
     );
 
-    const overdueDispatches = getOverdueUnconfirmedDispatches(orders);
+    const overdueDispatches = getOverdueUnconfirmedDispatches(visibleOrders);
     if (overdueDispatches.length > 0 && !isAnshuman) {
       const overdue = overdueDispatches[0];
       alert(
@@ -195,6 +200,9 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
 
     // Extract file data to avoid Firebase size limits
     const { poFileData, drawingFileData, checklistFileData, ...orderDetails } = newOrder;
+    const assignedEmployee = isSalesExec
+      ? (canonicalSalesperson || profile?.displayName || orderDetails.employeeName || selectedEmployee || '')
+      : (orderDetails.employeeName || selectedEmployee || '');
 
     const orderData: Order = {
       id: `ORD-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`,
@@ -203,9 +211,11 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
       date: orderDetails.orderDate ? new Date(orderDetails.orderDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
       status: 'New Order',
       items: Number(orderDetails.totalItems) || 0,
+      employee: assignedEmployee,
       createdAt: new Date().toISOString(),
       details: {
         ...orderDetails,
+        employeeName: assignedEmployee,
       }
     };
     
@@ -269,11 +279,14 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
     }
   };
 
-  const uniqueSalesPersons = Array.from(new Set(orders.map(o => o.details?.employeeName).filter(Boolean))).sort();
+  const uniqueSalesPersons = Array.from(
+    new Set(visibleOrders.map(o => o.details?.employeeName || o.employee).filter(Boolean))
+  ).sort();
 
-  const filteredOrders = orders.filter(order => {
-    if (salespersonFilter !== 'all') {
-      if (order.details?.employeeName !== salespersonFilter) {
+  const filteredOrders = visibleOrders.filter(order => {
+    if (!isSalesExec && salespersonFilter !== 'all') {
+      const orderEmp = order.details?.employeeName || order.employee || '';
+      if (orderEmp !== salespersonFilter) {
         return false;
       }
     }
@@ -330,7 +343,9 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
       const matchesId = order.id?.toLowerCase().includes(q) || order.docId?.toLowerCase().includes(q);
       const matchesCustomer = order.customer?.toLowerCase().includes(q);
       const matchesProject = order.project?.toLowerCase().includes(q);
-      const matchesEmployee = order.employee?.toLowerCase().includes(q);
+      const matchesEmployee =
+        order.employee?.toLowerCase().includes(q) ||
+        order.details?.employeeName?.toLowerCase().includes(q);
       if (!matchesId && !matchesCustomer && !matchesProject && !matchesEmployee) return false;
     }
     
@@ -468,17 +483,31 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
             </div>
             <div className="p-6 space-y-4">
               <label className="block text-sm font-semibold text-slate-700">Employee Name</label>
-              <select 
-                value={selectedEmployee}
-                onChange={(e) => setSelectedEmployee(e.target.value)}
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
-              >
-                <option value="" disabled>Select an employee</option>
-                <option value="Khushboo Modi">Khushboo Modi</option>
-                <option value="Abhilasha verma">Abhilasha verma</option>
-                <option value="Anshuman Singh">Anshuman Singh</option>
-                <option value="Bhawna Khandelwal">Bhawna Khandelwal</option>
-              </select>
+              {isSalesExec ? (
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={selectedEmployee || canonicalSalesperson || profile?.displayName || ''}
+                    className="w-full px-4 py-2 border border-slate-200 bg-slate-50 text-slate-800 font-semibold rounded-lg outline-none cursor-not-allowed"
+                  />
+                  <p className="text-xs text-slate-500">
+                    Orders you upload are automatically assigned to your account.
+                  </p>
+                </div>
+              ) : (
+                <select 
+                  value={selectedEmployee}
+                  onChange={(e) => setSelectedEmployee(e.target.value)}
+                  className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                >
+                  <option value="" disabled>Select an employee</option>
+                  <option value="Khushboo Modi">Khushboo Modi</option>
+                  <option value="Abhilasha verma">Abhilasha verma</option>
+                  <option value="Anshuman Singh">Anshuman Singh</option>
+                  <option value="Bhawna Khandelwal">Bhawna Khandelwal</option>
+                </select>
+              )}
             </div>
             <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-3 bg-slate-50">
               <button
@@ -757,16 +786,22 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
                 />
               </div>
             )}
-            <select 
-              value={salespersonFilter}
-              onChange={(e) => setSalespersonFilter(e.target.value)}
-              className="px-2.5 sm:px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer flex-1 sm:flex-none min-h-[36px]"
-            >
-              <option value="all">All Salespersons</option>
-              {uniqueSalesPersons.map((sp) => (
-                <option key={sp as string} value={sp as string}>{sp}</option>
-              ))}
-            </select>
+            {isSalesExec ? (
+              <div className="px-3 py-1.5 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-semibold flex items-center min-h-[36px]">
+                My Orders: {profile?.displayName || canonicalSalesperson}
+              </div>
+            ) : (
+              <select 
+                value={salespersonFilter}
+                onChange={(e) => setSalespersonFilter(e.target.value)}
+                className="px-2.5 sm:px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer flex-1 sm:flex-none min-h-[36px]"
+              >
+                <option value="all">All Salespersons</option>
+                {uniqueSalesPersons.map((sp) => (
+                  <option key={sp as string} value={sp as string}>{sp}</option>
+                ))}
+              </select>
+            )}
             <select 
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}

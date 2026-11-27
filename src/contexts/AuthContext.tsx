@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { User, onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
-import { UserProfile, getUserProfile, createUserProfile } from '../lib/users';
+import { UserProfile, getUserProfile, createUserProfile, resolveDefaultUserIdentity } from '../lib/users';
 
 interface AuthContextType {
   user: User | null;
@@ -46,39 +46,33 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           );
 
           let p = await Promise.race([fetchPromise, timeoutPromise]);
-          
-          const userEmail = (currentUser.email || '').toLowerCase();
-          const userName = (currentUser.displayName || '').toLowerCase();
-          const isBhawna = userEmail.includes('bhawna') || userName.includes('bhawna');
-          const isAnshuman = userEmail.includes('anshuman') || userName.includes('anshuman');
-          const isNidhi = userEmail.includes('nidhi') || userName.includes('nidhi');
-
-          const isSuperAdmin = userEmail === 'marketing.srkmodular@gmail.com' || 
-                               userEmail === 'rathoresangeeta217@gmail.com' || 
-                               isBhawna ||
-                               isAnshuman;
-          const isAdmin = isSuperAdmin || userEmail === 'nidhi@srkmodular.com' || isNidhi;
+          const {
+            defaultRole,
+            defaultName,
+            isKnownSuperAdmin,
+            isKnownAdmin,
+            isKnownSalesExec
+          } = resolveDefaultUserIdentity(currentUser.email, p?.displayName || currentUser.displayName);
 
           if (p) {
-            if (isSuperAdmin && p.role !== 'super_admin') {
+            if (isKnownSuperAdmin && p.role !== 'super_admin') {
               p = { ...p, role: 'super_admin' };
-            } else if (isAdmin && p.role !== 'admin' && p.role !== 'super_admin') {
+            } else if (isKnownAdmin && p.role !== 'admin' && p.role !== 'super_admin') {
               p = { ...p, role: 'admin' };
+            } else if (
+              isKnownSalesExec &&
+              p.role !== 'sales_executive' &&
+              p.role !== 'admin' &&
+              p.role !== 'super_admin'
+            ) {
+              p = { ...p, role: 'sales_executive' };
             }
           } else {
-            const defaultName = isBhawna 
-              ? 'Bhawna Khandelwal' 
-              : isAnshuman 
-              ? 'Anshuman Singh' 
-              : isNidhi 
-              ? 'Nidhi Sharma' 
-              : 'SRK Administrator';
-
             const pData: UserProfile = {
               uid: currentUser.uid,
               email: currentUser.email || '',
               displayName: currentUser.displayName || defaultName,
-              role: isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'employee',
+              role: defaultRole,
               isActive: true,
             };
             try {
@@ -91,27 +85,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           setProfile(p);
         } catch (err: any) {
           console.warn("Error fetching/creating profile", err);
-          const userEmail = (currentUser.email || '').toLowerCase();
-          const userName = (currentUser.displayName || '').toLowerCase();
-          const isBhawna = userEmail.includes('bhawna') || userName.includes('bhawna');
-          const isAnshuman = userEmail.includes('anshuman') || userName.includes('anshuman');
-          const isNidhi = userEmail.includes('nidhi') || userName.includes('nidhi');
-          const isSuperAdmin = userEmail === 'marketing.srkmodular@gmail.com' || userEmail === 'rathoresangeeta217@gmail.com' || isBhawna || isAnshuman;
-          const isAdmin = isSuperAdmin || userEmail === 'nidhi@srkmodular.com' || isNidhi;
-
-          const defaultName = isBhawna 
-            ? 'Bhawna Khandelwal' 
-            : isAnshuman 
-            ? 'Anshuman Singh' 
-            : isNidhi 
-            ? 'Nidhi Sharma' 
-            : 'SRK Administrator';
+          const { defaultRole, defaultName } = resolveDefaultUserIdentity(
+            currentUser.email,
+            currentUser.displayName
+          );
 
           setProfile({
             uid: currentUser.uid,
             email: currentUser.email || '',
             displayName: currentUser.displayName || defaultName,
-            role: isSuperAdmin ? 'super_admin' : isAdmin ? 'admin' : 'employee',
+            role: defaultRole,
             isActive: true,
           });
         }

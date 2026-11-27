@@ -325,22 +325,193 @@ export const deleteOrder = async (docId: string) => {
   }
 };
 
+export interface OrderViewerProfile {
+  uid?: string | null;
+  email?: string | null;
+  displayName?: string | null;
+  role?: string | null;
+}
+
+export interface OrderViewerAuthUser {
+  uid?: string | null;
+  email?: string | null;
+  displayName?: string | null;
+}
+
+const normalizeSalespersonKey = (raw: string): string => {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.includes('khushboo') || cleaned.includes('khushbu') || cleaned.includes('khuhboo')) {
+    return 'khushboo';
+  }
+  if (cleaned.includes('abhilasha')) {
+    return 'abhilasha';
+  }
+  return cleaned;
+};
+
+export const isAdminOrSuperAdmin = (
+  profile?: OrderViewerProfile | null,
+  firebaseUser?: OrderViewerAuthUser | null
+): boolean => {
+  const role = (profile?.role || '').toLowerCase().trim();
+  if (role === 'super_admin' || role === 'admin') return true;
+  if (role === 'sales_executive') return false;
+
+  const email = (profile?.email || firebaseUser?.email || '').toLowerCase().trim();
+  const name = (profile?.displayName || firebaseUser?.displayName || '').toLowerCase().trim();
+
+  if (!email && !name) return false;
+
+  return (
+    email === 'marketing.srkmodular@gmail.com' ||
+    email === 'rathoresangeeta217@gmail.com' ||
+    email === 'nidhi@srkmodular.com' ||
+    email.includes('bhawna') ||
+    email.includes('bmethi') ||
+    email.includes('anshuman') ||
+    email.includes('deepak') ||
+    email.includes('nidhi') ||
+    email.includes('mahesh') ||
+    name.includes('bhawna') ||
+    name.includes('anshuman') ||
+    name.includes('deepak') ||
+    name.includes('nidhi') ||
+    name.includes('mahesh')
+  );
+};
+
+export const isSalesExecutiveUser = (
+  profile?: OrderViewerProfile | null,
+  firebaseUser?: OrderViewerAuthUser | null
+): boolean => {
+  if (isAdminOrSuperAdmin(profile, firebaseUser)) return false;
+  const role = (profile?.role || '').toLowerCase().trim();
+  if (role === 'sales_executive') return true;
+
+  const combined = `${profile?.email || ''} ${profile?.displayName || ''} ${firebaseUser?.email || ''} ${firebaseUser?.displayName || ''}`.toLowerCase();
+  return (
+    combined.includes('khushboo') ||
+    combined.includes('khushbu') ||
+    combined.includes('khuhboo') ||
+    combined.includes('abhilasha')
+  );
+};
+
+export const getCanonicalSalespersonName = (
+  profile?: OrderViewerProfile | null,
+  firebaseUser?: OrderViewerAuthUser | null
+): string => {
+  const combined = `${profile?.email || ''} ${profile?.displayName || ''} ${firebaseUser?.email || ''} ${firebaseUser?.displayName || ''}`.toLowerCase();
+  if (combined.includes('khushboo') || combined.includes('khushbu') || combined.includes('khuhboo')) {
+    return 'Khushboo Modi';
+  }
+  if (combined.includes('abhilasha')) {
+    return 'Abhilasha verma';
+  }
+  return (profile?.displayName || firebaseUser?.displayName || '').trim();
+};
+
+export const doesOrderBelongToSalesperson = (
+  order: Order,
+  profile?: OrderViewerProfile | null,
+  firebaseUser?: OrderViewerAuthUser | null
+): boolean => {
+  const rawEmp = (order.details?.employeeName || order.employee || '').trim();
+  if (!rawEmp) return false;
+
+  const empLower = rawEmp.toLowerCase();
+  const empKey = normalizeSalespersonKey(rawEmp);
+  const empFirst = empLower.split(/\s+/)[0] || '';
+
+  const email = (profile?.email || firebaseUser?.email || '').toLowerCase().trim();
+  const emailLocal = (email.split('@')[0] || '').replace(/[^a-z0-9]/g, '');
+
+  const candidates = [
+    profile?.displayName,
+    firebaseUser?.displayName,
+    emailLocal
+  ]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .map(v => v.toLowerCase().trim());
+
+  if (candidates.length === 0) return false;
+
+  for (const cand of candidates) {
+    const candKey = normalizeSalespersonKey(cand);
+    if ((candKey === 'khushboo' || candKey === 'abhilasha') && empKey === candKey) {
+      return true;
+    }
+
+    if (empLower === cand || empLower.includes(cand) || cand.includes(empLower)) {
+      return true;
+    }
+
+    const candFirst = cand.split(/\s+/)[0] || '';
+    if (
+      empFirst.length >= 3 &&
+      candFirst.length >= 3 &&
+      (empFirst === candFirst || empFirst.startsWith(candFirst) || candFirst.startsWith(empFirst))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+export const filterOrdersForUser = (
+  orders: Order[],
+  profile?: OrderViewerProfile | null,
+  firebaseUser?: OrderViewerAuthUser | null
+): Order[] => {
+  if (isAdminOrSuperAdmin(profile, firebaseUser)) {
+    return orders;
+  }
+  if (isSalesExecutiveUser(profile, firebaseUser)) {
+    return orders.filter(order => doesOrderBelongToSalesperson(order, profile, firebaseUser));
+  }
+  return orders;
+};
+
 export const subscribeToOrders = (callback: (orders: Order[]) => void) => {
   const q = query(getOrdersCollection());
   let lastDocs: any[] | null = null;
-  let currentProfile: any = null;
+  let currentProfile: OrderViewerProfile | null = null;
+  let profileResolved = !auth.currentUser;
+  let isUnsubscribed = false;
 
-  // Immediately load cached orders so user never sees 0 orders on mount or reload!
-  getCachedOrders().then(cached => {
-    if (cached && cached.length > 0 && !lastDocs) {
-      callback(cached);
+  const canDeliverWithCurrentIdentity = () => {
+    if (profileResolved) return true;
+    if (!auth.currentUser) return true;
+    return isAdminOrSuperAdmin(currentProfile, auth.currentUser) || isSalesExecutiveUser(currentProfile, auth.currentUser);
+  };
+
+  const applyFilter = (orders: Order[]) => filterOrdersForUser(orders, currentProfile, auth.currentUser);
+
+  const deliverCached = async () => {
+    try {
+      const cached = await getCachedOrders();
+      if (!isUnsubscribed && cached && !lastDocs && canDeliverWithCurrentIdentity()) {
+        callback(applyFilter(cached));
+      }
+    } catch (e) {
+      console.warn("Initial cache fetch notice:", e);
     }
-  }).catch(e => console.warn("Initial cache fetch notice:", e));
+  };
+
+  // Immediately deliver filtered cached orders when user role is already known
+  deliverCached();
 
   const processAndDeliver = () => {
-    if (!lastDocs) return;
+    if (isUnsubscribed) return;
+    if (!canDeliverWithCurrentIdentity()) return;
+    if (!lastDocs) {
+      deliverCached();
+      return;
+    }
 
-    let orders = lastDocs.map(doc => ({
+    const orders = lastDocs.map(doc => ({
       ...doc.data(),
       id: doc.data().id || doc.id,
       docId: doc.id
@@ -363,53 +534,12 @@ export const subscribeToOrders = (callback: (orders: Order[]) => void) => {
       setCachedOrders(orders);
     }
 
-    const userEmail = (auth.currentUser?.email || '').toLowerCase().trim();
-    const userName = (auth.currentUser?.displayName || '').toLowerCase().trim();
-
-    const isBhawna = userEmail.includes('bhawna') || userName.includes('bhawna');
-    const isAnshuman = userEmail.includes('anshuman') || userName.includes('anshuman');
-    const isNidhi = userEmail.includes('nidhi') || userName.includes('nidhi');
-
-    const isSuperOrAdmin = !auth.currentUser ||
-                           userEmail.includes('marketing') ||
-                           userEmail.includes('srk') ||
-                           userEmail.includes('rathore') ||
-                           userEmail.includes('admin') ||
-                           isBhawna ||
-                           isAnshuman ||
-                           isNidhi ||
-                           !currentProfile ||
-                           !currentProfile.role ||
-                           currentProfile.role === 'super_admin' ||
-                           currentProfile.role === 'admin' ||
-                           currentProfile.role === 'employee' ||
-                           currentProfile.role === 'management' ||
-                           currentProfile.role !== 'sales_executive';
-
-    // Filter orders ONLY for strictly configured sales executive accounts
-    if (!isSuperOrAdmin && currentProfile && currentProfile.role === 'sales_executive') {
-      const profileName = (currentProfile.displayName || '').toLowerCase().trim();
-      if (profileName) {
-        orders = orders.filter(order => {
-          const empName = (order.details?.employeeName || '').toLowerCase().trim();
-          if (!empName) return true; // Show unassigned orders
-          
-          const empFirstName = empName.split(' ')[0];
-          const profileFirstName = profileName.split(' ')[0];
-          
-          return empName === profileName || 
-                 profileName.includes(empName) || 
-                 empName.includes(profileName) ||
-                 (empFirstName && profileFirstName && empFirstName === profileFirstName);
-        });
-      }
-    }
-    
-    callback(orders);
+    callback(applyFilter(orders));
   };
 
   // Execute an immediate getDocs query
   getDocs(q).then((snapshot) => {
+    if (isUnsubscribed) return;
     if (!lastDocs || lastDocs.length === 0) {
       if (!snapshot.empty) {
         lastDocs = snapshot.docs;
@@ -426,35 +556,43 @@ export const subscribeToOrders = (callback: (orders: Order[]) => void) => {
   });
 
   const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    if (isUnsubscribed) return;
     if (user) {
       try {
         const { getUserProfile } = await import('./users');
-        currentProfile = await getUserProfile(user.uid);
+        const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 2500));
+        currentProfile = await Promise.race([getUserProfile(user.uid), timeoutPromise]);
       } catch (err) {
         console.warn('Profile fetch error in subscribeToOrders:', err);
       }
     } else {
       currentProfile = null;
     }
+    profileResolved = true;
     processAndDeliver();
   });
 
   const unsubSnapshot = onSnapshot(q, (snapshot) => {
+    if (isUnsubscribed) return;
     lastDocs = snapshot.docs;
     processAndDeliver();
   }, async (error) => {
+    if (isUnsubscribed) return;
     console.warn("Error fetching orders snapshot:", error);
     if (error?.message?.includes('Quota') || (error as any)?.code === 'resource-exhausted') {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: error.message } }));
       }
     }
-    // Deliver cached orders on error instead of empty array!
+    // Deliver role-filtered cached orders on error instead of leaking all orders
     const cached = await getCachedOrders();
-    callback(cached);
+    if (!isUnsubscribed && canDeliverWithCurrentIdentity()) {
+      callback(applyFilter(cached));
+    }
   });
 
   return () => {
+    isUnsubscribed = true;
     unsubAuth();
     unsubSnapshot();
   };
