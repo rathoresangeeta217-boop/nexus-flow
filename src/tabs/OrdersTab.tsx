@@ -31,7 +31,7 @@ import { Badge } from '../components/Badge';
 import { NewOrderModal } from '../components/NewOrderModal';
 import { OrderDetailsModal } from '../components/OrderDetailsModal';
 import { UploadDrawingChecklistModal } from '../components/UploadDrawingChecklistModal';
-import { subscribeToOrders, saveOrder, deleteOrder, resetOrderToPendingDispatch, Order, getOverdueUnconfirmedDispatches, filterOrdersForUser, isSalesExecutiveUser, getCanonicalSalespersonName } from '../lib/orders';
+import { subscribeToOrders, saveOrder, deleteOrder, resetOrderToPendingDispatch, Order, filterOrdersForUser, isSalesExecutiveUser, getCanonicalSalespersonName } from '../lib/orders';
 import { BASELINE_ORDERS } from '../lib/ordersCache';
 import { useAuth } from '../contexts/AuthContext';
 import { saveOrderFiles } from '../lib/fileStorage';
@@ -100,19 +100,8 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
   }, [profile?.uid, profile?.role, user?.uid]);
 
   const visibleOrders = filterOrdersForUser(orders, profile, user);
-  const overdueDispatches = getOverdueUnconfirmedDispatches(visibleOrders);
 
   const handleNewOrderClick = () => {
-    if (overdueDispatches.length > 0) {
-      const overdue = overdueDispatches[0];
-      alert(
-        `❌ NEW ORDER SCHEDULING BLOCKED!\n\n` +
-        `Term Enforcement: It is compulsory to confirm dispatch within 2 days of Delivery Challan creation or Scheduled Dispatch.\n\n` +
-        `Order #${overdue.id} (${overdue.customer}) has an unconfirmed delivery challan / scheduled dispatch created over 2 days ago.\n\n` +
-        `You cannot schedule any new order until dispatch is confirmed for Order #${overdue.id}.`
-      );
-      return;
-    }
     if (isSalesExec && canonicalSalesperson) {
       setSelectedEmployee(canonicalSalesperson);
     }
@@ -180,24 +169,6 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
   };
 
   const handleAddOrder = async (newOrder: any) => {
-    const isAnshuman = Boolean(
-      profile?.displayName?.toLowerCase().includes('anshuman') || 
-      profile?.email?.toLowerCase().includes('anshuman') ||
-      profile?.role === 'super_admin'
-    );
-
-    const overdueDispatches = getOverdueUnconfirmedDispatches(visibleOrders);
-    if (overdueDispatches.length > 0 && !isAnshuman) {
-      const overdue = overdueDispatches[0];
-      alert(
-        `❌ NEW ORDER CREATION BLOCKED!\n\n` +
-        `Term Enforcement: It is compulsory to confirm dispatch within 2 days of Delivery Challan creation or Scheduled Dispatch.\n\n` +
-        `Order #${overdue.id} (${overdue.customer}) has an unconfirmed delivery challan / scheduled dispatch created over 2 days ago.\n\n` +
-        `You cannot create any new order until dispatch is confirmed for Order #${overdue.id}.`
-      );
-      return;
-    }
-
     // Extract file data to avoid Firebase size limits
     const { poFileData, drawingFileData, checklistFileData, ...orderDetails } = newOrder;
     const assignedEmployee = isSalesExec
@@ -580,31 +551,6 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
           >
             Upgrade in Firebase Console
           </a>
-        </div>
-      )}
-
-      {/* Overdue Dispatch Confirmation Compulsory Term Banner */}
-      {overdueDispatches.length > 0 && (
-        <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 font-bold">
-              <AlertTriangle className="w-5 h-5 animate-bounce" />
-            </div>
-            <div>
-              <h4 className="font-extrabold text-sm text-rose-900 flex items-center gap-2">
-                <span>⚠️ COMPULSORY DISPATCH CONFIRMATION OVERDUE ({overdueDispatches.length})</span>
-              </h4>
-              <p className="text-xs text-rose-800 font-semibold mt-0.5">
-                Term Violation: Delivery Challan or Scheduled Dispatch created over 2 days ago requires confirmation. <strong>Scheduling new orders is BLOCKED</strong> until dispatch is confirmed for Order #{overdueDispatches[0].id} ({overdueDispatches[0].customer}).
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={() => setSelectedOrder(overdueDispatches[0])}
-            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition-all shrink-0 cursor-pointer shadow-sm"
-          >
-            Confirm Order #{overdueDispatches[0].id}
-          </button>
         </div>
       )}
 

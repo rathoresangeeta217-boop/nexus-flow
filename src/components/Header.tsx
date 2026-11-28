@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Bell, Search, Menu, Package, X, LogOut, ShieldCheck, ChevronDown } from 'lucide-react';
 import { TabName } from '../types';
 import { useAuth } from '../contexts/AuthContext';
-import { subscribeToOrders, Order, getOverdueUnconfirmedDispatches } from '../lib/orders';
+import { subscribeToOrders, Order } from '../lib/orders';
 
 interface HeaderProps {
   activeTab: TabName;
@@ -51,8 +51,7 @@ export function Header({
   }, [showMobileSearch]);
 
   const pendingChallans = orders.filter(o => o.details?.challanApprovalStatus === 'Pending');
-  const overdueDispatches = getOverdueUnconfirmedDispatches(orders);
-  const totalNotifications = pendingChallans.length + overdueDispatches.length;
+  const totalNotifications = pendingChallans.length;
 
   return (
     <header className="bg-white border-b border-slate-200 shrink-0 z-20">
@@ -129,7 +128,7 @@ export function Header({
               onClick={() => setShowNotifications(!showNotifications)}
               className="w-11 h-11 flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl relative transition-colors cursor-pointer"
               aria-label="Notifications"
-              title={overdueDispatches.length > 0 ? `${overdueDispatches.length} dispatch(es) overdue for confirmation (> 2 days)` : 'Notifications'}
+              title="Notifications"
             >
               <Bell className="w-5 h-5" />
               {totalNotifications > 0 && (
@@ -149,27 +148,6 @@ export function Header({
                   </span>
                 </div>
                 <div className="max-h-[360px] overflow-y-auto custom-scrollbar">
-                  {overdueDispatches.map(order => (
-                    <div key={`overdue-${order.id}`} className="p-3.5 border-b border-rose-100 bg-rose-50/70 hover:bg-rose-100/70 transition-colors">
-                      <div className="flex gap-2.5">
-                        <div className="w-7 h-7 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0 font-bold text-xs">
-                          !
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-xs font-black text-rose-950">
-                            ⚠️ Dispatch Confirmation Overdue (&gt; 2 Days)
-                          </p>
-                          <p className="text-[11px] text-rose-800 font-bold mt-0.5 truncate">
-                            Order #{order.id} • {order.customer}
-                          </p>
-                          <p className="text-[10px] text-rose-700 mt-0.5">
-                            New order scheduling is blocked until dispatch is confirmed.
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-
                   {pendingChallans.map(order => {
                     const isPartial = order.details?.challanApprovalType?.includes('partial') || (order.details?.challanPartialSummary?.heldBackItems?.length || 0) > 0;
                     return (

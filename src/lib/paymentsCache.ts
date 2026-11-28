@@ -3,6 +3,11 @@ import { PaymentRecord } from './payments';
 
 const PAYMENTS_CACHE_KEY = 'srk_payments_persistent_cache_v2';
 const PAYMENTS_BACKUP_LS_KEY = 'srk_payments_backup_v2';
+const PAYMENTS_LOCAL_OVERRIDES_KEY = 'srk_payments_local_overrides_v1';
+const PAYMENTS_LOCAL_OVERRIDES_LS_KEY = 'srk_payments_local_overrides_ls_v1';
+
+let inMemoryPaymentsCache: PaymentRecord[] | null = null;
+let inMemoryLocalOverrides: Record<string, PaymentRecord> | null = null;
 
 export const BASELINE_PAYMENTS: PaymentRecord[] = [
   {
@@ -2277,11 +2282,33 @@ export const BASELINE_PAYMENTS: PaymentRecord[] = [
   }
 ];
 
+function stripLargeScreenshotsForLS(payments: PaymentRecord[]): PaymentRecord[] {
+  return payments.map(p => ({
+    ...p,
+    phases: (p.phases || []).map(ph => {
+      if (ph.screenshotUrl && ph.screenshotUrl.startsWith('data:') && ph.screenshotUrl.length > 15000) {
+        const { screenshotUrl, ...rest } = ph;
+        return rest;
+      }
+      return ph;
+    })
+  }));
+}
+
+function stripLargeScreenshotsFromRecordForLS(record: PaymentRecord): PaymentRecord {
+  return stripLargeScreenshotsForLS([record])[0];
+}
+
 export async function getCachedPayments(): Promise<PaymentRecord[]> {
+  if (inMemoryPaymentsCache && inMemoryPaymentsCache.length > 0) {
+    return [...inMemoryPaymentsCache];
+  }
+
   try {
     const val = await get(PAYMENTS_CACHE_KEY);
     if (val && Array.isArray(val) && val.length > 0) {
-      return val;
+      inMemoryPaymentsCache = [...val];
+      return [...val];
     }
   } catch (e) {
     console.warn("IndexedDB read error for payments cache:", e);
@@ -2292,15 +2319,21 @@ export async function getCachedPayments(): Promise<PaymentRecord[]> {
       const backup = localStorage.getItem(PAYMENTS_BACKUP_LS_KEY);
       if (backup) {
         const parsed = JSON.parse(backup);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          inMemoryPaymentsCache = [...parsed];
+          return [...parsed];
+        }
       }
     } catch (e) {}
   }
 
-  return BASELINE_PAYMENTS;
+  inMemoryPaymentsCache = [...BASELINE_PAYMENTS];
+  return [...BASELINE_PAYMENTS];
 }
 
 export async function setCachedPayments(payments: PaymentRecord[]): Promise<void> {
+  inMemoryPaymentsCache = [...payments];
+
   try {
     await set(PAYMENTS_CACHE_KEY, payments);
   } catch (e) {
@@ -2310,6 +2343,117 @@ export async function setCachedPayments(payments: PaymentRecord[]): Promise<void
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       localStorage.setItem(PAYMENTS_BACKUP_LS_KEY, JSON.stringify(payments));
+    } catch (e) {
+      try {
+        localStorage.setItem(PAYMENTS_BACKUP_LS_KEY, JSON.stringify(stripLargeScreenshotsForLS(payments)));
+      } catch (e2) {
+        console.warn("localStorage backup write skipped due to quota:", e2);
+      }
+    }
+  }
+}
+
+export async function getLocalPaymentOverrides(): Promise<Record<string, PaymentRecord>> {
+  if (inMemoryLocalOverrides !== null) {
+    return { ...inMemoryLocalOverrides };
+  }
+
+  const merged: Record<string, PaymentRecord> = {};
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = localStorage.getItem(PAYMENTS_LOCAL_OVERRIDES_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          Object.assign(merged, parsed);
+        }
+      }
     } catch (e) {}
+  }
+
+  try {
+    const idbVal = await get(PAYMENTS_LOCAL_OVERRIDES_KEY);
+    if (idbVal && typeof idbVal === 'object') {
+      for (const [k, rec] of Object.entries(idbVal as Record<string, PaymentRecord>)) {
+        const existing = merged[k];
+        const existingTs = existing?._localSavedAt || 0;
+        const incomingTs = rec?._localSavedAt || 0;
+        if (!existing || incomingTs >= existingTs) {
+          merged[k] = rec;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("IndexedDB read error for local payment overrides:", e);
+  }
+
+  inMemoryLocalOverrides = { ...merged };
+  return { ...merged };
+}
+
+export async function upsertLocalPaymentOverride(key: string, record: PaymentRecord): Promise<void> {
+  if (!key) return;
+  const current = inMemoryLocalOverrides !== null
+    ? { ...inMemoryLocalOverrides }
+    : await getLocalPaymentOverrides();
+
+  current[key] = record;
+  inMemoryLocalOverrides = { ...current };
+
+  try {
+    await set(PAYMENTS_LOCAL_OVERRIDES_KEY, current);
+  } catch (e) {
+    console.warn("IndexedDB write error for local payment overrides:", e);
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      localStorage.setItem(PAYMENTS_LOCAL_OVERRIDES_LS_KEY, JSON.stringify(current));
+    } catch (e) {
+      try {
+        const lite: Record<string, PaymentRecord> = {};
+        for (const [k, rec] of Object.entries(current)) {
+          lite[k] = stripLargeScreenshotsFromRecordForLS(rec);
+        }
+        localStorage.setItem(PAYMENTS_LOCAL_OVERRIDES_LS_KEY, JSON.stringify(lite));
+      } catch (e2) {}
+    }
+  }
+}
+
+export async function pruneLocalPaymentOverrides(keysToRemove: string[]): Promise<void> {
+  if (!keysToRemove || keysToRemove.length === 0) return;
+  const current = inMemoryLocalOverrides !== null
+    ? { ...inMemoryLocalOverrides }
+    : await getLocalPaymentOverrides();
+
+  let changed = false;
+  for (const k of keysToRemove) {
+    if (k in current) {
+      delete current[k];
+      changed = true;
+    }
+  }
+  if (!changed) return;
+
+  inMemoryLocalOverrides = { ...current };
+
+  try {
+    await set(PAYMENTS_LOCAL_OVERRIDES_KEY, current);
+  } catch (e) {}
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      localStorage.setItem(PAYMENTS_LOCAL_OVERRIDES_LS_KEY, JSON.stringify(current));
+    } catch (e) {
+      try {
+        const lite: Record<string, PaymentRecord> = {};
+        for (const [k, rec] of Object.entries(current)) {
+          lite[k] = stripLargeScreenshotsFromRecordForLS(rec);
+        }
+        localStorage.setItem(PAYMENTS_LOCAL_OVERRIDES_LS_KEY, JSON.stringify(lite));
+      } catch (e2) {}
+    }
   }
 }

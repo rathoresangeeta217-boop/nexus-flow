@@ -1,6 +1,13 @@
 import { collection, addDoc, getDocs, setDoc, query, updateDoc, doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
-import { getCachedPayments, setCachedPayments, BASELINE_PAYMENTS } from './paymentsCache';
+import {
+  getCachedPayments,
+  setCachedPayments,
+  getLocalPaymentOverrides,
+  upsertLocalPaymentOverride,
+  pruneLocalPaymentOverrides,
+  BASELINE_PAYMENTS
+} from './paymentsCache';
 export { getCachedPayments, setCachedPayments, BASELINE_PAYMENTS };
 
 export interface PaymentPhase {
@@ -100,6 +107,7 @@ export interface PaymentRecord {
   history?: any[];
   rateEditHistory?: RateEditHistoryEntry[];
   updatedAt?: any;
+  _localSavedAt?: number;
 }
 
 const getPaymentsCollection = () => collection(db, 'payments');
@@ -356,6 +364,35 @@ export function mergePhases(existingPhases: PaymentPhase[] = [], incomingPhases:
   return result;
 }
 
+export function getPaymentOrderKey(p: Partial<PaymentRecord>): string {
+  const baseFromOrder = extractOrderBaseId(p.orderId);
+  if (baseFromOrder && baseFromOrder.startsWith('ord-')) return baseFromOrder;
+  const baseFromDoc = extractOrderBaseId(p.docId);
+  if (baseFromDoc && baseFromDoc.startsWith('ord-')) return baseFromDoc;
+  return (baseFromOrder || baseFromDoc || p.orderId || p.docId || '').trim().toLowerCase();
+}
+
+function getRecordTimestampMs(p?: Partial<PaymentRecord> | null): number {
+  if (!p) return 0;
+  let maxMs = typeof p._localSavedAt === 'number' && Number.isFinite(p._localSavedAt) ? p._localSavedAt : 0;
+  const u = p.updatedAt;
+  if (u) {
+    if (typeof u === 'number' && Number.isFinite(u)) {
+      maxMs = Math.max(maxMs, u);
+    } else if (typeof u?.toMillis === 'function') {
+      try {
+        maxMs = Math.max(maxMs, u.toMillis());
+      } catch {}
+    } else if (typeof u?.seconds === 'number') {
+      maxMs = Math.max(maxMs, u.seconds * 1000);
+    } else if (typeof u === 'string') {
+      const parsed = Date.parse(u);
+      if (!Number.isNaN(parsed)) maxMs = Math.max(maxMs, parsed);
+    }
+  }
+  return maxMs;
+}
+
 /**
  * Merges multiple PaymentRecord documents for the same order into a single unified record.
  */
@@ -367,15 +404,19 @@ export function mergePaymentRecords(records: PaymentRecord[]): PaymentRecord {
     return records[0];
   }
 
-  // Sort: prioritize actual firestore docId (not starting with pay_) and records with more received phases
+  // Sort: prioritize most recently saved record first, then more received phases, then real Firestore docId
   const sorted = [...records].sort((a, b) => {
-    const aReal = a.docId && !a.docId.startsWith('pay_') ? 1 : 0;
-    const bReal = b.docId && !b.docId.startsWith('pay_') ? 1 : 0;
-    if (aReal !== bReal) return bReal - aReal;
+    const aTs = getRecordTimestampMs(a);
+    const bTs = getRecordTimestampMs(b);
+    if (aTs !== bTs) return bTs - aTs;
 
     const aRec = (a.phases || []).filter(p => isPhaseReceived(p)).length;
     const bRec = (b.phases || []).filter(p => isPhaseReceived(p)).length;
     if (aRec !== bRec) return bRec - aRec;
+
+    const aReal = a.docId && !a.docId.startsWith('pay_') ? 1 : 0;
+    const bReal = b.docId && !b.docId.startsWith('pay_') ? 1 : 0;
+    if (aReal !== bReal) return bReal - aReal;
 
     const aLen = (a.phases || []).length;
     const bLen = (b.phases || []).length;
@@ -384,10 +425,28 @@ export function mergePaymentRecords(records: PaymentRecord[]): PaymentRecord {
 
   const base = { ...sorted[0] };
   let allPhases: PaymentPhase[] = [...(base.phases || [])];
+  const aliasSet = new Set<string>((base.aliases || []).filter(Boolean));
+  let maxLocalSavedAt = base._localSavedAt || 0;
 
   for (let i = 1; i < sorted.length; i++) {
     const other = sorted[i];
-    allPhases = mergePhases(allPhases, other.phases || []);
+    // IMPORTANT: Keep `allPhases` (from newer/higher-priority record) as the incoming winner over older `other.phases`
+    // If both share the exact same docId and base has an explicit newer _localSavedAt, trust base's phases directly
+    // so edited/removed phases are never overwritten by an older snapshot of the same document.
+    const isOlderVersionOfSameDoc =
+      Boolean(base.docId && other.docId && base.docId === other.docId) &&
+      getRecordTimestampMs(base) > getRecordTimestampMs(other);
+
+    if (!isOlderVersionOfSameDoc) {
+      allPhases = mergePhases(other.phases || [], allPhases);
+    }
+
+    if (other._localSavedAt && other._localSavedAt > maxLocalSavedAt) {
+      maxLocalSavedAt = other._localSavedAt;
+    }
+    (other.aliases || []).forEach(a => {
+      if (a) aliasSet.add(a);
+    });
     if (!base.grandTotal || base.grandTotal === '₹0') base.grandTotal = other.grandTotal;
     if (!base.originalAmount || base.originalAmount === '₹0') base.originalAmount = other.originalAmount;
     if (!base.originalGst || base.originalGst === '₹0') base.originalGst = other.originalGst;
@@ -404,6 +463,13 @@ export function mergePaymentRecords(records: PaymentRecord[]): PaymentRecord {
     base.customer = getKnownCustomerForOrderId(base.orderId);
   }
 
+  if (aliasSet.size > 0) {
+    base.aliases = Array.from(aliasSet);
+  }
+  if (maxLocalSavedAt > 0) {
+    base._localSavedAt = maxLocalSavedAt;
+  }
+
   base.phases = allPhases;
   return base;
 }
@@ -414,7 +480,7 @@ export function mergePaymentRecords(records: PaymentRecord[]): PaymentRecord {
 export function consolidatePayments(payments: PaymentRecord[]): PaymentRecord[] {
   const groups = new Map<string, PaymentRecord[]>();
   payments.forEach(p => {
-    const baseId = extractOrderBaseId(p.orderId) || extractOrderBaseId(p.docId) || p.orderId || p.docId || 'unknown';
+    const baseId = getPaymentOrderKey(p) || p.docId || 'unknown';
     const list = groups.get(baseId) || [];
     list.push(p);
     groups.set(baseId, list);
@@ -427,12 +493,59 @@ export function consolidatePayments(payments: PaymentRecord[]): PaymentRecord[] 
   return result;
 }
 
+/**
+ * Merges incoming Firestore/cached payment lists with locally saved overrides so that
+ * unsynced or more recently saved local payments are NEVER wiped out by stale snapshots.
+ */
+async function mergeWithLocalOverrides(records: PaymentRecord[], isAuthoritativeFirestore: boolean): Promise<PaymentRecord[]> {
+  const overrides = await getLocalPaymentOverrides();
+  const overrideEntries = Object.entries(overrides);
+  if (overrideEntries.length === 0) {
+    return records;
+  }
+
+  const combined = [...records];
+  const confirmedKeysToPrune: string[] = [];
+
+  for (const [overrideKey, localRec] of overrideEntries) {
+    if (!localRec) continue;
+    const localTs = localRec._localSavedAt || 0;
+
+    // Match by exact docId or exact normalized order key (never by customer name alone)
+    const matchingFsRecords = combined.filter(p =>
+      (localRec.docId && p.docId === localRec.docId) ||
+      (overrideKey && getPaymentOrderKey(p) === overrideKey) ||
+      isPaymentMatchingOrder(localRec.orderId, localRec.docId, p)
+    );
+
+    const isConfirmedInFirestore = isAuthoritativeFirestore && matchingFsRecords.some(fsRec => {
+      const fsLocalTs = typeof fsRec._localSavedAt === 'number' ? fsRec._localSavedAt : 0;
+      return fsLocalTs >= localTs && localTs > 0;
+    });
+
+    if (isConfirmedInFirestore) {
+      confirmedKeysToPrune.push(overrideKey);
+      continue;
+    }
+
+    // Keep local override in the list so it is never lost
+    combined.push(localRec);
+  }
+
+  if (confirmedKeysToPrune.length > 0) {
+    pruneLocalPaymentOverrides(confirmedKeysToPrune).catch(() => {});
+  }
+
+  return combined;
+}
+
 export const getAllPayments = async (): Promise<PaymentRecord[]> => {
   try {
     const snapshot = await getDocs(getPaymentsCollection());
     const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
     if (rawPayments.length > 0) {
-      const consolidated = consolidatePayments(rawPayments);
+      const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
+      const consolidated = consolidatePayments(withOverrides);
       await setCachedPayments(consolidated);
       return consolidated;
     }
@@ -445,26 +558,38 @@ export const getAllPayments = async (): Promise<PaymentRecord[]> => {
     }
   }
   const cached = await getCachedPayments();
-  return consolidatePayments(cached);
+  const withOverrides = await mergeWithLocalOverrides(cached, false);
+  return consolidatePayments(withOverrides);
 };
 
 export const subscribeToPayments = (callback: (payments: PaymentRecord[]) => void) => {
-  // Immediately provide cached payments
-  getCachedPayments().then(cached => {
-    if (cached && cached.length > 0) {
-      callback(consolidatePayments(cached));
-    }
-  }).catch(e => console.warn("Initial payments cache fetch notice:", e));
+  let snapshotSeq = 0;
+
+  // Immediately provide cached payments merged with local overrides
+  getCachedPayments()
+    .then(cached => mergeWithLocalOverrides(cached, false))
+    .then(merged => {
+      if (merged && merged.length > 0) {
+        callback(consolidatePayments(merged));
+      }
+    })
+    .catch(e => console.warn("Initial payments cache fetch notice:", e));
 
   const q = query(getPaymentsCollection());
-  return onSnapshot(q, (snapshot) => {
+  return onSnapshot(q, async (snapshot) => {
+    const mySeq = ++snapshotSeq;
     const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
     if (rawPayments.length > 0) {
-      const consolidated = consolidatePayments(rawPayments);
-      setCachedPayments(consolidated);
+      const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
+      if (mySeq !== snapshotSeq) return;
+      const consolidated = consolidatePayments(withOverrides);
+      await setCachedPayments(consolidated);
       callback(consolidated);
     } else {
-      getCachedPayments().then(cached => callback(consolidatePayments(cached)));
+      const cached = await getCachedPayments();
+      const withOverrides = await mergeWithLocalOverrides(cached, false);
+      if (mySeq !== snapshotSeq) return;
+      callback(consolidatePayments(withOverrides));
     }
   }, async (error) => {
     console.warn('Firestore snapshot error in src/lib/payments.ts:', error);
@@ -474,7 +599,8 @@ export const subscribeToPayments = (callback: (payments: PaymentRecord[]) => voi
       }
     }
     const cached = await getCachedPayments();
-    callback(consolidatePayments(cached));
+    const withOverrides = await mergeWithLocalOverrides(cached, false);
+    callback(consolidatePayments(withOverrides));
   });
 };
 
@@ -494,23 +620,33 @@ export const getPaymentForOrder = async (orderId: string, docId?: string, custom
     console.warn('getPaymentForOrder firestore notice, checking local cache:', err);
   }
 
-  // 2. Also check local cache to ensure no offline or unsynced records are missed
+  // 2. Also check local cache (ALWAYS include matching cached versions even if docId matches Firestore,
+  //    so mergePaymentRecords can select the newer _localSavedAt version!)
   try {
     const cached = await getCachedPayments();
     cached.forEach(c => {
       if (isPaymentMatchingOrder(orderId, docId, c, customerName)) {
-        const alreadyExists = matchingRecords.some(m => m.docId === c.docId);
-        if (!alreadyExists) {
-          matchingRecords.push(c);
-        }
+        matchingRecords.push(c);
       }
     });
   } catch (cErr) {
     console.warn('getPaymentForOrder cache lookup warning:', cErr);
   }
 
+  // 3. Also check local overrides (guaranteed newest local edits)
+  try {
+    const overrides = await getLocalPaymentOverrides();
+    Object.values(overrides).forEach(rec => {
+      if (isPaymentMatchingOrder(orderId, docId, rec, customerName)) {
+        matchingRecords.push(rec);
+      }
+    });
+  } catch (oErr) {
+    console.warn('getPaymentForOrder local overrides lookup warning:', oErr);
+  }
+
   if (matchingRecords.length > 0) {
-    // Merge all matching records into one comprehensive record
+    // Merge all matching records into one comprehensive record (preferring newest _localSavedAt)
     return mergePaymentRecords(matchingRecords);
   }
 
@@ -534,6 +670,8 @@ const removeUndefined = (obj: any): any => {
 
 export const savePaymentRecord = async (record: Partial<PaymentRecord>) => {
   const cleanData = removeUndefined(record);
+  const savedAt = Date.now();
+  cleanData._localSavedAt = savedAt;
 
   // Check if there is an existing payment record for this exact order
   let existingRecord: PaymentRecord | null = null;
@@ -543,74 +681,132 @@ export const savePaymentRecord = async (record: Partial<PaymentRecord>) => {
     console.warn("Could not check existing record prior to save:", e);
   }
 
+  // CRITICAL: Use isPaymentMatchingOrder so two different ORD- orders for the same customer NEVER overwrite each other!
   const isMatchingSameOrder = Boolean(
-    existingRecord && (
-      (cleanData.orderId && extractOrderBaseId(cleanData.orderId) === extractOrderBaseId(existingRecord.orderId)) ||
-      (cleanData.docId && cleanData.docId === existingRecord.docId) ||
-      (cleanData.orderId && existingRecord.aliases?.includes(cleanData.orderId)) ||
-      (cleanData.docId && existingRecord.aliases?.includes(cleanData.docId)) ||
-      (cleanData.customer && existingRecord.customer && cleanData.customer.trim().toLowerCase() === existingRecord.customer.trim().toLowerCase())
-    )
+    existingRecord && isPaymentMatchingOrder(cleanData.orderId, cleanData.docId, existingRecord, cleanData.customer)
   );
 
-  // Choose the best document ID: prefer real Firestore ID if one already exists for THIS exact order
-  let targetDocId = cleanData.docId;
-  if (isMatchingSameOrder && existingRecord?.docId && !existingRecord.docId.startsWith('pay_')) {
-    targetDocId = existingRecord.docId;
-  } else if (!targetDocId || !isMatchingSameOrder) {
-    targetDocId = `pay_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  // Choose the best document ID: reuse existing docId for THIS exact order (including pay_... IDs) to prevent duplicates
+  let targetDocId: string;
+  if (isMatchingSameOrder && existingRecord?.docId) {
+    if (cleanData.docId && !cleanData.docId.startsWith('pay_') && existingRecord.docId.startsWith('pay_')) {
+      targetDocId = cleanData.docId;
+    } else {
+      targetDocId = existingRecord.docId;
+    }
+  } else if (cleanData.docId && (!existingRecord || isMatchingSameOrder)) {
+    targetDocId = cleanData.docId;
+  } else {
+    const baseId = extractOrderBaseId(cleanData.orderId);
+    const safeBase = baseId ? baseId.replace(/[^a-z0-9_-]/gi, '_') : '';
+    targetDocId = safeBase
+      ? `pay_${safeBase}_${savedAt.toString(36)}`
+      : `pay_${savedAt}_${Math.random().toString(36).substring(2, 7)}`;
   }
+  targetDocId = targetDocId.replace(/\//g, '_');
   cleanData.docId = targetDocId;
 
   if (!cleanData.customer || cleanData.customer.toLowerCase() === 'customer') {
     cleanData.customer = (isMatchingSameOrder && existingRecord?.customer) || getKnownCustomerForOrderId(cleanData.orderId);
   }
 
+  const incomingOrderBase = extractOrderBaseId(cleanData.orderId);
+  const sanitizedIncomingAliases = (cleanData.aliases || []).filter((a: string) => {
+    if (!a) return false;
+    const aBase = extractOrderBaseId(a);
+    // Do not accidentally attach a different order's ORD- ID unless already present in existingRecord.aliases
+    if (incomingOrderBase && incomingOrderBase.startsWith('ord-') && aBase && aBase.startsWith('ord-') && aBase !== incomingOrderBase) {
+      return Boolean(isMatchingSameOrder && existingRecord?.aliases?.includes(a));
+    }
+    return true;
+  });
+
   const combinedAliases = Array.from(new Set([
-    ...(cleanData.aliases || []),
+    ...sanitizedIncomingAliases,
     ...(isMatchingSameOrder ? (existingRecord?.aliases || []) : []),
     cleanData.orderId,
     targetDocId
   ].filter(Boolean)));
   cleanData.aliases = combinedAliases;
 
-  // Defensive Phase Merge: Ensure no previously received phases are ever accidentally removed
-  if (isMatchingSameOrder && existingRecord?.phases && existingRecord.phases.length > 0) {
-    cleanData.phases = mergePhases(existingRecord.phases, cleanData.phases || []);
+  // Ensure every phase has a stable ID; if phases were not supplied in partial save, preserve existingRecord phases
+  if (Array.isArray(cleanData.phases)) {
+    cleanData.phases = cleanData.phases.map((p: PaymentPhase) => ({
+      ...p,
+      id: p.id || Math.random().toString(36).substring(2, 9)
+    }));
+  } else if (isMatchingSameOrder && existingRecord?.phases) {
+    cleanData.phases = existingRecord.phases;
+  } else {
+    cleanData.phases = [];
   }
 
-  // Persist locally first for instant, resilient offline update
+  const savedRecord = { ...cleanData, docId: targetDocId, _localSavedAt: savedAt } as PaymentRecord;
+  const paymentKey = getPaymentOrderKey(savedRecord) || targetDocId;
+
+  // 1. Persist to local overrides + local cache FIRST (in-memory updated synchronously so consecutive saves NEVER lose prior orders!)
   try {
+    await upsertLocalPaymentOverride(paymentKey, savedRecord);
+
     const cached = await getCachedPayments();
-    const existingIndex = cached.findIndex(p => 
-      (targetDocId && p.docId === targetDocId) || 
-      (cleanData.orderId && isPaymentMatchingOrder(cleanData.orderId, undefined, p, cleanData.customer))
+    const existingIndex = cached.findIndex(p =>
+      (targetDocId && p.docId === targetDocId) ||
+      (paymentKey && getPaymentOrderKey(p) === paymentKey) ||
+      (cleanData.orderId && isPaymentMatchingOrder(cleanData.orderId, targetDocId, p))
     );
     let updated: PaymentRecord[];
     if (existingIndex >= 0) {
       updated = [...cached];
-      updated[existingIndex] = { ...updated[existingIndex], ...cleanData } as PaymentRecord;
+      updated[existingIndex] = savedRecord;
     } else {
-      updated = [{ ...cleanData, docId: targetDocId } as PaymentRecord, ...cached];
+      updated = [savedRecord, ...cached];
     }
-    await setCachedPayments(consolidatePayments(updated));
+
+    const withOverrides = await mergeWithLocalOverrides(updated, false);
+    const consolidated = consolidatePayments(withOverrides);
+    await setCachedPayments(consolidated);
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('payments-updated', { detail: consolidatePayments(updated) }));
+      window.dispatchEvent(new CustomEvent('payments-updated', { detail: consolidated }));
     }
   } catch (cErr) {
     console.warn("Payment local cache write warning:", cErr);
   }
 
-  // Persist to Firestore using setDoc with merge: true to avoid creating duplicate docs
+  // 2. Persist to Firestore using setDoc with merge: true to avoid creating duplicate docs
   try {
-    const { docId, ...dataToSave } = cleanData;
+    const { docId, ...dataToSave } = savedRecord;
     await setDoc(doc(db, 'payments', targetDocId), {
       ...dataToSave,
+      _localSavedAt: savedAt,
       updatedAt: serverTimestamp()
     }, { merge: true });
     return targetDocId;
   } catch (err: any) {
-    console.warn("Firestore savePaymentRecord notice (persisted in local cache):", err);
+    const errMsg = (err?.message || '').toString().toLowerCase();
+    // If Firestore rejected due to >1MB document size (e.g. multiple base64 screenshots), retry without large screenshots
+    if (errMsg.includes('exceeds the maximum allowed size') || errMsg.includes('longer than') || err?.code === 'invalid-argument') {
+      try {
+        const { docId, ...dataToSave } = savedRecord;
+        const litePhases = (dataToSave.phases || []).map((ph: PaymentPhase) => {
+          if (ph.screenshotUrl && ph.screenshotUrl.startsWith('data:') && ph.screenshotUrl.length > 50000) {
+            const { screenshotUrl, ...rest } = ph;
+            return rest;
+          }
+          return ph;
+        });
+        await setDoc(doc(db, 'payments', targetDocId), {
+          ...dataToSave,
+          phases: litePhases,
+          _localSavedAt: savedAt,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+        return targetDocId;
+      } catch (retryErr) {
+        console.warn("Firestore retry savePaymentRecord failed (kept in local override):", retryErr);
+      }
+    }
+
+    console.warn("Firestore savePaymentRecord notice (persisted in local override & cache):", err);
     if (err?.message?.includes('Quota') || err?.code === 'resource-exhausted') {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: err.message } }));

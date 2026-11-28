@@ -16,13 +16,12 @@ import {
   LogOut, 
   ExternalLink,
   ChevronRight,
-  ShieldCheck,
-  AlertTriangle
+  ShieldCheck
 } from 'lucide-react';
 import { TabName } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { cn } from '../lib/utils';
-import { Order, getOverdueUnconfirmedDispatches } from '../lib/orders';
+import { Order } from '../lib/orders';
 
 interface MobileDrawerProps {
   isOpen: boolean;
@@ -54,7 +53,6 @@ export function MobileDrawer({
 }: MobileDrawerProps) {
   const { user, profile, signOut } = useAuth();
 
-  const overdueCount = orders.length > 0 ? getOverdueUnconfirmedDispatches(orders).length : 0;
   const pendingChallanCount = orders.filter(o => o.details?.challanApprovalStatus === 'Pending').length;
 
   const handleSelectTab = (tab: TabName) => {
@@ -154,7 +152,6 @@ export function MobileDrawer({
 
                     {filteredNav.map((item) => {
                       const isActive = activeTab === item.name;
-                      const hasAlert = item.name === 'Orders' && overdueCount > 0;
                       const hasPendingChallans = item.name === 'Dispatched' && pendingChallanCount > 0;
 
                       return (
@@ -177,12 +174,6 @@ export function MobileDrawer({
                           </div>
 
                           <div className="flex items-center gap-2">
-                            {hasAlert && (
-                              <span className="flex items-center gap-1 px-1.5 py-0.5 bg-rose-500 text-white text-[10px] font-bold rounded-md">
-                                <AlertTriangle className="w-3 h-3" />
-                                {overdueCount}
-                              </span>
-                            )}
                             {hasPendingChallans && (
                               <span className="px-1.5 py-0.5 bg-amber-500 text-white text-[10px] font-bold rounded-md">
                                 {pendingChallanCount}

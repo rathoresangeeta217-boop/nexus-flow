@@ -26,8 +26,9 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
   const [showHistory, setShowHistory] = useState(false);
   
   useEffect(() => {
+    let cancelled = false;
     if (isOpen && order) {
-      loadPaymentRecord();
+      loadPaymentRecord(() => cancelled);
     } else {
       setRecord({ phases: [] });
       setDeliveryDate('');
@@ -37,6 +38,9 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
       setAuthPassword('');
       setAuthAction(null);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, order?.id, order?.docId]);
 
   
@@ -74,13 +78,14 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
     }
   };
 
-  const loadPaymentRecord = async () => {
+  const loadPaymentRecord = async (isCancelled?: () => boolean) => {
     if (!order) return;
     setIsLoading(true);
     try {
       const orderIdToUse = order.id || order.docId || '';
       const customerToUse = order.customer || order.details?.customerName || (order.details as any)?.companyName || '';
       const existing = await getPaymentForOrder(order.id, order.docId, customerToUse);
+      if (isCancelled?.()) return;
       const initDeliveryDate = existing?.deliveryDate || order.details?.deliveryDate || (order as any).deliveryDate || '';
       setDeliveryDate(initDeliveryDate);
 
@@ -182,7 +187,9 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
     } catch (error) {
       console.error('Error loading payment record:', error);
     } finally {
-      setIsLoading(false);
+      if (!isCancelled?.()) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -301,31 +308,27 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
         
     setIsLoading(true);
     try {
-      const savedDocId = await savePaymentRecord(recordToSave as PaymentRecord);
-      
+      await savePaymentRecord(recordToSave as PaymentRecord);
+
       if (order?.docId || order?.id) {
-        await saveOrder({
-          ...order,
-          docId: order.docId || order.id,
-          id: order.id,
-          details: {
-            ...(order.details || {}),
-            deliveryDate: finalDeliveryDate
-          }
-        });
-        if (order.details) {
-          order.details.deliveryDate = finalDeliveryDate;
+        try {
+          await saveOrder({
+            ...order,
+            docId: order.docId || order.id,
+            id: order.id,
+            details: {
+              ...(order.details || {}),
+              deliveryDate: finalDeliveryDate
+            }
+          });
+        } catch (orderErr) {
+          console.warn('Non-blocking deliveryDate sync notice:', orderErr);
         }
       }
 
-      // Dispatch window event so tabs immediately refresh payments
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('payments-updated'));
-      }
-
-      // Success notification
+      // Success notification (savePaymentRecord already dispatched 'payments-updated' with the authoritative list)
       const toast = document.createElement('div');
-      toast.textContent = `✅ Payment details saved for ${order.id || order.customer}`;
+      toast.textContent = `✅ Payment details saved for ${order?.id || order?.customer || recordToSave.orderId}`;
       toast.className = 'fixed bottom-5 right-5 z-[200] bg-emerald-700 text-white font-bold text-xs px-4 py-3 rounded-xl shadow-2xl transition-all border border-emerald-500 flex items-center gap-2';
       document.body.appendChild(toast);
       setTimeout(() => toast.remove(), 4000);

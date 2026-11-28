@@ -219,12 +219,13 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
     });
 
     const onPaymentsUpdated = (e: any) => {
+      if (!isMounted) return;
       if (e?.detail && Array.isArray(e.detail) && e.detail.length > 0) {
-        setCustomerPayments(e.detail);
+        setCustomerPayments(consolidatePayments(e.detail));
       } else {
-        getCachedPayments().then(cached => {
-          if (cached && cached.length > 0) {
-            setCustomerPayments(consolidatePayments(cached));
+        getAllPayments().then(allP => {
+          if (isMounted && allP && allP.length > 0) {
+            setCustomerPayments(allP);
           }
         });
       }
@@ -329,12 +330,12 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
       if (!p.orderId) return;
       
       let exists = false;
-      for (const ord of map.values()) {
+      for (const [mapKey, ord] of map.entries()) {
         if (isPaymentMatchingOrder(ord.id, ord.docId, p)) {
           exists = true;
-          // If the existing order had an empty/placeholder customer name and the payment knows it, update it
+          // If the existing order had an empty/placeholder customer name and the payment knows it, update it cleanly without mutating state
           if ((!ord.customer || ord.customer.toLowerCase() === 'customer') && p.customer && p.customer.toLowerCase() !== 'customer') {
-            ord.customer = p.customer;
+            map.set(mapKey, { ...ord, customer: p.customer });
           }
           break;
         }

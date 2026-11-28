@@ -9,7 +9,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowLeft, X, Save, Package, CheckSquare, Image as ImageIcon, Plus, Trash2, Edit2, FileText, Check, Truck, User, MapPin, Phone, Wrench, Send, ClipboardList, ShieldAlert, AlertTriangle, Download, Loader2, CheckCircle2, Clock, RotateCcw } from 'lucide-react';
-import { Order, OrderProduct, saveOrder, resetOrderToPendingDispatch, subscribeToOrders, getOverdueUnconfirmedDispatches, getProductScheduledQty, DeliveryChallanRecord } from '../lib/orders';
+import { Order, OrderProduct, saveOrder, resetOrderToPendingDispatch, getProductScheduledQty, DeliveryChallanRecord } from '../lib/orders';
 import { Product, subscribeToProducts } from '../lib/products';
 import { getProductFile } from '../lib/fileStorage';
 import { Badge } from './Badge';
@@ -73,12 +73,6 @@ export function DispatchView({ order, onBack, isInstallationView = false }: Disp
   const [showEmployeePrompt, setShowEmployeePrompt] = useState(false);
   const [paymentRecord, setPaymentRecord] = useState<PaymentRecord | null>(null);
   const [installers, setInstallers] = useState<Installer[]>([]);
-  const [allOrders, setAllOrders] = useState<Order[]>([]);
-
-  useEffect(() => {
-    const unsub = subscribeToOrders(setAllOrders);
-    return () => unsub();
-  }, []);
 
   useEffect(() => {
     const unsubscribe = subscribeToInstallers(setInstallers);
@@ -114,32 +108,6 @@ export function DispatchView({ order, onBack, isInstallationView = false }: Disp
   const [placeOfSupply, setPlaceOfSupply] = useState(order.details?.placeOfSupply || '');
   const [reasonForTransport, setReasonForTransport] = useState(order.details?.reasonForTransport || order.reasonForTransport || 'Delivery');
   const [scheduledReason, setScheduledReason] = useState(order.details?.scheduledReason || '');
-
-  // An order only requires a scheduled reason if it was scheduled to dispatch and after 2 days (48 hrs) has not moved to history
-  const isOrderScheduledOverdue = useMemo(() => {
-    if (order.status !== 'Scheduled Dispatched') return false;
-    const historyStatuses = ['Dispatched', 'Installation Pending', 'Installation In Progress', 'Installation Complete', 'Delivered', 'Completed'];
-    if (historyStatuses.includes(order.status)) return false;
-
-    const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
-    const now = Date.now();
-
-    let refTime: number | null = null;
-    if (order.details?.challanApprovedAt) {
-      refTime = new Date(order.details.challanApprovedAt).getTime();
-    } else if (order.details?.installationDate) {
-      refTime = new Date(order.details.installationDate).getTime();
-    } else if (order.updatedAt) {
-      refTime = typeof order.updatedAt === 'string' ? new Date(order.updatedAt).getTime() : (order.updatedAt?.seconds ? order.updatedAt.seconds * 1000 : null);
-    } else if (order.createdAt) {
-      refTime = typeof order.createdAt === 'string' ? new Date(order.createdAt).getTime() : (order.createdAt?.seconds ? order.createdAt.seconds * 1000 : null);
-    } else if (order.date) {
-      refTime = new Date(order.date).getTime();
-    }
-
-    if (!refTime || isNaN(refTime)) return false;
-    return (now - refTime) > TWO_DAYS_MS;
-  }, [order.status, order.details?.challanApprovedAt, order.details?.installationDate, order.updatedAt, order.createdAt, order.date]);
 
   useEffect(() => {
     setDispatchAddress(order.details?.address || order.dispatchAddress || '');
@@ -612,28 +580,6 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
       return;
     }
 
-    // Term Enforcement: Block Delivery Challan generation if ANY order has an overdue unconfirmed dispatch (> 2 days)
-    // Anshuman (and Super Admin) can create delivery challans without term restrictions ("Anshuman can create the challan no term followed")
-    const isAnshuman = Boolean(
-      profile?.displayName?.toLowerCase().includes('anshuman') || 
-      profile?.email?.toLowerCase().includes('anshuman') ||
-      isSuperAdmin
-    );
-
-    const allOverdue = getOverdueUnconfirmedDispatches(allOrders);
-    const unexplainedOverdue = allOverdue.filter(o => !o.details?.scheduledReason);
-    if (unexplainedOverdue.length > 0 && !isAnshuman) {
-      const overdue = unexplainedOverdue[0];
-      alert(
-        `❌ DELIVERY CHALLAN GENERATION BLOCKED!\n\n` +
-        `Term Enforcement: It is compulsory to confirm dispatch within 2 days of Delivery Challan creation or Scheduled Dispatch.\n\n` +
-        `Order #${overdue.id} (${overdue.customer}) has a Delivery Challan / Scheduled Dispatch created over 2 days ago without a delay reason.\n\n` +
-        `You MUST confirm dispatch or set a scheduled reason for Order #${overdue.id} before generating any new Delivery Challan!`
-      );
-      setAlertMessage(`❌ Term Violation: Order #${overdue.id} (${overdue.customer}) is overdue for dispatch confirmation (> 2 days). Please confirm dispatch or record reason.`);
-      return;
-    }
-
     const remaining = getRemainingPayment();
     const status = order.details?.challanApprovalStatus;
     
@@ -672,27 +618,6 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
   };
 
   const generateNoticePDF = async (showFare: boolean) => {
-    // Term Enforcement Guard
-    const isAnshuman = Boolean(
-      profile?.displayName?.toLowerCase().includes('anshuman') || 
-      profile?.email?.toLowerCase().includes('anshuman') ||
-      isSuperAdmin
-    );
-
-    const allOverdue = getOverdueUnconfirmedDispatches(allOrders);
-    const unexplainedOverdue = allOverdue.filter(o => !o.details?.scheduledReason);
-    if (unexplainedOverdue.length > 0 && !isAnshuman) {
-      const overdue = unexplainedOverdue[0];
-      alert(
-        `❌ DELIVERY CHALLAN GENERATION BLOCKED!\n\n` +
-        `Term Enforcement: It is compulsory to confirm dispatch within 2 days of Delivery Challan creation or Scheduled Dispatch.\n\n` +
-        `Order #${overdue.id} (${overdue.customer}) has a Delivery Challan or Scheduled Dispatch created over 2 days ago without a delay reason.\n\n` +
-        `You MUST confirm dispatch or set a scheduled reason for Order #${overdue.id} before generating any new Delivery Challan!`
-      );
-      setShowFarePrompt(false);
-      return;
-    }
-
     setIsGeneratingChallan(true);
     try {
       // 1. Gather items actively selected for this specific challan
@@ -929,44 +854,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
         order.status === 'Completed' || 
         order.status?.includes('Installation');
 
-      const isAnshuman = Boolean(
-        profile?.displayName?.toLowerCase().includes('anshuman') || 
-        profile?.email?.toLowerCase().includes('anshuman') ||
-        isSuperAdmin
-      );
-
-      // An order only requires a delay reason if it was already scheduled > 2 days ago and has not moved to history
-      if (isOrderScheduledOverdue) {
-        if (!scheduledReason) {
-          alert(
-            `⚠️ DELAY REASON REQUIRED (> 2 DAYS IN SCHEDULED):\n\n` +
-            `This order has been in Scheduled Dispatch for over 2 days and has not yet moved to History (Dispatched).\n\n` +
-            `Please select the reason for the delay:\n\n` +
-            `1. CUSTOMER ISSUE\n` +
-            `2. LOGISTIC ISSUE\n` +
-            `3. PAYMENT DELAY\n` +
-            `4. UNSATISFACTION`
-          );
-          setIsSaving(false);
-          return;
-        }
-      }
-
       if (!isAlreadyScheduledOrDispatched) {
-        const allOverdue = getOverdueUnconfirmedDispatches(allOrders);
-        const otherOverdue = allOverdue.filter(o => o.id !== order.id && o.docId !== order.docId && !o.details?.scheduledReason);
-        if (otherOverdue.length > 0 && !isAnshuman) {
-          const overdue = otherOverdue[0];
-          alert(
-            `❌ SCHEDULING DISPATCH BLOCKED!\n\n` +
-            `Term Enforcement: It is compulsory to confirm dispatch within 2 days of Delivery Challan creation or Scheduled Dispatch.\n\n` +
-            `Order #${overdue.id} (${overdue.customer}) has an unconfirmed delivery challan / scheduled dispatch created over 2 days ago without a delay reason.\n\n` +
-            `You must confirm dispatch or record a delay reason for Order #${overdue.id} before scheduling another order.`
-          );
-          setIsSaving(false);
-          return;
-        }
-
         updatedOrder.status = 'Scheduled Dispatched';
         updatedOrder.details = {
           ...updatedOrder.details,
@@ -1134,20 +1022,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
         </div>
       </div>
 
-      {/* Compulsory 2-day Dispatch Confirmation Term Banner (Only shown during dispatch flow) */}
-      {!isInstallationView ? (
-        <div className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs font-semibold flex items-center gap-3 shadow-2xs">
-          <Clock className="w-5 h-5 text-amber-600 shrink-0 animate-pulse" />
-          <div>
-            <span className="font-extrabold uppercase tracking-wider block text-amber-900 text-[11px]">
-              ℹ️ Compulsory Dispatch Confirmation Term:
-            </span>
-            <span>
-              Dispatch MUST be confirmed within 2 days of Delivery Challan creation or Scheduled Dispatch. If any order's dispatch confirmation is overdue (&gt; 2 days), scheduling any new orders or dispatches is automatically blocked.
-            </span>
-          </div>
-        </div>
-      ) : (
+      {isInstallationView && (
         <div className="p-4 rounded-xl bg-purple-50 border-2 border-purple-200 text-purple-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center shrink-0 border border-purple-200">
@@ -2374,44 +2249,6 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                     <option value="Others">Others</option>
                   </select>
                 </div>
-
-                {isOrderScheduledOverdue && (
-                  <div className="sm:col-span-2 bg-amber-50/90 p-4 rounded-xl border-2 border-amber-300 shadow-xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="block text-sm font-black text-amber-950 flex items-center gap-2">
-                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                        Reason Order Delayed in Scheduled (&gt; 2 Days Unconfirmed) *
-                      </label>
-                      <span className="text-[10px] font-black uppercase text-amber-900 bg-amber-200/80 px-2 py-0.5 rounded border border-amber-300">
-                        Overdue &gt; 2 Days
-                      </span>
-                    </div>
-                    <p className="text-xs text-amber-800 font-semibold">
-                      This order was scheduled for dispatch over 2 days ago and has not moved to History. Select reason:
-                    </p>
-                    <select
-                      value={scheduledReason}
-                      onChange={(e) => setScheduledReason(e.target.value)}
-                      required
-                      className={`w-full px-3.5 py-2.5 border-2 rounded-xl text-xs sm:text-sm font-extrabold outline-none cursor-pointer transition-all ${
-                        !scheduledReason 
-                          ? 'border-rose-400 bg-rose-50/80 text-rose-900 focus:ring-2 focus:ring-rose-500 ring-2 ring-rose-200' 
-                          : 'border-amber-400 bg-white text-slate-900 focus:ring-2 focus:ring-amber-500'
-                      }`}
-                    >
-                      <option value="">-- Select Scheduled Delay Reason --</option>
-                      <option value="CUSTOMER ISSUE">1. CUSTOMER ISSUE</option>
-                      <option value="LOGISTIC ISSUE">2. LOGISTIC ISSUE</option>
-                      <option value="PAYMENT DELAY">3. PAYMENT DELAY</option>
-                      <option value="UNSATISFACTION">4. UNSATISFACTION</option>
-                    </select>
-                    {!scheduledReason && (
-                      <p className="text-[11px] font-bold text-rose-600">
-                        ⚠️ Reason required because this order has been scheduled for over 2 days without moving to history.
-                      </p>
-                    )}
-                  </div>
-                )}
               </div>
               
               <div className="px-5 py-4 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
