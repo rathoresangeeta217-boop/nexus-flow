@@ -576,132 +576,164 @@ export const deleteProductsBulk = async (
 };
 
 export const subscribeToProducts = (callback: (products: Product[]) => void) => {
-  let unsubscribeSnapshot: () => void;
-  
-  const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-    if (user) {
-      const q = query(getProductsCollection(), orderBy('createdAt', 'desc'));
-      unsubscribeSnapshot = onSnapshot(q, async (snapshot) => {
-        const products = await Promise.all(snapshot.docs.map(async docSnap => {
-          const data = docSnap.data();
-          const resolvedName = data.name || data.productName || 'Untitled Product';
-          const resolvedCategory = data.category || data.details?.category || '';
-          const resolvedDescription = data.description || data.details?.details || data.details?.description || '';
+  let active = true;
+  let unsubscribeSnapshot: (() => void) | undefined;
 
-          // Load multiple images and 360 frames from IndexedDB if not directly in doc
-          let images = data.images || [];
-          let spin360Images = data.spin360Images || [];
+  const processSnapshot = async (snapshot: any) => {
+    const products = await Promise.all(snapshot.docs.map(async (docSnap: any) => {
+      const data = docSnap.data();
+      const resolvedName = data.name || data.productName || 'Untitled Product';
+      const resolvedCategory = data.category || data.details?.category || '';
+      const resolvedDescription = data.description || data.details?.details || data.details?.description || '';
 
-          if (images.length === 0) {
-            try {
-              const loaded = await getProductImages(docSnap.id);
-              if (loaded && loaded.length > 0) images = loaded;
-            } catch (err) {
-              console.warn("Could not load product images from cache:", err);
-            }
-          }
+      // Load multiple images and 360 frames from IndexedDB if not directly in doc
+      let images = data.images || [];
+      let spin360Images = data.spin360Images || [];
 
-          if (spin360Images.length === 0) {
-            try {
-              const loaded360 = await getProduct360(docSnap.id);
-              if (loaded360 && loaded360.length > 0) spin360Images = loaded360;
-            } catch (err) {
-              console.warn("Could not load 360 spin frames from cache:", err);
-            }
-          }
-
-          // Load primary product image from IndexedDB or Firestore thumbnailData
-          let primaryImg = data.productImageData;
-          if (!primaryImg) {
-            try {
-              const loadedPrimary = await getProductFile(docSnap.id);
-              if (loadedPrimary) primaryImg = loadedPrimary;
-            } catch (err) {}
-          }
-          if (!primaryImg && data.thumbnailData) {
-            primaryImg = data.thumbnailData;
-          }
-          if (!primaryImg && images.length > 0) {
-            primaryImg = images[0];
-          }
-          if (images.length === 0 && primaryImg) {
-            images = [primaryImg];
-          }
-
-          // Load variant images from IndexedDB or in-memory media cache if present
-          const cachedMedia = productMediaCache.get(docSnap.id);
-          const variantsWithImages = await Promise.all((data.variants || []).map(async (v: any) => {
-            if (v && v.id && !v.imageData) {
-              if (cachedMedia?.variantImages?.[v.id]) {
-                return { ...v, imageData: cachedMedia.variantImages[v.id] };
-              }
-              try {
-                const vImg = await getVariantFile(v.id);
-                if (vImg) return { ...v, imageData: vImg };
-              } catch (err) {
-                console.warn("Could not load variant image:", err);
-              }
-            }
-            return v;
-          }));
-
-          // Background one-time migration: if local browser has images that aren't in Firestore yet, sync them up
-          const hasLocalMedia = Boolean(primaryImg || images.length > 0 || variantsWithImages.some((v: any) => Boolean(v?.imageData)));
-          if (hasLocalMedia && !data.thumbnailData && !data.mediaSyncedAt && !syncedProductMediaIds.has(docSnap.id)) {
-            syncedProductMediaIds.add(docSnap.id);
-            (async () => {
-              try {
-                const firstVarImg = variantsWithImages.find((v: any) => v?.imageData)?.imageData;
-                const thumb = await buildCompactThumbnail(primaryImg || images[0] || firstVarImg);
-                await syncProductMediaToFirestore(docSnap.id, {
-                  primaryImage: primaryImg,
-                  images: images,
-                  spin360Images: spin360Images,
-                  variants: variantsWithImages
-                });
-                await updateDoc(doc(db, 'products', docSnap.id), {
-                  ...(thumb ? { thumbnailData: thumb } : {}),
-                  mediaSyncedAt: new Date().toISOString()
-                });
-              } catch (syncErr) {
-                console.warn('Background media sync skipped:', syncErr);
-              }
-            })();
-          }
-
-          const productItem: Product = {
-            id: data.id || docSnap.id,
-            docId: docSnap.id,
-            name: resolvedName,
-            category: resolvedCategory,
-            description: resolvedDescription,
-            price: data.price || data.details?.price || data.totalUnitPrice || '0',
-            vendorId: data.vendorId || '',
-            vendorName: data.vendorName || '',
-            createdAt: data.createdAt || null,
-            ...data,
-            productImageData: primaryImg,
-            variants: variantsWithImages,
-            hasVariants: Boolean(variantsWithImages && variantsWithImages.length > 0),
-            images,
-            spin360Images
-          };
-          return productItem;
-        })) as Product[];
-        callback(products);
-      }, (error) => {
-        console.warn("Error fetching products:", error);
-        callback([]);
-      });
-    } else {
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
+      if (images.length === 0) {
+        try {
+          const loaded = await getProductImages(docSnap.id);
+          if (loaded && loaded.length > 0) images = loaded;
+        } catch (err) {
+          console.warn("Could not load product images from cache:", err);
+        }
       }
-      callback([]);
+
+      if (spin360Images.length === 0) {
+        try {
+          const loaded360 = await getProduct360(docSnap.id);
+          if (loaded360 && loaded360.length > 0) spin360Images = loaded360;
+        } catch (err) {
+          console.warn("Could not load 360 spin frames from cache:", err);
+        }
+      }
+
+      // Load primary product image from Firestore thumbnailData / IndexedDB
+      let primaryImg = data.productImageData;
+      if (!primaryImg) {
+        try {
+          const loadedPrimary = await getProductFile(docSnap.id);
+          if (loadedPrimary) primaryImg = loadedPrimary;
+        } catch (err) {}
+      }
+      if (!primaryImg && data.thumbnailData) {
+        primaryImg = data.thumbnailData;
+      }
+      if (!primaryImg && images.length > 0) {
+        primaryImg = images[0];
+      }
+      if (images.length === 0 && primaryImg) {
+        images = [primaryImg];
+      }
+
+      // Load variant images from IndexedDB or in-memory media cache if present
+      const cachedMedia = productMediaCache.get(docSnap.id);
+      const variantsWithImages = await Promise.all((data.variants || []).map(async (v: any) => {
+        if (v && v.id && !v.imageData) {
+          if (cachedMedia?.variantImages?.[v.id]) {
+            return { ...v, imageData: cachedMedia.variantImages[v.id] };
+          }
+          try {
+            const vImg = await getVariantFile(v.id);
+            if (vImg) return { ...v, imageData: vImg };
+          } catch (err) {
+            console.warn("Could not load variant image:", err);
+          }
+        }
+        return v;
+      }));
+
+      // Background one-time migration: if local browser has images that aren't in Firestore yet, sync them up
+      const hasLocalMedia = Boolean(primaryImg || images.length > 0 || variantsWithImages.some((v: any) => Boolean(v?.imageData)));
+      if (hasLocalMedia && !data.thumbnailData && !data.mediaSyncedAt && !syncedProductMediaIds.has(docSnap.id)) {
+        syncedProductMediaIds.add(docSnap.id);
+        (async () => {
+          try {
+            const firstVarImg = variantsWithImages.find((v: any) => v?.imageData)?.imageData;
+            const thumb = await buildCompactThumbnail(primaryImg || images[0] || firstVarImg);
+            await syncProductMediaToFirestore(docSnap.id, {
+              primaryImage: primaryImg,
+              images: images,
+              spin360Images: spin360Images,
+              variants: variantsWithImages
+            });
+            await updateDoc(doc(db, 'products', docSnap.id), {
+              ...(thumb ? { thumbnailData: thumb } : {}),
+              mediaSyncedAt: new Date().toISOString()
+            });
+          } catch (syncErr) {
+            console.warn('Background media sync skipped:', syncErr);
+          }
+        })();
+      }
+
+      const productItem: Product = {
+        id: data.id || docSnap.id,
+        docId: docSnap.id,
+        name: resolvedName,
+        category: resolvedCategory,
+        description: resolvedDescription,
+        price: data.price || data.details?.price || data.totalUnitPrice || '0',
+        vendorId: data.vendorId || '',
+        vendorName: data.vendorName || '',
+        createdAt: data.createdAt || null,
+        ...data,
+        productImageData: primaryImg,
+        variants: variantsWithImages,
+        hasVariants: Boolean(variantsWithImages && variantsWithImages.length > 0),
+        images,
+        spin360Images
+      };
+      return productItem;
+    })) as Product[];
+
+    if (active) {
+      callback(products);
+    }
+  };
+
+  const attachListener = () => {
+    if (unsubscribeSnapshot) {
+      unsubscribeSnapshot();
+      unsubscribeSnapshot = undefined;
+    }
+    const q = query(getProductsCollection(), orderBy('createdAt', 'desc'));
+    unsubscribeSnapshot = onSnapshot(
+      q,
+      (snapshot) => {
+        void processSnapshot(snapshot);
+      },
+      (error) => {
+        console.warn("Ordered products query error, retrying without orderBy:", error);
+        if (unsubscribeSnapshot) {
+          unsubscribeSnapshot();
+          unsubscribeSnapshot = undefined;
+        }
+        unsubscribeSnapshot = onSnapshot(
+          getProductsCollection(),
+          (fallbackSnap) => {
+            void processSnapshot(fallbackSnap);
+          },
+          (fallbackErr) => {
+            console.warn("Error fetching products:", fallbackErr);
+            if (active) callback([]);
+          }
+        );
+      }
+    );
+  };
+
+  attachListener();
+
+  // Re-attach cleanly when auth state changes so authenticated writes/migrations run immediately
+  const unsubscribeAuth = onAuthStateChanged(auth, () => {
+    if (active && !unsubscribeSnapshot) {
+      attachListener();
     }
   });
 
   return () => {
+    active = false;
     unsubscribeAuth();
     if (unsubscribeSnapshot) {
       unsubscribeSnapshot();

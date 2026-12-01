@@ -116,6 +116,15 @@
         "billDate": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "materialId", "materialName", "type", "quantity"]
+    },
+    "StorefrontSettings": {
+      "title": "StorefrontSettings",
+      "description": "Cloud-synced storefront display settings such as the compressed hero banner image.",
+      "type": "object",
+      "properties": {
+        "bannerData": { "type": "string", "maxLength": 950000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -142,6 +151,10 @@
     "/inventory_history/{historyId}": {
       "schema": { "$ref": "#/entities/InventoryHistory" },
       "description": "Inventory inward bill and project dispatch movement ledger"
+    },
+    "/storefront_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StorefrontSettings" },
+      "description": "Storefront hero banner and display settings synced across deployments"
     }
   }
 }

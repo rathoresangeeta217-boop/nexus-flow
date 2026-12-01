@@ -8,7 +8,7 @@ import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getVariantFile, compressImageFile } from '../lib/fileStorage';
 import { useAuth } from '../contexts/AuthContext';
-import { set, get } from 'idb-keyval';
+import { subscribeToStorefrontBanner, saveStorefrontBanner, removeStorefrontBanner } from '../lib/storefrontSettings';
 import { getTableTopHex, getScreenHex, getLegHex } from '../components/WorkstationLiveRenderer';
 import { Workstation3DViewer } from '../components/Workstation3DViewer';
 import { WorkstationTechnicalInfographicModal } from '../components/WorkstationTechnicalInfographicModal';
@@ -40,6 +40,9 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [cart, setCart] = useState<StorefrontCartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  const [isUploadingBanner, setIsUploadingBanner] = useState(false);
+  const [bannerUploadError, setBannerUploadError] = useState<string | null>(null);
+  const bannerInputRef = React.useRef<HTMLInputElement | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [selectedSizeVariantId, setSelectedSizeVariantId] = useState<string | null>(null);
@@ -110,21 +113,38 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
     }
   };
   useEffect(() => {
-    get('storefront_banner')
-      .then(url => { if (url) setBannerUrl(url as string); })
-      .catch(err => console.warn('Could not read cached banner:', err));
+    const unsubBanner = subscribeToStorefrontBanner(setBannerUrl);
+    return () => unsubBanner();
   }, []);
 
-  const handleBannerUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64 = reader.result as string;
-        setBannerUrl(base64);
-        set('storefront_banner', base64);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setBannerUploadError(null);
+    setIsUploadingBanner(true);
+    try {
+      const savedUrl = await saveStorefrontBanner(file);
+      setBannerUrl(savedUrl);
+    } catch (err: any) {
+      console.error('Error uploading storefront banner:', err);
+      setBannerUploadError(err?.message || 'Failed to upload banner image.');
+    } finally {
+      setIsUploadingBanner(false);
+      if (bannerInputRef.current) bannerInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveBanner = async () => {
+    setBannerUploadError(null);
+    setIsUploadingBanner(true);
+    try {
+      await removeStorefrontBanner();
+      setBannerUrl(null);
+    } catch (err: any) {
+      console.error('Error removing storefront banner:', err);
+      setBannerUploadError(err?.message || 'Failed to remove banner.');
+    } finally {
+      setIsUploadingBanner(false);
     }
   };
 
@@ -758,12 +778,66 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
       {/* Hero Section */}
       {!searchQuery && selectedCategory === 'All' && (
         <div className="relative w-full overflow-hidden bg-slate-100 min-h-[200px] md:min-h-[380px] lg:min-h-[460px] flex items-center justify-center group">
+          <input
+            ref={bannerInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleBannerUpload}
+            className="hidden"
+          />
           {bannerUrl ? (
-            <img src={bannerUrl} alt="Storefront Banner" className="w-full h-full object-cover absolute inset-0" />
+            <>
+              <img src={bannerUrl} alt="Storefront Banner" className="w-full h-full object-cover absolute inset-0" />
+              <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  disabled={isUploadingBanner}
+                  onClick={() => bannerInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/95 hover:bg-white text-slate-800 text-xs font-semibold shadow-md border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isUploadingBanner ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  Change Banner
+                </button>
+                <button
+                  type="button"
+                  disabled={isUploadingBanner}
+                  onClick={handleRemoveBanner}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/95 hover:bg-rose-600 text-rose-600 hover:text-white text-xs font-semibold shadow-md border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Remove
+                </button>
+              </div>
+            </>
           ) : (
-            <div className="text-slate-400 flex flex-col items-center">
+            <div className="text-slate-400 flex flex-col items-center p-6 text-center">
               <ImagePlus className="w-12 h-12 mb-2 opacity-50" />
-              <p className="font-medium uppercase tracking-widest text-sm opacity-50">No Banner Uploaded</p>
+              <p className="font-medium uppercase tracking-widest text-sm opacity-60 mb-4">No Banner Uploaded</p>
+              <button
+                type="button"
+                disabled={isUploadingBanner}
+                onClick={() => bannerInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isUploadingBanner ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Uploading Banner...
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-4 h-4" />
+                    Upload Banner Image
+                  </>
+                )}
+              </button>
+              {bannerUploadError && (
+                <p className="text-xs text-rose-600 font-medium mt-2">{bannerUploadError}</p>
+              )}
             </div>
           )}
         </div>
