@@ -374,6 +374,11 @@ export const isCategoryMatch = (productCategory?: string, targetCategory?: strin
   if ((normTarget.includes('seating') || normTarget.includes('sitting')) && 
       (normProduct.includes('seating') || normProduct.includes('sitting'))) return true;
 
+  // Ready to Ship flexible matching
+  const compactTarget = normTarget.replace(/[^a-z0-9]/g, '');
+  const compactProduct = normProduct.replace(/[^a-z0-9]/g, '');
+  if (compactTarget === 'readytoship' && compactProduct === 'readytoship') return true;
+
   return false;
 };
 
@@ -525,6 +530,49 @@ export const deleteProduct = async (docId: string, variants?: ProductVariant[]) 
       }
     }
   }
+};
+
+export const isReadyToShipProduct = (product: Product): boolean => {
+  const cat = product.category || product.details?.category || '';
+  return isCategoryMatch(cat, 'Ready to Ship');
+};
+
+export const deleteProductsBulk = async (
+  targetProducts: Product[],
+  onProgress?: (completed: number, total: number) => void
+): Promise<{ deletedCount: number; failedCount: number; deletedDocIds: string[] }> => {
+  const validTargets = targetProducts.filter(
+    (p): p is Product & { docId: string } => Boolean(p.docId) && p.docId !== 'alfa_workstation_default'
+  );
+  const total = validTargets.length;
+  let completed = 0;
+  let deletedCount = 0;
+  let failedCount = 0;
+  const deletedDocIds: string[] = [];
+
+  if (onProgress) onProgress(0, total);
+
+  const CONCURRENCY = 5;
+  for (let i = 0; i < validTargets.length; i += CONCURRENCY) {
+    const chunk = validTargets.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (product) => {
+        try {
+          await deleteProduct(product.docId, product.variants);
+          deletedCount += 1;
+          deletedDocIds.push(product.docId);
+        } catch (err) {
+          console.error(`Failed to delete product ${product.docId}:`, err);
+          failedCount += 1;
+        } finally {
+          completed += 1;
+          if (onProgress) onProgress(completed, total);
+        }
+      })
+    );
+  }
+
+  return { deletedCount, failedCount, deletedDocIds };
 };
 
 export const subscribeToProducts = (callback: (products: Product[]) => void) => {

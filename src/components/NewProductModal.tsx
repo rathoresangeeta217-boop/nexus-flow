@@ -90,6 +90,7 @@ export const PRODUCT_ANGLE_SLOTS = [
 ] as const;
 
 export const CATALOG_CATEGORIES: Record<string, string[]> = {
+  "Ready to Ship": [],
   "Workstation": ["Linear Workstation", "L-Shape Workstation", "Cluster Workstation", "Face to Face", "Wall Facing", "Cubicle"],
   "Office Studio": ["Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"],
   "Homes": ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks"],

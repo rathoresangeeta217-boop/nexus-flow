@@ -1,14 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { Package, Plus, Search, Edit, Trash2, Eye } from 'lucide-react';
-import { subscribeToProducts, deleteProduct, saveProduct, updateProductData, Product, parsePriceNumber, resolveVariantPriceMode } from '../lib/products';
+import { Package, Plus, Edit, Eye, FileSpreadsheet } from 'lucide-react';
+import { subscribeToProducts, isReadyToShipProduct, saveProduct, updateProductData, Product, parsePriceNumber, resolveVariantPriceMode } from '../lib/products';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
+import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 
 export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedProductForDetail, setSelectedProductForDetail] = useState<Product | null>(null);
 
@@ -41,32 +44,18 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
     }
   };
 
-  const [productToDelete, setProductToDelete] = useState<Product | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-
-  const handleDeleteProduct = (product: Product) => {
-    setProductToDelete(product);
-  };
-
-  const confirmDeleteProduct = async () => {
-    if (!productToDelete || !productToDelete.docId) return;
-    setIsDeleting(true);
-    try {
-      await deleteProduct(productToDelete.docId, productToDelete.variants);
-      setProductToDelete(null);
-    } catch (error) {
-      console.error("Error deleting product:", error);
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
+  const readyToShipCount = products.filter(p => Boolean(p.docId) && isReadyToShipProduct(p)).length;
 
   const filteredProducts = products.filter(p => {
     const pName = (p.name || (p as any).productName || '').toLowerCase();
     const pCat = (p.category || p.details?.category || '').toLowerCase();
     const q = (searchQuery || '').toLowerCase();
-    return pName.includes(q) || pCat.includes(q);
+    const matchesQuery = pName.includes(q) || pCat.includes(q);
+    if (!matchesQuery) return false;
+    if (categoryFilter === 'Ready to Ship') {
+      return pCat.replace(/[^a-z0-9]/g, '') === 'readytoship';
+    }
+    return true;
   });
 
   return (
@@ -76,12 +65,46 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
           <h2 className="text-xl font-bold text-slate-800 tracking-tight">Products Catalog</h2>
           <p className="text-sm text-slate-500 font-medium mt-1">Manage all products and catalog items</p>
         </div>
-        <button 
-          onClick={() => { setSelectedProduct(null); setIsModalOpen(true); }}
-          className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm flex items-center"
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <button
+            onClick={() => setIsBulkUploadOpen(true)}
+            className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 transition-colors shadow-sm flex items-center cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 mr-2" />
+            Bulk Upload (Excel)
+          </button>
+          <button 
+            onClick={() => { setSelectedProduct(null); setIsModalOpen(true); }}
+            className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm flex items-center cursor-pointer"
+          >
+            <Plus className="w-4 h-4 mr-2" />
+            Add Product
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('All')}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+            categoryFilter === 'All'
+              ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+          }`}
         >
-          <Plus className="w-4 h-4 mr-2" />
-          Add Product
+          All Products ({products.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('Ready to Ship')}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+            categoryFilter === 'Ready to Ship'
+              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+              : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+          }`}
+        >
+          Ready to Ship ({readyToShipCount})
         </button>
       </div>
 
@@ -187,9 +210,19 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
                     </div>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-800">
-                      {product.category || product.details?.category || '-'}
-                    </span>
+                    {(() => {
+                      const catLabel = product.category || product.details?.category || '-';
+                      const isReady = catLabel.toLowerCase().replace(/[^a-z0-9]/g, '') === 'readytoship';
+                      return (
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${
+                          isReady
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-800'
+                        }`}>
+                          {catLabel}
+                        </span>
+                      );
+                    })()}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-semibold">
                     {(() => {
@@ -223,16 +256,9 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
                     <button 
                       onClick={() => { setSelectedProduct(product); setIsModalOpen(true); }}
                       title="Edit Product"
-                      className="text-indigo-600 hover:text-indigo-900 mr-3.5 p-1 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
+                      className="text-indigo-600 hover:text-indigo-900 p-1 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
                     >
                       <Edit className="w-4 h-4" />
-                    </button>
-                    <button 
-                      onClick={() => handleDeleteProduct(product)}
-                      title="Delete Product"
-                      className="text-red-600 hover:text-red-900 p-1 rounded-md hover:bg-red-50 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
                     </button>
                   </td>
 
@@ -259,49 +285,19 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
         initialData={selectedProduct}
       />
 
+      <BulkProductUploadModal
+        isOpen={isBulkUploadOpen}
+        onClose={() => setIsBulkUploadOpen(false)}
+        vendors={vendors}
+        existingProducts={products}
+      />
+
       <ProductDetailModal 
         isOpen={!!selectedProductForDetail}
         onClose={() => setSelectedProductForDetail(null)}
         product={selectedProductForDetail}
         vendor={selectedProductForDetail?.vendorId ? vendors.find(v => v.id === selectedProductForDetail.vendorId) || null : null}
       />
-
-      {/* Delete Confirmation Modal */}
-      {productToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="p-6">
-              <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 mb-4">
-                <Trash2 className="w-6 h-6" />
-              </div>
-              <h3 className="text-lg font-black text-slate-900 mb-1">
-                Delete Product?
-              </h3>
-              <p className="text-sm text-slate-600 mb-4">
-                Are you sure you want to delete <strong className="text-slate-900 font-bold">"{productToDelete.name || (productToDelete as any).productName}"</strong>? This action cannot be undone.
-              </p>
-            </div>
-            <div className="bg-slate-50 px-6 py-4 flex items-center justify-end gap-3 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setProductToDelete(null)}
-                className="px-4 py-2 rounded-xl text-slate-700 hover:bg-slate-200/80 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={confirmDeleteProduct}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-colors shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? "Deleting..." : "Delete Product"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

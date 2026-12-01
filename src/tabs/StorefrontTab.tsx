@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { subscribeToProducts, Product, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia } from '../lib/products';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Truck, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit } from 'lucide-react';
+import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
+import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Truck, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getVariantFile, compressImageFile } from '../lib/fileStorage';
@@ -29,6 +30,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [products, setProducts] = useState<Product[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
+  const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [editingStorefrontProduct, setEditingStorefrontProduct] = useState<Product | null>(null);
   const [isQuickUploadingPhoto, setIsQuickUploadingPhoto] = useState(false);
   const quickPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -224,6 +226,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   };
 
   const allProductCategories = deduplicateCategories([
+    "Ready to Ship",
     ...products.map(p => p.category || p.details?.category).filter(Boolean),
     "Office Studio", "Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series",
     "Homes", "Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks",
@@ -618,6 +621,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   name: 'Factories & Warehouses',
                   subItems: ["Racks", "Lockers", "Customize"]
                 },
+                { name: 'Ready to Ship' },
                 { name: 'Catalogues' }
               ].map(item => (
                 <div key={item.name} className="relative group">
@@ -712,6 +716,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                 name: 'Factories & Warehouses',
                 subItems: ["Racks", "Lockers", "Customize"]
               },
+              { name: 'Ready to Ship' },
               { name: 'Catalogues' }
             ].map(item => (
               <div key={item.name} className="space-y-1">
@@ -1974,15 +1979,22 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   </p>
                 )}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 {!searchQuery && (
                   <div className="text-sm font-bold text-slate-500 bg-white px-3 py-1.5 rounded-lg border border-slate-200">
                     {filteredProducts.length} items
                   </div>
                 )}
                 <button
+                  onClick={() => setIsBulkUploadOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  Bulk Upload (Excel)
+                </button>
+                <button
                   onClick={() => setIsNewProductModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm"
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   {isCategoryMatch(selectedCategory, "Workstation") ? "Add Product to Workstation" : "Add Product"}
@@ -1999,7 +2011,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   <div className="mb-8">
                     <h4 className="font-semibold text-slate-900 mb-4 text-sm uppercase tracking-wide">Categories</h4>
                     <div className="space-y-3">
-                      {['All', "Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"].map(cat => (
+                      {['All', 'Ready to Ship', "Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"].map(cat => (
                         <label key={cat} className="flex items-center gap-3 cursor-pointer group">
                           <input 
                             type="radio" 
@@ -2245,7 +2257,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                     setQuotationVariantIds(hasVariants && product.variants![0]?.id ? [product.variants![0].id] : undefined);
                                     setIsQuotationModalOpen(true);
                                   }}
-                                  className="w-full py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition-colors flex items-center justify-center gap-2 shadow-sm"
+                                  className="w-full py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                                 >
                                   <FileText className="w-4 h-4" /> Create Quotation
                                 </button>
@@ -2464,6 +2476,14 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
         vendors={vendors}
         onAddProduct={handleAddProduct}
         defaultCategory={selectedCategory !== 'All' ? selectedCategory : "Workstation's"}
+      />
+
+      <BulkProductUploadModal
+        isOpen={isBulkUploadOpen}
+        onClose={() => setIsBulkUploadOpen(false)}
+        vendors={vendors}
+        existingProducts={products}
+        defaultCategory={selectedCategory !== 'All' ? selectedCategory : 'Ready to Ship'}
       />
 
       {/* 2D Technical Infographic Specification Modal */}

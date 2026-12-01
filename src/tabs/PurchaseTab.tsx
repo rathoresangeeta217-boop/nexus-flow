@@ -14,7 +14,7 @@ import React, { useState, useEffect } from 'react';
 import { saveProductFile, getProductFile } from '../lib/fileStorage';
 import { updateProductData } from '../lib/products';
 import { subscribeToPurchases, savePurchase, deletePurchase, Purchase } from '../lib/purchases';
-import { subscribeToProducts, saveProduct, deleteProduct, Product } from '../lib/products';
+import { subscribeToProducts, saveProduct, Product } from '../lib/products';
 import { subscribeToVendors, saveVendor, deleteVendor, Vendor } from '../lib/vendors';
 import { getPublicUrl } from '../lib/utils';
 import { subscribeToQuotes, QuoteRequest, deleteQuoteRequest } from '../lib/quotes';
@@ -283,16 +283,6 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
     } catch (error: any) {
       console.error('Error deleting purchase order:', error);
       alert(`Failed to delete purchase order: ${error.message}`);
-    }
-  };
-
-  const handleDeleteProduct = async (docId: string) => {
-    try {
-      await deleteProduct(docId);
-      setConfirmingDeleteId(null);
-    } catch (error: any) {
-      console.error('Error deleting product:', error);
-      alert(`Failed to delete product: ${error.message}`);
     }
   };
 
@@ -1041,25 +1031,7 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
                             >
                               <Edit className="w-4 h-4" />
                             </button>
-                            <button
-                               onClick={(e) => {
-                                 e.stopPropagation();
-                                 setConfirmingDeleteId(product.id!);
-                               }}
-                               className="p-1.5 bg-white text-rose-500 hover:bg-rose-50 rounded-md shadow-sm border border-slate-200"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
                           </div>
-                          {confirmingDeleteId === product.id && (
-                             <div className="absolute inset-0 bg-white/90 flex flex-col items-center justify-center gap-2">
-                               <span className="text-sm font-medium text-slate-700">Delete product?</span>
-                               <div className="flex gap-2">
-                                 <button onClick={() => setConfirmingDeleteId(null)} className="px-3 py-1 bg-slate-100 rounded text-xs font-medium">No</button>
-                                 <button onClick={() => handleDeleteProduct(product.id!)} className="px-3 py-1 bg-rose-600 text-white rounded text-xs font-medium">Yes</button>
-                               </div>
-                             </div>
-                          )}
                         </div>
                         <div className="p-4 flex-1 flex flex-col">
                           <div className="text-xs font-medium text-indigo-600 mb-1">{product.vendorName}</div>
