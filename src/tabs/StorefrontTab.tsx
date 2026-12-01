@@ -35,6 +35,9 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [isQuickUploadingPhoto, setIsQuickUploadingPhoto] = useState(false);
   const quickPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
   const prevSelectedProductIdRef = React.useRef<string | null>(null);
+  const pendingProductIdRef = React.useRef<string | null>(
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('product') : null
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [cart, setCart] = useState<StorefrontCartItem[]>([]);
@@ -312,6 +315,39 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   } as any;
 
   const displayProducts = hasAlfaWorkstation ? products : [defaultAlfaWorkstation, ...products];
+
+  // Open the specific product when arriving via a shared product link (/?product=<id>)
+  useEffect(() => {
+    const targetId = pendingProductIdRef.current;
+    if (!targetId) return;
+    const matched = displayProducts.find(
+      p => p && ((p.docId && p.docId === targetId) || (p.id && p.id === targetId))
+    );
+    if (matched) {
+      pendingProductIdRef.current = null;
+      setSelectedProduct(matched);
+    }
+  }, [products]);
+
+  // Keep the URL query parameter synced with the selected product
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.location.pathname.toLowerCase().startsWith('/admin')) return;
+    const url = new URL(window.location.href);
+    if (selectedProduct) {
+      pendingProductIdRef.current = null;
+      const productId = selectedProduct.docId || selectedProduct.id;
+      if (productId && url.searchParams.get('product') !== productId) {
+        url.pathname = '/';
+        url.searchParams.set('product', productId);
+        window.history.replaceState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+      }
+    } else if (!pendingProductIdRef.current && url.searchParams.has('product')) {
+      url.searchParams.delete('product');
+      const qs = url.searchParams.toString();
+      window.history.replaceState({}, '', qs ? `${url.pathname}?${qs}` : url.pathname);
+    }
+  }, [selectedProduct]);
 
   let filteredProducts = displayProducts.filter(p => {
     if (!p) return false;
@@ -1484,16 +1520,37 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                           <button
                             type="button"
                             onClick={() => {
-                              if (navigator.clipboard) {
-                                navigator.clipboard.writeText(window.location.href).catch(() => {});
+                              const productId = selectedProduct.docId || selectedProduct.id;
+                              const productUrl = `${window.location.origin}/?product=${encodeURIComponent(productId)}`;
+                              const copyFallback = () => {
+                                const textarea = document.createElement('textarea');
+                                textarea.value = productUrl;
+                                textarea.style.position = 'fixed';
+                                textarea.style.opacity = '0';
+                                document.body.appendChild(textarea);
+                                textarea.select();
+                                try {
+                                  document.execCommand('copy');
+                                } catch {}
+                                document.body.removeChild(textarea);
+                              };
+                              if (navigator.clipboard && window.isSecureContext) {
+                                navigator.clipboard.writeText(productUrl).catch(copyFallback);
+                              } else {
+                                copyFallback();
                               }
                               setCopiedShareToast(true);
                               setTimeout(() => setCopiedShareToast(false), 2000);
                             }}
-                            title="Copy product link"
+                            title={copiedShareToast ? 'Product link copied!' : 'Copy product link'}
                             className="p-2 text-slate-500 hover:text-slate-900 transition-colors cursor-pointer shrink-0 relative"
                           >
                             {copiedShareToast ? <Check className="w-4.5 h-4.5 text-emerald-600" /> : <Share2 className="w-4.5 h-4.5" />}
+                            {copiedShareToast && (
+                              <span className="absolute -bottom-7 right-0 whitespace-nowrap bg-slate-900 text-white text-[11px] font-medium px-2 py-0.5 rounded shadow-md pointer-events-none">
+                                Link copied
+                              </span>
+                            )}
                           </button>
                         </div>
                       </div>
