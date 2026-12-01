@@ -23,19 +23,61 @@ import { AuthView } from './components/AuthView';
 import { UsersTab } from './tabs/UsersTab';
 import { subscribeToOrders, Order } from './lib/orders';
 
+const isAdminLoginUrl = (pathname: string) => /^\/adminlogin\/?$/i.test(pathname);
+const isAdminPanelUrl = (pathname: string) => /^\/admin(\/|$)/i.test(pathname) && !isAdminLoginUrl(pathname);
+
 export default function App() {
-  const { user, profile, loading, authError } = useAuth();
+  const { user, profile, loading, isAdminSession, markAdminLoginSession } = useAuth();
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
   const [activeTab, setActiveTab] = useState<TabName>(() => {
-    const saved = localStorage.getItem('srk_active_tab') as TabName;
-    if (saved) return saved;
-    return 'Orders';
+    const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+    if (isAdminLoginUrl(pathname) || isAdminPanelUrl(pathname)) {
+      const saved = localStorage.getItem('srk_active_tab') as TabName;
+      if (saved && saved !== 'Storefront') return saved;
+      return 'Orders';
+    }
+    return 'Storefront';
   });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const nextPath = window.location.pathname;
+      setCurrentPath(nextPath);
+      if (isAdminLoginUrl(nextPath) || isAdminPanelUrl(nextPath)) {
+        setActiveTab(prev => (prev === 'Storefront' ? 'Orders' : prev));
+      } else {
+        setActiveTab('Storefront');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   useEffect(() => {
     if (activeTab) {
       localStorage.setItem('srk_active_tab', activeTab);
     }
+    if (typeof window !== 'undefined') {
+      if (activeTab === 'Storefront' && isAdminPanelUrl(window.location.pathname)) {
+        window.history.replaceState({}, '', '/');
+        setCurrentPath('/');
+      }
+    }
   }, [activeTab]);
+
+  // After signing in via /adminlogin, mark admin session and navigate into the Admin Panel
+  useEffect(() => {
+    if (loading) return;
+    if (isAdminLoginUrl(currentPath) && user && profile && profile.isActive) {
+      markAdminLoginSession();
+      window.history.replaceState({}, '', '/admin');
+      setCurrentPath('/admin');
+      setActiveTab(prev => (prev === 'Storefront' ? 'Orders' : prev));
+    }
+  }, [currentPath, user, profile, loading, markAdminLoginSession]);
+
   const [quoteId, setQuoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [approvalOrderId, setApprovalOrderId] = useState<string | null>(null);
@@ -88,17 +130,29 @@ export default function App() {
     );
   }
 
-  // Only gate internal admin tabs behind authentication; Storefront is accessible
-  if (activeTab !== 'Storefront' && (!user || !profile || !profile.isActive)) {
-    return <AuthView />;
-  }
-
   if (approvalOrderId) {
     return <AdminApprovalView orderId={approvalOrderId} />;
   }
 
   if (quoteId) {
     return <VendorQuoteForm quoteId={quoteId} />;
+  }
+
+  const isAuthenticatedAdmin = Boolean(user && profile && profile.isActive);
+  const onAdminLoginRoute = isAdminLoginUrl(currentPath);
+  const onAdminRoute = isAdminPanelUrl(currentPath);
+
+  // Show Admin Login screen whenever visiting /adminlogin (not logged in) or accessing admin tabs without auth
+  if (onAdminLoginRoute && !isAuthenticatedAdmin) {
+    return <AuthView />;
+  }
+
+  if ((onAdminRoute || activeTab !== 'Storefront') && (!isAuthenticatedAdmin || !isAdminSession)) {
+    if (onAdminRoute || onAdminLoginRoute) {
+      return <AuthView />;
+    }
+    // Public root URL '/' without an admin login session always shows the public Storefront
+    return <StorefrontTab setActiveTab={setActiveTab} />;
   }
 
   // Handle active tab fallback if a role doesn't have access to current tab

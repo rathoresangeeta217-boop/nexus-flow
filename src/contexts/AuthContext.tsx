@@ -3,11 +3,18 @@ import { User, onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut }
 import { auth, googleProvider } from '../lib/firebase';
 import { UserProfile, getUserProfile, createUserProfile, resolveDefaultUserIdentity } from '../lib/users';
 
+const ADMIN_LOGIN_SESSION_KEY = 'srk_admin_login_session';
+
+const isAdminRoutePath = (pathname: string) =>
+  /^\/adminlogin\/?$/i.test(pathname) || /^\/admin(\/|$)/i.test(pathname);
+
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
   authError: string | null;
+  isAdminSession: boolean;
+  markAdminLoginSession: () => void;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -20,6 +27,27 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isAdminSession, setIsAdminSession] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADMIN_LOGIN_SESSION_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const markAdminLoginSession = () => {
+    try {
+      localStorage.setItem(ADMIN_LOGIN_SESSION_KEY, '1');
+    } catch {}
+    setIsAdminSession(true);
+  };
+
+  const clearAdminLoginSession = () => {
+    try {
+      localStorage.removeItem(ADMIN_LOGIN_SESSION_KEY);
+    } catch {}
+    setIsAdminSession(false);
+  };
 
   const refreshProfile = async () => {
     if (user) {
@@ -38,6 +66,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       clearTimeout(safetyTimer);
       setUser(currentUser);
       if (currentUser) {
+        if (typeof window !== 'undefined' && isAdminRoutePath(window.location.pathname)) {
+          markAdminLoginSession();
+        } else {
+          try {
+            setIsAdminSession(localStorage.getItem(ADMIN_LOGIN_SESSION_KEY) === '1');
+          } catch {
+            setIsAdminSession(false);
+          }
+        }
         try {
           // Timeout after 2.5s if Firestore connection stalls
           const fetchPromise = getUserProfile(currentUser.uid);
@@ -100,6 +137,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         }
       } else {
         setProfile(null);
+        clearAdminLoginSession();
       }
       setLoading(false);
     });
@@ -112,17 +150,27 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const signInWithGoogle = async () => {
     try {
       await signInWithPopup(auth, googleProvider);
+      if (typeof window !== 'undefined' && isAdminRoutePath(window.location.pathname)) {
+        markAdminLoginSession();
+      }
     } catch (error) {
       console.error("Error signing in with Google", error);
     }
   };
 
   const signOut = async () => {
+    clearAdminLoginSession();
+    try {
+      localStorage.setItem('srk_active_tab', 'Storefront');
+    } catch {}
     await firebaseSignOut(auth);
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, authError, signInWithGoogle, signOut, refreshProfile }}>
+    <AuthContext.Provider value={{ user, profile, loading, authError, isAdminSession, markAdminLoginSession, signInWithGoogle, signOut, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );

@@ -5,21 +5,20 @@ import { auth } from '../lib/firebase';
 import { LogIn, Loader2, Clock } from 'lucide-react';
 
 export function AuthView() {
-  const { user, profile, loading, signInWithGoogle, signOut } = useAuth();
+  const { user, profile, loading, signOut, markAdminLoginSession } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
-  
-  
 
-  const handleEmailSignIn = async (e) => {
+  const handleEmailSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
     setIsSigningIn(true);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password.trim());
-    } catch (err) {
+      markAdminLoginSession();
+    } catch (err: any) {
       console.error(err);
       if (err.code === 'auth/operation-not-allowed') {
          setAuthError('Email/Password sign-in is not enabled in Firebase Console.');
@@ -117,6 +116,9 @@ export function AuthView() {
           <button
             type="button"
             onClick={() => {
+              try {
+                localStorage.setItem('srk_active_tab', 'Storefront');
+              } catch {}
               window.history.pushState({}, '', '/');
               window.location.reload();
             }}

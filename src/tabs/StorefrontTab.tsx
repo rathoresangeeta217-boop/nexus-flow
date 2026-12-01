@@ -77,8 +77,9 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [copiedShareToast, setCopiedShareToast] = useState(false);
   const [deliveryPincode, setDeliveryPincode] = useState('122008');
   const [checkedPincode, setCheckedPincode] = useState('122008');
-  const { profile } = useAuth();
+  const { user, profile, isAdminSession } = useAuth();
   const isStaffOrAdmin = profile?.role === 'admin' || profile?.role === 'super_admin' || profile?.role === 'sales_executive' || profile?.role === 'employee';
+  const canManageStorefront = Boolean(user && profile?.isActive && isStaffOrAdmin && isAdminSession);
 
   const handleCaptureSnapshotPicture = () => {
     // If in 3D mode, export current WebGL canvas as a crisp high-resolution PNG
@@ -677,7 +678,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
             </div>
 
             <div className="flex items-center gap-4">
-              {(profile?.role === 'admin' || profile?.role === 'super_admin' || profile?.role === 'sales_executive' || profile?.role === 'employee') && setActiveTab && (
+              {canManageStorefront && setActiveTab && (
                 <button 
                   onClick={() => { window.history.pushState({}, '', '/admin'); setActiveTab('Products'); }}
                   className="hidden md:flex items-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors shadow-2xs cursor-pointer"
@@ -776,42 +777,46 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
       </header>
 
       {/* Hero Section */}
-      {!searchQuery && selectedCategory === 'All' && (
+      {!searchQuery && selectedCategory === 'All' && (bannerUrl || canManageStorefront) && (
         <div className="relative w-full overflow-hidden bg-slate-100 min-h-[200px] md:min-h-[380px] lg:min-h-[460px] flex items-center justify-center group">
-          <input
-            ref={bannerInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleBannerUpload}
-            className="hidden"
-          />
+          {canManageStorefront && (
+            <input
+              ref={bannerInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleBannerUpload}
+              className="hidden"
+            />
+          )}
           {bannerUrl ? (
             <>
               <img src={bannerUrl} alt="Storefront Banner" className="w-full h-full object-cover absolute inset-0" />
-              <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                <button
-                  type="button"
-                  disabled={isUploadingBanner}
-                  onClick={() => bannerInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/95 hover:bg-white text-slate-800 text-xs font-semibold shadow-md border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {isUploadingBanner ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  Change Banner
-                </button>
-                <button
-                  type="button"
-                  disabled={isUploadingBanner}
-                  onClick={handleRemoveBanner}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/95 hover:bg-rose-600 text-rose-600 hover:text-white text-xs font-semibold shadow-md border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  Remove
-                </button>
-              </div>
+              {canManageStorefront && (
+                <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button
+                    type="button"
+                    disabled={isUploadingBanner}
+                    onClick={() => bannerInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/95 hover:bg-white text-slate-800 text-xs font-semibold shadow-md border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isUploadingBanner ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    Change Banner
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUploadingBanner}
+                    onClick={handleRemoveBanner}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/95 hover:bg-rose-600 text-rose-600 hover:text-white text-xs font-semibold shadow-md border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <div className="text-slate-400 flex flex-col items-center p-6 text-center">
@@ -1316,7 +1321,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                     />
                                   )}
 
-                                  {isStaffOrAdmin && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && !activeImageSrc && !activeVariant?.imageData && !resolvedCurrentImageSrc && (
+                                  {canManageStorefront && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && !activeImageSrc && !activeVariant?.imageData && !resolvedCurrentImageSrc && (
                                     <div
                                       className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl px-3.5 py-2 shadow-md"
                                       onClick={e => e.stopPropagation()}
@@ -1462,7 +1467,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                           {selectedProduct.name}
                         </h1>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {isStaffOrAdmin && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
+                          {canManageStorefront && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1974,7 +1979,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                       )}
 
                       {/* Action Buttons */}
-                      <div className="mt-auto pt-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className={`mt-auto pt-2 grid grid-cols-1 ${canManageStorefront ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
                         <button 
                           onClick={() => addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, resolvedCurrentImageSrc, selectedVariantIds)}
                           className="h-12 px-4 rounded-xl bg-[#1A2024] text-white font-semibold hover:bg-black transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
@@ -1982,15 +1987,17 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                           <ShoppingCart className="w-4 h-4 shrink-0" />
                           <span>Add To Quote</span>
                         </button>
-                        <button 
-                          onClick={() => {
-                            addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, resolvedCurrentImageSrc, selectedVariantIds);
-                            setIsCartOpen(true);
-                          }}
-                          className="h-12 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold transition-colors flex items-center justify-center cursor-pointer text-sm whitespace-nowrap"
-                        >
-                          Buy Now
-                        </button>
+                        {canManageStorefront && (
+                          <button 
+                            onClick={() => {
+                              addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, resolvedCurrentImageSrc, selectedVariantIds);
+                              setIsCartOpen(true);
+                            }}
+                            className="h-12 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold transition-colors flex items-center justify-center cursor-pointer text-sm whitespace-nowrap"
+                          >
+                            Buy Now
+                          </button>
+                        )}
                         <button 
                           onClick={() => {
                             setQuotationCartItems(null);
@@ -2053,27 +2060,29 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   </p>
                 )}
               </div>
-              <div className="flex items-center gap-3 flex-wrap">
-                {!searchQuery && (
-                  <div className="text-sm font-bold text-slate-500 bg-white px-3 py-1.5 rounded-lg border border-slate-200">
-                    {filteredProducts.length} items
-                  </div>
-                )}
-                <button
-                  onClick={() => setIsBulkUploadOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  Bulk Upload (Excel)
-                </button>
-                <button
-                  onClick={() => setIsNewProductModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  {isCategoryMatch(selectedCategory, "Workstation") ? "Add Product to Workstation" : "Add Product"}
-                </button>
-              </div>
+              {canManageStorefront && (
+                <div className="flex items-center gap-3 flex-wrap">
+                  {!searchQuery && (
+                    <div className="text-sm font-bold text-slate-500 bg-white px-3 py-1.5 rounded-lg border border-slate-200">
+                      {filteredProducts.length} items
+                    </div>
+                  )}
+                  <button
+                    onClick={() => setIsBulkUploadOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    Bulk Upload (Excel)
+                  </button>
+                  <button
+                    onClick={() => setIsNewProductModalOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {isCategoryMatch(selectedCategory, "Workstation") ? "Add Product to Workstation" : "Add Product"}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col lg:flex-row gap-8 items-start">
@@ -2205,18 +2214,27 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   )
                 ) : filteredProducts.length === 0 ? (
                   <div className="text-center py-20 bg-white rounded-xl border border-slate-200 p-8">
-                    <div className="inline-flex items-center justify-center w-20 h-20 bg-indigo-50 rounded-full mb-6">
-                      <Plus className="w-10 h-10 text-indigo-600" />
-                    </div>
-                    <h3 className="text-2xl font-bold text-slate-800 mb-2">No products found in {selectedCategory}</h3>
-                    <p className="text-slate-500 max-w-md mx-auto mb-6">Add your first workstation or product to this category now.</p>
-                    <button
-                      onClick={() => setIsNewProductModalOpen(true)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-md"
-                    >
-                      <Plus className="w-4 h-4" />
-                      {isCategoryMatch(selectedCategory, "Workstation") ? "Add Product to Workstation" : `Add Product to ${selectedCategory}`}
-                    </button>
+                    {canManageStorefront ? (
+                      <>
+                        <div className="inline-flex items-center justify-center w-20 h-20 bg-indigo-50 rounded-full mb-6">
+                          <Plus className="w-10 h-10 text-indigo-600" />
+                        </div>
+                        <h3 className="text-2xl font-bold text-slate-800 mb-2">No products found in {selectedCategory}</h3>
+                        <p className="text-slate-500 max-w-md mx-auto mb-6">Add your first workstation or product to this category now.</p>
+                        <button
+                          onClick={() => setIsNewProductModalOpen(true)}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-md cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          {isCategoryMatch(selectedCategory, "Workstation") ? "Add Product to Workstation" : `Add Product to ${selectedCategory}`}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <h3 className="text-xl font-bold text-slate-800 mb-2">No products found in {selectedCategory}</h3>
+                        <p className="text-sm text-slate-500 max-w-md mx-auto">New products for this category will be available soon.</p>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 md:gap-8">
