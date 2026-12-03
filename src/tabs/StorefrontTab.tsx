@@ -26,6 +26,43 @@ export interface StorefrontCartItem {
   selectedOptionsSummary?: string;
 }
 
+const slugifyProductName = (name: string): string =>
+  (name || '')
+    .toLowerCase()
+    .trim()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+const getProductUrlSlug = (product: Product, allProducts: Product[]): string => {
+  const rawName = product.name || (product as any).productName || '';
+  const baseSlug = slugifyProductName(rawName);
+  if (!baseSlug) return product.docId || product.id;
+
+  const sameSlugItems = allProducts.filter(
+    p => p && slugifyProductName(p.name || (p as any).productName || '') === baseSlug
+  );
+  if (sameSlugItems.length <= 1) return baseSlug;
+
+  const idx = sameSlugItems.findIndex(
+    p => (p.docId || p.id) === (product.docId || product.id)
+  );
+  return idx <= 0 ? baseSlug : `${baseSlug}-${idx + 1}`;
+};
+
+const extractProductTokenFromUrl = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  const pathMatch = window.location.pathname.match(/^\/product\/([^/?#]+)\/?$/i);
+  if (pathMatch && pathMatch[1]) {
+    try {
+      return decodeURIComponent(pathMatch[1]);
+    } catch {
+      return pathMatch[1];
+    }
+  }
+  return new URLSearchParams(window.location.search).get('product');
+};
+
 export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => void }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -35,9 +72,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [isQuickUploadingPhoto, setIsQuickUploadingPhoto] = useState(false);
   const quickPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
   const prevSelectedProductIdRef = React.useRef<string | null>(null);
-  const pendingProductIdRef = React.useRef<string | null>(
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('product') : null
-  );
+  const pendingProductIdRef = React.useRef<string | null>(extractProductTokenFromUrl());
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [cart, setCart] = useState<StorefrontCartItem[]>([]);
@@ -316,38 +351,55 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
 
   const displayProducts = hasAlfaWorkstation ? products : [defaultAlfaWorkstation, ...products];
 
-  // Open the specific product when arriving via a shared product link (/?product=<id>)
+  // Open the specific product when arriving via a shared product link (/product/<name> or /?product=<name-or-id>)
   useEffect(() => {
-    const targetId = pendingProductIdRef.current;
-    if (!targetId) return;
-    const matched = displayProducts.find(
-      p => p && ((p.docId && p.docId === targetId) || (p.id && p.id === targetId))
-    );
+    const targetToken = pendingProductIdRef.current;
+    if (!targetToken) return;
+    const normalizedTarget = slugifyProductName(targetToken);
+    const matched =
+      displayProducts.find(
+        p => p && getProductUrlSlug(p, displayProducts).toLowerCase() === targetToken.toLowerCase()
+      ) ||
+      displayProducts.find(
+        p => p && normalizedTarget && slugifyProductName(p.name || (p as any).productName || '') === normalizedTarget
+      ) ||
+      displayProducts.find(
+        p => p && ((p.docId && p.docId === targetToken) || (p.id && p.id === targetToken))
+      );
     if (matched) {
       pendingProductIdRef.current = null;
       setSelectedProduct(matched);
     }
   }, [products]);
 
-  // Keep the URL query parameter synced with the selected product
+  // Keep the browser URL synced with the selected product's readable name (/product/<product-name>)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (window.location.pathname.toLowerCase().startsWith('/admin')) return;
     const url = new URL(window.location.href);
     if (selectedProduct) {
       pendingProductIdRef.current = null;
-      const productId = selectedProduct.docId || selectedProduct.id;
-      if (productId && url.searchParams.get('product') !== productId) {
-        url.pathname = '/';
-        url.searchParams.set('product', productId);
-        window.history.replaceState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+      const productSlug = getProductUrlSlug(selectedProduct, displayProducts);
+      const targetPath = `/product/${encodeURIComponent(productSlug)}`;
+      if (url.pathname !== targetPath || url.searchParams.has('product')) {
+        url.searchParams.delete('product');
+        const remainingQs = url.searchParams.toString();
+        window.history.replaceState({}, '', remainingQs ? `${targetPath}?${remainingQs}` : targetPath);
       }
-    } else if (!pendingProductIdRef.current && url.searchParams.has('product')) {
-      url.searchParams.delete('product');
-      const qs = url.searchParams.toString();
-      window.history.replaceState({}, '', qs ? `${url.pathname}?${qs}` : url.pathname);
+      const pTitle = selectedProduct.name || (selectedProduct as any).productName;
+      if (pTitle) {
+        document.title = `${pTitle} | SRK Modular Furniture co.`;
+      }
+    } else if (!pendingProductIdRef.current) {
+      const isProductPath = /^\/product\/[^/?#]+\/?$/i.test(url.pathname);
+      if (isProductPath || url.searchParams.has('product')) {
+        url.searchParams.delete('product');
+        const remainingQs = url.searchParams.toString();
+        window.history.replaceState({}, '', remainingQs ? `/?${remainingQs}` : '/');
+      }
+      document.title = 'SRK Modular Furniture co.';
     }
-  }, [selectedProduct]);
+  }, [selectedProduct, products]);
 
   let filteredProducts = displayProducts.filter(p => {
     if (!p) return false;
@@ -1520,8 +1572,8 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                           <button
                             type="button"
                             onClick={() => {
-                              const productId = selectedProduct.docId || selectedProduct.id;
-                              const productUrl = `${window.location.origin}/?product=${encodeURIComponent(productId)}`;
+                              const productSlug = getProductUrlSlug(selectedProduct, displayProducts);
+                              const productUrl = `${window.location.origin}/product/${encodeURIComponent(productSlug)}`;
                               const copyFallback = () => {
                                 const textarea = document.createElement('textarea');
                                 textarea.value = productUrl;
