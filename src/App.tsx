@@ -8,6 +8,7 @@ import { OrdersTab } from './tabs/OrdersTab';
 import { PurchaseTab } from './tabs/PurchaseTab';
 import { ProductsTab } from './tabs/ProductsTab';
 import { QuotationsTab } from './tabs/QuotationsTab';
+import { ShowroomTab } from './tabs/ShowroomTab';
 import { StorefrontTab } from './tabs/StorefrontTab';
 import { ProductionTab } from './tabs/ProductionTab';
 import { DispatchedTab } from './tabs/DispatchedTab';
@@ -16,8 +17,9 @@ import { PaymentsTab } from './tabs/PaymentsTab';
 import { AnalyticsTab } from './tabs/AnalyticsTab';
 import { VendorQuoteForm } from './components/VendorQuoteForm';
 import { InventoryTab } from './tabs/InventoryTab';
-import { TabName } from './types';
+import { TabName, ShowroomSubTab } from './types';
 import { AdminApprovalView } from './components/AdminApprovalView';
+import { ShowroomQrDetailPage } from './components/ShowroomQrDetailPage';
 import { useAuth } from './contexts/AuthContext';
 import { AuthView } from './components/AuthView';
 import { UsersTab } from './tabs/UsersTab';
@@ -34,11 +36,19 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabName>(() => {
     const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
     if (isAdminLoginUrl(pathname) || isAdminPanelUrl(pathname)) {
-      const saved = localStorage.getItem('srk_active_tab') as TabName;
-      if (saved && saved !== 'Storefront') return saved;
+      const saved = localStorage.getItem('srk_active_tab');
+      if (saved === 'Collection') return 'Showroom';
+      if (saved && saved !== 'Storefront') return saved as TabName;
       return 'Orders';
     }
     return 'Storefront';
+  });
+  const [showroomSubTab, setShowroomSubTab] = useState<ShowroomSubTab>(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('srk_showroom_subtab') : null;
+    if (saved === 'overview' || saved === 'stock' || saved === 'billing' || saved === 'scans') {
+      return saved;
+    }
+    return 'overview';
   });
 
   useEffect(() => {
@@ -67,6 +77,10 @@ export default function App() {
     }
   }, [activeTab]);
 
+  useEffect(() => {
+    localStorage.setItem('srk_showroom_subtab', showroomSubTab);
+  }, [showroomSubTab]);
+
   // After signing in via /adminlogin, mark admin session and navigate into the Admin Panel
   useEffect(() => {
     if (loading) return;
@@ -81,6 +95,7 @@ export default function App() {
   const [quoteId, setQuoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [approvalOrderId, setApprovalOrderId] = useState<string | null>(null);
+  const [scannedQrCode, setScannedQrCode] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
 
@@ -105,11 +120,15 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const qId = params.get('quoteId');
     const aId = params.get('approveChallan');
+    const qrParam = params.get('qr');
     if (qId) {
       setQuoteId(qId);
     }
     if (aId) {
       setApprovalOrderId(aId);
+    }
+    if (qrParam) {
+      setScannedQrCode(qrParam.trim().toUpperCase());
     }
   }, []);
 
@@ -127,6 +146,21 @@ export default function App() {
         <p className="text-slate-700 font-bold text-sm tracking-wide">SRK Modular Furniture co.</p>
         <span className="text-xs text-slate-400 mt-1">Starting showroom visualizer...</span>
       </div>
+    );
+  }
+
+  if (scannedQrCode) {
+    return (
+      <ShowroomQrDetailPage
+        qrCode={scannedQrCode}
+        autoVerifyOnOpen={true}
+        onClose={() => {
+          setScannedQrCode(null);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/');
+          }
+        }}
+      />
     );
   }
 
@@ -171,7 +205,12 @@ export default function App() {
     <div className="flex h-screen bg-slate-50 text-slate-900 overflow-hidden font-sans selection:bg-indigo-100 selection:text-indigo-900">
       {currentTab !== 'Storefront' && (
         <div className="hidden lg:flex shrink-0">
-          <Sidebar activeTab={currentTab} setActiveTab={setActiveTab} />
+          <Sidebar
+            activeTab={currentTab}
+            setActiveTab={setActiveTab}
+            showroomSubTab={showroomSubTab}
+            setShowroomSubTab={setShowroomSubTab}
+          />
         </div>
       )}
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
@@ -190,6 +229,14 @@ export default function App() {
             {currentTab === 'Inventory' && <InventoryTab searchQuery={searchQuery} />}
             {currentTab === 'Products' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductsTab searchQuery={searchQuery} />}
             {currentTab === 'Quotations' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <QuotationsTab searchQuery={searchQuery} setActiveTab={setActiveTab} />}
+            {currentTab === 'Showroom' && (profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && (
+              <ShowroomTab
+                searchQuery={searchQuery}
+                activeSubTab={showroomSubTab}
+                onSubTabChange={setShowroomSubTab}
+                setActiveTab={setActiveTab}
+              />
+            )}
             {currentTab === 'Storefront' && <StorefrontTab setActiveTab={setActiveTab} />}
             {currentTab === 'Production' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductionTab searchQuery={searchQuery} />}
             {currentTab === 'Installation' && <InstallationTab searchQuery={searchQuery} />}
@@ -233,6 +280,8 @@ export default function App() {
         onClose={() => setIsMobileMenuOpen(false)}
         activeTab={currentTab}
         setActiveTab={setActiveTab}
+        showroomSubTab={showroomSubTab}
+        setShowroomSubTab={setShowroomSubTab}
         orders={orders}
       />
     </div>

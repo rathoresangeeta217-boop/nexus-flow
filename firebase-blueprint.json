@@ -40,7 +40,8 @@
         "grandTotal": { "type": "number" },
         "paymentTerms": { "type": "string", "maxLength": 200 },
         "notes": { "type": "string", "maxLength": 2000 },
-        "status": { "type": "string", "enum": ["draft", "sent", "approved", "converted"] },
+        "status": { "type": "string", "enum": ["draft", "sent", "approved", "converted", "customized"] },
+        "isCustomized": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 160 },
         "signedByName": { "type": "string", "maxLength": 160 },
         "signedByEmail": { "type": "string", "maxLength": 160 },
@@ -61,7 +62,9 @@
         "price": { "type": "string", "maxLength": 64 },
         "thumbnailData": { "type": "string", "maxLength": 350000 },
         "hasVariants": { "type": "boolean" },
-        "mediaSyncedAt": { "type": "string", "maxLength": 64 }
+        "mediaSyncedAt": { "type": "string", "maxLength": 64 },
+        "customizedProjectId": { "type": "string", "maxLength": 128 },
+        "customizedProjectName": { "type": "string", "maxLength": 200 }
       },
       "required": ["name"]
     },
@@ -125,6 +128,156 @@
         "bannerData": { "type": "string", "maxLength": 950000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
+    },
+    "CustomizedProject": {
+      "title": "CustomizedProject",
+      "description": "Customized furniture project created in the Collection tab containing bespoke custom products.",
+      "type": "object",
+      "properties": {
+        "projectName": { "type": "string", "maxLength": 200 },
+        "clientName": { "type": "string", "maxLength": 150 },
+        "companyName": { "type": "string", "maxLength": 200 },
+        "mobileNumber": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 200 },
+        "linkedQuotationId": { "type": "string", "maxLength": 128 },
+        "linkedQuotationNo": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "coverImage": { "type": "string", "maxLength": 750000 },
+        "status": { "type": "string", "enum": ["active", "in_progress", "completed"] },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectName", "status"]
+    },
+    "CustomizedProjectProduct": {
+      "title": "CustomizedProjectProduct",
+      "description": "Bespoke custom product created under a specific CustomizedProject.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "dimensions": { "type": "string", "maxLength": 160 },
+        "materialFinish": { "type": "string", "maxLength": 200 },
+        "color": { "type": "string", "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "specifications": { "type": "string", "maxLength": 2000 },
+        "imageData": { "type": "string", "maxLength": 750000 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "productName", "category", "quantity", "unitPrice"]
+    },
+    "ShowroomStock": {
+      "title": "ShowroomStock",
+      "description": "Showroom floor display and ready-stock inventory item tracked by SKU/QR code.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "maxLength": 64 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "floorZone": { "type": "string", "maxLength": 120 },
+        "dimensions": { "type": "string", "maxLength": 160 },
+        "finishColor": { "type": "string", "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "imageData": { "type": "string", "maxLength": 350000 },
+        "status": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock", "reserved"] },
+        "lastScannedAt": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "productName", "category", "floorZone", "quantity", "unitPrice", "status"]
+    },
+    "ShowroomBill": {
+      "title": "ShowroomBill",
+      "description": "Walk-in showroom tax invoice and billing record linked to showroom stock.",
+      "type": "object",
+      "properties": {
+        "billNo": { "type": "string", "maxLength": 64 },
+        "billDate": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "customerMobile": { "type": "string", "maxLength": 40 },
+        "customerCompany": { "type": "string", "maxLength": 200 },
+        "customerGst": { "type": "string", "maxLength": 32 },
+        "customerAddress": { "type": "string", "maxLength": 500 },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["Cash", "UPI", "Card", "Bank Transfer", "Credit / Partial"] },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "pending"] },
+        "paidAmount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["billNo", "billDate", "customerName", "grandTotal", "paymentMode", "paymentStatus"]
+    },
+    "ShowroomScan": {
+      "title": "ShowroomScan",
+      "description": "Barcode or QR scan log for showroom QR generation, weekly availability verification, sold confirmation, and billing.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 128 },
+        "stockItemId": { "type": "string", "maxLength": 128 },
+        "qrUnitId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "floorZone": { "type": "string", "maxLength": 120 },
+        "action": {
+          "type": "string",
+          "enum": ["qr_generated", "weekly_verify", "marked_sold", "check_in", "stock_out", "stock_audit", "billing_scan", "customer_lookup"]
+        },
+        "quantityDelta": { "type": "number" },
+        "previousQty": { "type": "number" },
+        "resultingQty": { "type": "number" },
+        "auditWeek": { "type": "string", "maxLength": 24 },
+        "scannedBy": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "productName", "action", "quantityDelta", "scannedBy"]
+    },
+    "ShowroomQrUnit": {
+      "title": "ShowroomQrUnit",
+      "description": "Individual serialized QR unit generated for a showroom product; generating a QR increments stock quantity, while weekly scanning verifies availability without adding stock.",
+      "type": "object",
+      "properties": {
+        "qrCode": { "type": "string", "maxLength": 128 },
+        "unitNumber": { "type": "number" },
+        "stockDocId": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productSku": { "type": "string", "maxLength": 64 },
+        "productName": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "floorZone": { "type": "string", "maxLength": 120 },
+        "unitPrice": { "type": "number" },
+        "imageData": { "type": "string", "maxLength": 350000 },
+        "status": { "type": "string", "enum": ["available", "sold"] },
+        "generatedAt": { "type": "string", "maxLength": 64 },
+        "generatedBy": { "type": "string", "maxLength": 160 },
+        "lastScannedAt": { "type": "string", "maxLength": 64 },
+        "lastScannedWeek": { "type": "string", "maxLength": 24 },
+        "lastScannedBy": { "type": "string", "maxLength": 160 },
+        "soldAt": { "type": "string", "maxLength": 64 },
+        "soldBy": { "type": "string", "maxLength": 160 },
+        "billNo": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["qrCode", "unitNumber", "stockDocId", "productSku", "productName", "status"]
     }
   },
   "firestore": {
@@ -155,6 +308,30 @@
     "/storefront_settings/{settingId}": {
       "schema": { "$ref": "#/entities/StorefrontSettings" },
       "description": "Storefront hero banner and display settings synced across deployments"
+    },
+    "/customized_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CustomizedProject" },
+      "description": "Customized furniture projects managed in the Collection page"
+    },
+    "/customized_project_products/{productId}": {
+      "schema": { "$ref": "#/entities/CustomizedProjectProduct" },
+      "description": "Custom products created under each CustomizedProject"
+    },
+    "/showroom_stock/{stockId}": {
+      "schema": { "$ref": "#/entities/ShowroomStock" },
+      "description": "Showroom floor display and ready-stock inventory tracked by SKU/QR code"
+    },
+    "/showroom_bills/{billId}": {
+      "schema": { "$ref": "#/entities/ShowroomBill" },
+      "description": "Showroom walk-in tax invoices and sales bills"
+    },
+    "/showroom_scans/{scanId}": {
+      "schema": { "$ref": "#/entities/ShowroomScan" },
+      "description": "Showroom barcode/QR scan audit and stock movement log"
+    },
+    "/showroom_qr_units/{qrUnitId}": {
+      "schema": { "$ref": "#/entities/ShowroomQrUnit" },
+      "description": "Serialized physical showroom product units tracked by unique QR codes and weekly availability scans"
     }
   }
 }

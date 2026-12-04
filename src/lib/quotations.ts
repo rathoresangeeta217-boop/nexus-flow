@@ -37,7 +37,7 @@ export interface SavedQuotationItem {
   amount: number;
 }
 
-export type QuotationStatus = 'draft' | 'sent' | 'approved' | 'converted';
+export type QuotationStatus = 'draft' | 'sent' | 'approved' | 'converted' | 'customized';
 
 export interface SavedQuotation {
   id: string;
@@ -60,6 +60,7 @@ export interface SavedQuotation {
   paymentTerms?: string;
   notes?: string;
   status: QuotationStatus;
+  isCustomized?: boolean;
   createdBy?: string;
   signedByName?: string;
   signedByEmail?: string;
@@ -67,6 +68,10 @@ export interface SavedQuotation {
   signedAt?: string;
   createdAt: any;
   updatedAt?: any;
+}
+
+export function isQuotationCustomized(q: Pick<SavedQuotation, 'isCustomized' | 'status'>): boolean {
+  return Boolean(q.isCustomized) || q.status === 'customized';
 }
 
 export function resolveSignerInfo(

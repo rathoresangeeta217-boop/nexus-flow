@@ -113,6 +113,8 @@ export interface Product {
   mediaSyncedAt?: string;
   images?: string[];
   spin360Images?: string[];
+  customizedProjectId?: string;
+  customizedProjectName?: string;
   createdAt: any;
 }
 

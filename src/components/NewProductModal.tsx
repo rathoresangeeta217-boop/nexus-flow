@@ -31,6 +31,7 @@ interface NewProductModalProps {
   vendors: any[];
   mode?: 'purchase' | 'catalog';
   defaultCategory?: string;
+  projectContextName?: string;
 }
 
 export const WORKSTATION_SIZES = [
@@ -106,7 +107,8 @@ export function NewProductModal({
   vendors, 
   initialData, 
   mode = 'catalog', 
-  defaultCategory 
+  defaultCategory,
+  projectContextName
 }: NewProductModalProps) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [customCategoryMode, setCustomCategoryMode] = useState(false);
@@ -1053,13 +1055,24 @@ export function NewProductModal({
                   <ShoppingBag className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-800 text-lg">
-                    {initialData ? 'Edit Product' : (mode === 'catalog' ? 'Add Catalog Product' : 'Add Quotation Product')}
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-bold text-slate-800 text-lg">
+                      {projectContextName
+                        ? (initialData ? 'Edit Custom Product' : 'Add Custom Product')
+                        : (initialData ? 'Edit Product' : (mode === 'catalog' ? 'Add Catalog Product' : 'Add Quotation Product'))}
+                    </h3>
+                    {projectContextName && (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 text-purple-700 border border-purple-200">
+                        Project: {projectContextName}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs font-medium text-slate-500">
-                    {isSittingSeries 
-                      ? 'Office Studio Sitting Series — color variants, prices & 360° photos'
-                      : 'Create or update product specifications, images and variants'}
+                    {projectContextName
+                      ? 'Full product specifications, multi-angle photos, pricing and variants for this customized project'
+                      : isSittingSeries 
+                        ? 'Office Studio Sitting Series — color variants, prices & 360° photos'
+                        : 'Create or update product specifications, images and variants'}
                   </p>
                 </div>
               </div>
@@ -1986,193 +1999,8 @@ export function NewProductModal({
                       {renderCustomVariantBuilder(seatingPresets)}
                     </div>
                   ) : (
-                    /* WORKSTATION / GENERAL: SIZES & PRODUCTS SECTION */
+                    /* Custom Variant & Sub Options Builder */
                     <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <div>
-                          <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                            <Layers className="w-4 h-4 text-indigo-600" />
-                            Sizes & Product Images
-                          </h4>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            Add product sizes and upload an image for each size.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleAddVariantWithSize()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Add Size
-                        </button>
-                      </div>
-
-                      {/* Quick Add Size Buttons */}
-                      <div className="flex items-center gap-1.5 flex-wrap mb-4">
-                        <span className="text-[11px] font-semibold text-slate-500 mr-1">Quick Add:</span>
-                        {POPULAR_SIZE_SHORTCUTS.map(shortcut => (
-                          <button
-                            key={shortcut.size}
-                            type="button"
-                            onClick={() => handleAddVariantWithSize(shortcut.size)}
-                            className="px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 border border-slate-200 rounded-md text-xs font-medium text-slate-700 transition-colors flex items-center gap-1 cursor-pointer"
-                          >
-                            <Plus className="w-3 h-3 text-slate-400" />
-                            {shortcut.label} mm
-                          </button>
-                        ))}
-                      </div>
-
-                      {variants.length === 0 ? (
-                        <div className="p-6 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50/50 text-center">
-                          <p className="text-xs text-slate-600 font-medium mb-3">No sizes added yet. Click a quick size above or click below to start:</p>
-                          <div className="flex items-center justify-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => handleAddVariantWithSize("900 x 600 mm")}
-                              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
-                            >
-                              + Add 900 x 600 mm
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleAddVariantWithSize("900 x 750 mm")}
-                              className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold shadow-2xs cursor-pointer"
-                            >
-                              + Add 900 x 750 mm
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs divide-y divide-slate-100">
-                          {variants.map((v, index) => (
-                            <div 
-                              key={v.id} 
-                              className="p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 hover:bg-slate-50/70 transition-colors"
-                            >
-                              {/* Size Name / Dimension */}
-                              <div className="flex-1 min-w-[150px]">
-                                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                  Size {index + 1}
-                                </label>
-                                <input
-                                  type="text"
-                                  list={`sizes-list-${v.id}`}
-                                  value={v.size || ''}
-                                  onChange={(e) => {
-                                    const newSize = e.target.value;
-                                    handleUpdateVariant(v.id, { 
-                                      size: newSize,
-                                      name: `${formData.productName || 'Product'} (${newSize})`
-                                    });
-                                  }}
-                                  placeholder="e.g. 900 x 600 mm"
-                                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                                />
-                                <datalist id={`sizes-list-${v.id}`}>
-                                  {WORKSTATION_SIZES.map(s => <option key={s} value={s} />)}
-                                </datalist>
-                              </div>
-
-                              {/* Image for this Size */}
-                              <div className="sm:w-72">
-                                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                  Product Image ({v.size || `Size ${index + 1}`})
-                                </label>
-                                <input
-                                  type="file"
-                                  id={`var-file-${v.id}`}
-                                  className="hidden"
-                                  accept="image/*"
-                                  onChange={(e) => {
-                                    if (e.target.files && e.target.files[0]) {
-                                      handleVariantImageChange(v.id, e.target.files[0]);
-                                    }
-                                  }}
-                                />
-                                {v.imageData ? (
-                                  <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200 p-1.5 rounded-lg">
-                                    <img 
-                                      src={v.imageData} 
-                                      alt={v.size || 'Size image'} 
-                                      className="w-10 h-10 object-cover rounded-md border border-slate-200 shrink-0 bg-white" 
-                                    />
-                                    <div className="flex-1 min-w-0">
-                                      <span className="text-[11px] font-bold text-emerald-700 flex items-center gap-1 truncate">
-                                        <Check className="w-3 h-3 text-emerald-600" /> Image uploaded
-                                      </span>
-                                      <div className="flex items-center gap-2 mt-0.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const input = document.getElementById(`var-file-${v.id}`);
-                                            if (input) (input as HTMLInputElement).click();
-                                          }}
-                                          className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
-                                        >
-                                          Change
-                                        </button>
-                                        <span className="text-slate-300">•</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveVariantImage(v.id)}
-                                          className="text-[10px] font-bold text-rose-500 hover:underline cursor-pointer"
-                                        >
-                                          Remove
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const input = document.getElementById(`var-file-${v.id}`);
-                                      if (input) (input as HTMLInputElement).click();
-                                    }}
-                                    className="w-full h-10 px-3 border border-dashed border-slate-300 hover:border-indigo-500 hover:bg-indigo-50/40 rounded-lg text-xs font-semibold text-slate-600 hover:text-indigo-600 flex items-center justify-center gap-2 transition-colors cursor-pointer bg-slate-50/50"
-                                  >
-                                    <Upload className="w-3.5 h-3.5 text-slate-400" />
-                                    <span>Upload Product Image</span>
-                                  </button>
-                                )}
-                              </div>
-
-                              {/* Price (₹) for this Size */}
-                              <div className="sm:w-36">
-                                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                  Price (₹)
-                                </label>
-                                <div className="relative">
-                                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
-                                  <input
-                                    type="number"
-                                    value={v.price || ''}
-                                    onChange={(e) => handleUpdateVariant(v.id, { price: e.target.value })}
-                                    placeholder="Price"
-                                    className="w-full pl-6 pr-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                                  />
-                                </div>
-                              </div>
-
-                              {/* Remove Row Button */}
-                              <div className="flex sm:flex-col justify-end pt-1 sm:pt-4">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteVariant(v.id)}
-                                  className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                                  title="Delete this size"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      
-                      {/* Custom Variant & Sub Options Builder */}
                       {renderCustomVariantBuilder(generalPresets)}
                     </div>
                   )}

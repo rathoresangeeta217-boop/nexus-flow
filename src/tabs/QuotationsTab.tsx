@@ -9,7 +9,9 @@ import {
   Mail,
   Building,
   AlertTriangle,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles,
+  Layers
 } from 'lucide-react';
 import { Badge } from '../components/Badge';
 import { CreateQuotationModal } from '../components/CreateQuotationModal';
@@ -19,6 +21,7 @@ import {
   subscribeToQuotations,
   SavedQuotation,
   QuotationStatus,
+  isQuotationCustomized,
   resolveSignerInfo,
   updateQuotation,
   deleteQuotation
@@ -133,9 +136,27 @@ export function QuotationsTab({
 
   const handleStatusChange = async (q: SavedQuotation, nextStatus: QuotationStatus) => {
     try {
-      await updateQuotation(q.docId || q.id, { status: nextStatus });
+      const updates: Partial<SavedQuotation> = { status: nextStatus };
+      if (nextStatus === 'customized') {
+        updates.isCustomized = true;
+      }
+      await updateQuotation(q.docId || q.id, updates);
     } catch (error) {
       console.error('Failed to update quotation status:', error);
+    }
+  };
+
+  const handleToggleCustomized = async (q: SavedQuotation) => {
+    const currentlyCustomized = isQuotationCustomized(q);
+    const nextCustomized = !currentlyCustomized;
+    try {
+      const updates: Partial<SavedQuotation> = { isCustomized: nextCustomized };
+      if (!nextCustomized && q.status === 'customized') {
+        updates.status = 'sent';
+      }
+      await updateQuotation(q.docId || q.id, updates);
+    } catch (error) {
+      console.error('Failed to update customized flag:', error);
     }
   };
 
@@ -153,6 +174,7 @@ export function QuotationsTab({
   const approvedCount = quotations.filter(
     (q) => q.status === 'approved' || q.status === 'converted'
   ).length;
+  const customizedCount = quotations.filter((q) => isQuotationCustomized(q)).length;
 
   return (
     <div className="space-y-6 fade-in">
@@ -160,10 +182,17 @@ export function QuotationsTab({
         <div>
           <h2 className="text-2xl font-bold text-slate-800">Quotations</h2>
           <p className="text-slate-500 mt-1">
-            Create commercial quotations and view all saved buyer quotations
+            Create commercial quotations and mark customized ones for the Collection page
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={() => setActiveTab?.('Showroom')}
+            className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg text-sm font-semibold hover:bg-purple-700 transition-colors shadow-sm cursor-pointer"
+          >
+            <Layers className="w-4 h-4" />
+            <span>Showroom</span>
+          </button>
           <button
             onClick={() => {
               setEditingQuotation(null);
@@ -313,23 +342,29 @@ export function QuotationsTab({
 
                       <td className="px-5 py-4 whitespace-nowrap">
                         <div className="flex flex-col gap-1.5 items-start">
-                          <Badge
-                            variant={
-                              q.status === 'approved' || q.status === 'converted'
-                                ? 'success'
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge
+                              variant={
+                                q.status === 'approved' || q.status === 'converted'
+                                  ? 'success'
+                                  : q.status === 'customized'
+                                  ? 'purple'
+                                  : q.status === 'sent'
+                                  ? 'info'
+                                  : 'warning'
+                              }
+                            >
+                              {q.status === 'approved'
+                                ? 'Approved'
+                                : q.status === 'converted'
+                                ? 'Converted'
+                                : q.status === 'customized'
+                                ? 'Customized'
                                 : q.status === 'sent'
-                                ? 'info'
-                                : 'warning'
-                            }
-                          >
-                            {q.status === 'approved'
-                              ? 'Approved'
-                              : q.status === 'converted'
-                              ? 'Converted'
-                              : q.status === 'sent'
-                              ? 'Sent'
-                              : 'Draft'}
-                          </Badge>
+                                ? 'Sent'
+                                : 'Draft'}
+                            </Badge>
+                          </div>
                           <select
                             value={q.status}
                             onChange={(e) =>
@@ -339,9 +374,27 @@ export function QuotationsTab({
                           >
                             <option value="draft">Draft</option>
                             <option value="sent">Sent</option>
+                            <option value="customized">Customized</option>
                             <option value="approved">Approved</option>
                             <option value="converted">Converted</option>
                           </select>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCustomized(q)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                              isQuotationCustomized(q)
+                                ? 'bg-purple-50 text-purple-700 border-purple-300 hover:bg-purple-100'
+                                : 'bg-white text-slate-500 border-slate-200 hover:border-purple-300 hover:text-purple-700'
+                            }`}
+                            title={
+                              isQuotationCustomized(q)
+                                ? 'Shown on Collection page — click to remove'
+                                : 'Click to mark as Customized and show on Collection page'
+                            }
+                          >
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                            <span>{isQuotationCustomized(q) ? 'Customized ✓' : 'Select Customized'}</span>
+                          </button>
                         </div>
                       </td>
 

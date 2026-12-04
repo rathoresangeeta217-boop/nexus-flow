@@ -16,9 +16,13 @@ import {
   LogOut, 
   ExternalLink,
   ChevronRight,
-  ShieldCheck
+  ShieldCheck,
+  Store,
+  LayoutDashboard,
+  Receipt,
+  QrCode
 } from 'lucide-react';
-import { TabName } from '../types';
+import { TabName, ShowroomSubTab } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { cn } from '../lib/utils';
 import { Order } from '../lib/orders';
@@ -28,6 +32,8 @@ interface MobileDrawerProps {
   onClose: () => void;
   activeTab: TabName;
   setActiveTab: (tab: TabName) => void;
+  showroomSubTab?: ShowroomSubTab;
+  setShowroomSubTab?: (sub: ShowroomSubTab) => void;
   orders?: Order[];
 }
 
@@ -37,6 +43,7 @@ const navigation = [
   { name: 'Inventory', icon: Boxes, section: 'Operations' },
   { name: 'Products', icon: Package, section: 'Operations' },
   { name: 'Quotations', icon: FileText, section: 'Operations' },
+  { name: 'Showroom', icon: Store, section: 'Operations' },
   { name: 'Production', icon: Factory, section: 'Operations' },
   { name: 'Dispatched', icon: Truck, section: 'Operations' },
   { name: 'Installation', icon: Wrench, section: 'Operations' },
@@ -44,11 +51,20 @@ const navigation = [
   { name: 'Analytics', icon: BarChart3, section: 'Analytics' },
 ] as const;
 
+const showroomSubTabs: Array<{ id: ShowroomSubTab; label: string; icon: any }> = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'stock', label: 'Stock', icon: Boxes },
+  { id: 'billing', label: 'Billing', icon: Receipt },
+  { id: 'scans', label: 'Scans', icon: QrCode },
+];
+
 export function MobileDrawer({
   isOpen,
   onClose,
   activeTab,
   setActiveTab,
+  showroomSubTab = 'overview',
+  setShowroomSubTab,
   orders = []
 }: MobileDrawerProps) {
   const { user, profile, signOut } = useAuth();
@@ -135,7 +151,7 @@ export function MobileDrawer({
                   if (profile?.role === 'super_admin') return true;
                   if (profile?.role === 'admin') return n.name !== 'Analytics';
                   if (profile?.role === 'sales_executive') {
-                    return n.name === 'Orders' || n.name === 'Payments' || n.name === 'Dispatched';
+                    return n.name === 'Orders' || n.name === 'Showroom' || n.name === 'Payments' || n.name === 'Dispatched';
                   }
                   return false;
                 });
@@ -152,39 +168,70 @@ export function MobileDrawer({
 
                     {filteredNav.map((item) => {
                       const isActive = activeTab === item.name;
+                      const isShowroom = item.name === 'Showroom';
                       const hasPendingChallans = item.name === 'Dispatched' && pendingChallanCount > 0;
 
                       return (
-                        <button
-                          key={item.name}
-                          onClick={() => handleSelectTab(item.name as TabName)}
-                          className={cn(
-                            "w-full flex items-center justify-between px-3.5 py-3 rounded-xl transition-all text-sm font-semibold cursor-pointer",
-                            isActive 
-                              ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30" 
-                              : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
-                          )}
-                        >
-                          <div className="flex items-center gap-3">
-                            <item.icon className={cn(
-                              "w-5 h-5 shrink-0",
-                              isActive ? "text-white" : "text-slate-400"
-                            )} />
-                            <span>{item.name}</span>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            {hasPendingChallans && (
-                              <span className="px-1.5 py-0.5 bg-amber-500 text-white text-[10px] font-bold rounded-md">
-                                {pendingChallanCount}
-                              </span>
+                        <div key={item.name} className="space-y-1">
+                          <button
+                            onClick={() => handleSelectTab(item.name as TabName)}
+                            className={cn(
+                              "w-full flex items-center justify-between px-3.5 py-3 rounded-xl transition-all text-sm font-semibold cursor-pointer",
+                              isActive 
+                                ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30" 
+                                : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
                             )}
-                            <ChevronRight className={cn(
-                              "w-4 h-4",
-                              isActive ? "text-indigo-200" : "text-slate-600"
-                            )} />
-                          </div>
-                        </button>
+                          >
+                            <div className="flex items-center gap-3">
+                              <item.icon className={cn(
+                                "w-5 h-5 shrink-0",
+                                isActive ? "text-white" : "text-slate-400"
+                              )} />
+                              <span>{item.name}</span>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              {hasPendingChallans && (
+                                <span className="px-1.5 py-0.5 bg-amber-500 text-white text-[10px] font-bold rounded-md">
+                                  {pendingChallanCount}
+                                </span>
+                              )}
+                              <ChevronRight className={cn(
+                                "w-4 h-4",
+                                isActive ? "text-indigo-200" : "text-slate-600"
+                              )} />
+                            </div>
+                          </button>
+
+                          {isShowroom && isActive && (
+                            <div className="pl-5 pr-1 py-1 space-y-1">
+                              {showroomSubTabs.map((sub) => {
+                                const SubIcon = sub.icon;
+                                const isSubActive = showroomSubTab === sub.id;
+                                return (
+                                  <button
+                                    key={sub.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveTab('Showroom');
+                                      setShowroomSubTab?.(sub.id);
+                                      onClose();
+                                    }}
+                                    className={cn(
+                                      "w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
+                                      isSubActive
+                                        ? "bg-indigo-500/20 text-indigo-200"
+                                        : "text-slate-400 hover:bg-slate-800 hover:text-white"
+                                    )}
+                                  >
+                                    <SubIcon className="w-4 h-4 shrink-0" />
+                                    <span>{sub.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
 

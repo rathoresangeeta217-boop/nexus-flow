@@ -13,6 +13,7 @@ import { getTableTopHex, getScreenHex, getLegHex } from '../components/Workstati
 import { Workstation3DViewer } from '../components/Workstation3DViewer';
 import { WorkstationTechnicalInfographicModal } from '../components/WorkstationTechnicalInfographicModal';
 import { CreateQuotationModal, QuotationCheckoutCartItem } from '../components/CreateQuotationModal';
+import { CollectionTab } from './CollectionTab';
 
 export interface StorefrontCartItem {
   id: string;
@@ -74,7 +75,11 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const prevSelectedProductIdRef = React.useRef<string | null>(null);
   const pendingProductIdRef = React.useRef<string | null>(extractProductTokenFromUrl());
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [selectedCategory, setSelectedCategory] = useState<string>(() =>
+    typeof window !== 'undefined' && /^\/collection\/?$/i.test(window.location.pathname)
+      ? 'Collection'
+      : 'All'
+  );
   const [cart, setCart] = useState<StorefrontCartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
@@ -264,7 +269,13 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
         ...productData,
         name: productData.name || productData.productName || 'Untitled Product',
         productName: productData.name || productData.productName || 'Untitled Product',
-        category: productData.category || (selectedCategory !== 'All' ? selectedCategory : "Workstation's")
+        category: productData.category || (selectedCategory !== 'All' ? selectedCategory : "Workstation's"),
+        ...(editingStorefrontProduct?.customizedProjectId
+          ? {
+              customizedProjectId: editingStorefrontProduct.customizedProjectId,
+              customizedProjectName: editingStorefrontProduct.customizedProjectName
+            }
+          : {})
       };
       if (editingStorefrontProduct?.docId) {
         await updateProductData(editingStorefrontProduct.docId, normalizedData);
@@ -284,9 +295,11 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
     }
   };
 
+  const catalogOnlyProducts = products.filter(p => p && !p.customizedProjectId);
+
   const allProductCategories = deduplicateCategories([
     "Ready to Ship",
-    ...products.map(p => p.category || p.details?.category).filter(Boolean),
+    ...catalogOnlyProducts.map(p => p.category || p.details?.category).filter(Boolean),
     "Office Studio", "Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series",
     "Homes", "Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks",
     "Educational & Institutional", "School desks & chairs", "Library furniture", "Admin Furniture",
@@ -392,17 +405,27 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
       }
     } else if (!pendingProductIdRef.current) {
       const isProductPath = /^\/product\/[^/?#]+\/?$/i.test(url.pathname);
-      if (isProductPath || url.searchParams.has('product')) {
-        url.searchParams.delete('product');
-        const remainingQs = url.searchParams.toString();
-        window.history.replaceState({}, '', remainingQs ? `/?${remainingQs}` : '/');
+      const isCollectionPath = /^\/collection\/?$/i.test(url.pathname);
+      if (selectedCategory === 'Collection') {
+        if (!isCollectionPath || url.searchParams.has('product')) {
+          url.searchParams.delete('product');
+          const remainingQs = url.searchParams.toString();
+          window.history.replaceState({}, '', remainingQs ? `/collection?${remainingQs}` : '/collection');
+        }
+        document.title = 'Customized Collection | SRK Modular Furniture co.';
+      } else {
+        if (isProductPath || isCollectionPath || url.searchParams.has('product')) {
+          url.searchParams.delete('product');
+          const remainingQs = url.searchParams.toString();
+          window.history.replaceState({}, '', remainingQs ? `/?${remainingQs}` : '/');
+        }
+        document.title = 'SRK Modular Furniture co.';
       }
-      document.title = 'SRK Modular Furniture co.';
     }
-  }, [selectedProduct, products]);
+  }, [selectedProduct, selectedCategory, products]);
 
   let filteredProducts = displayProducts.filter(p => {
-    if (!p) return false;
+    if (!p || p.customizedProjectId) return false;
     const pName = p.name || (p as any).productName || '';
     const pSpec = p.specification || '';
     const matchesSearch = pName.toLowerCase().includes(searchQuery.toLowerCase()) || 
@@ -437,7 +460,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
 
     if (selectedProduct) {
       if (isDifferentProduct) {
-        setVisualizerView('3d');
+        setVisualizerView(selectedProduct.customizedProjectId ? 'photo' : '3d');
       }
       const prodDocId = selectedProduct.docId || selectedProduct.id;
       const immediateProductFallback =
@@ -731,7 +754,8 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   subItems: ["Racks", "Lockers", "Customize"]
                 },
                 { name: 'Ready to Ship' },
-                { name: 'Catalogues' }
+                { name: 'Catalogues' },
+                { name: 'Collection' }
               ].map(item => (
                 <div key={item.name} className="relative group">
                   <button 
@@ -790,7 +814,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input 
                   type="text" 
-                  placeholder="Search modular furniture..."
+                  placeholder={selectedCategory === 'Collection' ? 'Search customized quotations...' : 'Search modular furniture...'}
                   value={searchQuery}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
@@ -826,7 +850,8 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                 subItems: ["Racks", "Lockers", "Customize"]
               },
               { name: 'Ready to Ship' },
-              { name: 'Catalogues' }
+              { name: 'Catalogues' },
+              { name: 'Collection' }
             ].map(item => (
               <div key={item.name} className="space-y-1">
                 <button
@@ -941,15 +966,53 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
         {selectedProduct ? (
           <div className="max-w-[1520px] mx-auto w-full">
             {/* Breadcrumbs */}
-            <nav aria-label="Breadcrumb" className="flex items-center text-xs sm:text-[13px] font-medium text-slate-500 mb-6">
-              <span className="cursor-pointer hover:text-slate-900 transition-colors" onClick={() => setSelectedProduct(null)}>Home</span>
-              <ChevronRight className="w-3.5 h-3.5 mx-1.5 text-slate-400 shrink-0" />
-              <span className="cursor-pointer hover:text-slate-900 transition-colors" onClick={() => {
-                setSelectedCategory(selectedProduct.category || 'All');
-                setSelectedProduct(null);
-              }}>
-                {selectedProduct.category || 'Products'}
+            <nav aria-label="Breadcrumb" className="flex items-center text-xs sm:text-[13px] font-medium text-slate-500 mb-6 flex-wrap gap-y-1">
+              <span
+                className="cursor-pointer hover:text-slate-900 transition-colors"
+                onClick={() => {
+                  if (selectedProduct.customizedProjectId) {
+                    setSelectedCategory('All');
+                  }
+                  setSelectedProduct(null);
+                }}
+              >
+                Home
               </span>
+              <ChevronRight className="w-3.5 h-3.5 mx-1.5 text-slate-400 shrink-0" />
+              {selectedProduct.customizedProjectId ? (
+                <>
+                  <span
+                    className="cursor-pointer hover:text-slate-900 transition-colors"
+                    onClick={() => {
+                      setSelectedCategory('Collection');
+                      setSelectedProduct(null);
+                    }}
+                  >
+                    Collection
+                  </span>
+                  {selectedProduct.customizedProjectName && (
+                    <>
+                      <ChevronRight className="w-3.5 h-3.5 mx-1.5 text-slate-400 shrink-0" />
+                      <span
+                        className="cursor-pointer hover:text-slate-900 transition-colors"
+                        onClick={() => {
+                          setSelectedCategory('Collection');
+                          setSelectedProduct(null);
+                        }}
+                      >
+                        {selectedProduct.customizedProjectName}
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="cursor-pointer hover:text-slate-900 transition-colors" onClick={() => {
+                  setSelectedCategory(selectedProduct.category || 'All');
+                  setSelectedProduct(null);
+                }}>
+                  {selectedProduct.category || 'Products'}
+                </span>
+              )}
               <ChevronRight className="w-3.5 h-3.5 mx-1.5 text-slate-400 shrink-0" />
               <span className="font-semibold text-slate-900 truncate">{selectedProduct.name}</span>
             </nav>
@@ -957,10 +1020,12 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
             <div className="flex flex-col lg:flex-row gap-8 lg:gap-12 items-start">
               {/* Left: Gallery & 3D Visualizer Column */}
               {(() => {
-                const isWorkstation = isCategoryMatch(selectedProduct.category, "Workstation") || 
-                                      (selectedProduct.name || '').toLowerCase().includes('workstation') ||
-                                      (selectedProduct.name || '').toLowerCase().includes('alfa') ||
-                                      (selectedProduct.name || '').toLowerCase().includes('alpha');
+                const isWorkstation = !selectedProduct.customizedProjectId && (
+                  isCategoryMatch(selectedProduct.category, "Workstation") || 
+                  (selectedProduct.name || '').toLowerCase().includes('workstation') ||
+                  (selectedProduct.name || '').toLowerCase().includes('alfa') ||
+                  (selectedProduct.name || '').toLowerCase().includes('alpha')
+                );
                 const isPhotoMode = !isWorkstation || visualizerView === 'photo';
                 const allVariants = (selectedProduct.variants || []).filter(Boolean);
                 const allSizeVariants = allVariants.filter(v => v.variantType === 'size' || Boolean(v.size));
@@ -2155,6 +2220,27 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
               );
             })()}
 
+          </div>
+        ) : selectedCategory === 'Collection' ? (
+          <div className="max-w-[1520px] mx-auto w-full">
+            <CollectionTab
+              searchQuery={searchQuery}
+              canManageOverride={canManageStorefront}
+              onSelectProduct={(prod) => {
+                setSelectedProduct(prod);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              setActiveTab={
+                canManageStorefront && setActiveTab
+                  ? (tab) => {
+                      if (tab !== 'Storefront') {
+                        window.history.pushState({}, '', '/admin');
+                      }
+                      setActiveTab(tab);
+                    }
+                  : undefined
+              }
+            />
           </div>
         ) : (
           <>

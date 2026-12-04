@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   FileText,
@@ -22,9 +22,28 @@ import {
   Table2,
   Image as ImageIcon,
   Edit3,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles,
+  Search,
+  FolderKanban,
+  Package,
+  Minus,
+  Check
 } from 'lucide-react';
-import { Product, ProductVariant, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore } from '../lib/products';
+import {
+  Product,
+  ProductVariant,
+  parsePriceNumber,
+  resolveVariantPriceMode,
+  loadProductMediaFromFirestore,
+  subscribeToProducts
+} from '../lib/products';
+import {
+  CustomizedProject,
+  CustomizedProjectProduct,
+  subscribeToCustomizedProjects,
+  subscribeToCustomizedProjectProducts
+} from '../lib/customizedProjects';
 import { generateQuotationPDF, QuotationData } from '../lib/pdfHelper';
 import { getProductFile, getVariantFile } from '../lib/fileStorage';
 import { useAuth } from '../contexts/AuthContext';
@@ -38,6 +57,23 @@ import {
   saveQuotation,
   updateQuotation
 } from '../lib/quotations';
+
+interface PreUploadedOption {
+  key: string;
+  id: string;
+  name: string;
+  rawCategory: string;
+  quotationCategory: QuotationCategory;
+  unitPrice: number;
+  defaultQuantity: number;
+  specsSummary: string;
+  thumbnailSrc?: string;
+  isCollection: boolean;
+  projectId?: string;
+  projectName?: string;
+  fullProduct?: Product;
+  legacyProduct?: CustomizedProjectProduct;
+}
 
 export interface QuotationCheckoutCartItem {
   product: Product;
@@ -60,6 +96,7 @@ export interface CreateQuotationModalProps {
   initialCartItems?: QuotationCheckoutCartItem[] | null;
   allProducts?: Product[];
   editingQuotation?: SavedQuotation | null;
+  defaultCustomized?: boolean;
   onSaved?: (quotationId: string) => void;
 }
 
@@ -210,6 +247,7 @@ export function CreateQuotationModal({
   initialCartItems,
   allProducts = [],
   editingQuotation = null,
+  defaultCustomized = false,
   onSaved
 }: CreateQuotationModalProps) {
   const { user, profile } = useAuth();
@@ -228,6 +266,7 @@ export function CreateQuotationModal({
   const [validTillDate, setValidTillDate] = useState('');
   const [gstRate, setGstRate] = useState<number>(18);
   const [status, setStatus] = useState<QuotationStatus>('sent');
+  const [isCustomized, setIsCustomized] = useState<boolean>(false);
   const [notes, setNotes] = useState(
     '1. Prices are valid until expiry date.\n2. Standard GST applicable as quoted.\n3. Delivery timeframe: 10-15 business days from order confirmation & advance.\n4. Warranty: 1 Year Manufacturing Defect Warranty.'
   );
@@ -236,36 +275,178 @@ export function CreateQuotationModal({
   // Quotation Items
   const [items, setItems] = useState<QuotationItemState[]>([]);
 
+  // Live products & collection customized projects for pre-uploaded product picker
+  const [liveProducts, setLiveProducts] = useState<Product[]>([]);
+  const [customProjects, setCustomProjects] = useState<CustomizedProject[]>([]);
+  const [legacyCustomProducts, setLegacyCustomProducts] = useState<CustomizedProjectProduct[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsubProducts = subscribeToProducts(setLiveProducts);
+    const unsubProjects = subscribeToCustomizedProjects(setCustomProjects);
+    const unsubLegacy = subscribeToCustomizedProjectProducts(setLegacyCustomProducts);
+    return () => {
+      unsubProducts();
+      unsubProjects();
+      unsubLegacy();
+    };
+  }, [isOpen]);
+
+  const effectiveProducts = useMemo(() => {
+    const byId = new Map<string, Product>();
+    (allProducts || []).forEach((p) => {
+      if (!p) return;
+      const key = p.docId || p.id;
+      if (key) byId.set(key, p);
+    });
+    liveProducts.forEach((p) => {
+      if (!p) return;
+      const key = p.docId || p.id;
+      if (key) byId.set(key, p);
+    });
+    return Array.from(byId.values());
+  }, [allProducts, liveProducts]);
+
+  const projectNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    customProjects.forEach((proj) => {
+      const pid = proj.docId || proj.id;
+      if (pid) map[pid] = proj.projectName;
+    });
+    return map;
+  }, [customProjects]);
+
+  const preUploadedOptions = useMemo<PreUploadedOption[]>(() => {
+    const list: PreUploadedOption[] = [];
+
+    effectiveProducts.forEach((p) => {
+      const pid = p.docId || p.id;
+      if (!pid) return;
+      const rawCat = (p.category || p.details?.category || 'General').trim() || 'General';
+      const directPrice =
+        (typeof p.salesRate === 'number' && p.salesRate > 0 ? p.salesRate : 0) ||
+        parsePriceNumber(p.price) ||
+        parsePriceNumber(p.details?.totalUnitPrice) ||
+        parsePriceNumber(p.details?.perUnitPrice);
+      const variantPrices = (p.variants || [])
+        .map((v) => parsePriceNumber(v?.price))
+        .filter((n) => n > 0);
+      const unitPrice = directPrice > 0 ? directPrice : variantPrices.length > 0 ? Math.min(...variantPrices) : 0;
+
+      const structuredSpecs = (p.specifications || p.details?.specifications || [])
+        .filter((s) => s && (s.label?.trim() || s.value?.trim()))
+        .map((s) => `${s.label ? `${s.label}: ` : ''}${s.value}`.trim())
+        .join(' | ');
+      const specsSummary =
+        structuredSpecs ||
+        p.specification ||
+        p.description ||
+        p.details?.description ||
+        '';
+
+      const isCollection = Boolean(p.customizedProjectId);
+      const projName = isCollection
+        ? projectNameById[p.customizedProjectId!] || p.customizedProjectName || 'Collection Project'
+        : undefined;
+
+      list.push({
+        key: `prod:${pid}`,
+        id: pid,
+        name: p.name || p.productName || 'Untitled Product',
+        rawCategory: rawCat,
+        quotationCategory: mapProductCategoryToQuotationCategory(rawCat),
+        unitPrice,
+        defaultQuantity: 1,
+        specsSummary,
+        thumbnailSrc:
+          p.thumbnailData ||
+          p.productImageData ||
+          p.details?.productImageData ||
+          p.images?.[0] ||
+          p.details?.images?.[0],
+        isCollection,
+        projectId: p.customizedProjectId,
+        projectName: projName,
+        fullProduct: p
+      });
+    });
+
+    legacyCustomProducts.forEach((cp) => {
+      const cid = cp.docId || cp.id;
+      if (!cid) return;
+      const parts = [
+        cp.dimensions ? `Size: ${cp.dimensions}` : '',
+        cp.materialFinish ? `Material: ${cp.materialFinish}` : '',
+        cp.color ? `Color: ${cp.color}` : '',
+        cp.specifications || ''
+      ].filter(Boolean);
+
+      list.push({
+        key: `legacy:${cid}`,
+        id: cid,
+        name: cp.productName || 'Custom Product',
+        rawCategory: cp.category || 'Custom Furniture',
+        quotationCategory: mapProductCategoryToQuotationCategory(cp.category),
+        unitPrice: Number(cp.unitPrice) || 0,
+        defaultQuantity: Math.max(1, Number(cp.quantity) || 1),
+        specsSummary: parts.join(' | '),
+        thumbnailSrc: cp.imageData,
+        isCollection: true,
+        projectId: cp.projectId,
+        projectName: projectNameById[cp.projectId] || 'Collection Project',
+        legacyProduct: cp
+      });
+    });
+
+    return list;
+  }, [effectiveProducts, legacyCustomProducts, projectNameById]);
+
   // Inline "Add Product" Builder State
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [addProductMode, setAddProductMode] = useState<'preuploaded' | 'manual'>('preuploaded');
+  const [catalogSearchQuery, setCatalogSearchQuery] = useState('');
+  const [selectedSourceCategory, setSelectedSourceCategory] = useState<string>('ALL');
+  const [selectedCollectionProjectId, setSelectedCollectionProjectId] = useState<string>('ALL');
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [draftCategory, setDraftCategory] = useState<QuotationCategory>('Workstation');
   const [draftProductId, setDraftProductId] = useState<string>('');
+  const [draftSelectedOptionKey, setDraftSelectedOptionKey] = useState<string>('');
+  const [draftVariantId, setDraftVariantId] = useState<string>('');
+  const [draftCustomImageSrc, setDraftCustomImageSrc] = useState<string | undefined>(undefined);
   const [draftProductName, setDraftProductName] = useState<string>(CATEGORY_META.Workstation.defaultName);
   const [draftQuantity, setDraftQuantity] = useState<number>(1);
   const [draftUnitPrice, setDraftUnitPrice] = useState<number>(CATEGORY_META.Workstation.defaultPrice);
   const [draftDiscountPct, setDraftDiscountPct] = useState<number>(0);
   const [draftRemarks, setDraftRemarks] = useState<string>('');
   const [draftOptionalSpecs, setDraftOptionalSpecs] = useState<Record<string, string>>({});
-  const [showOptionalCategoryFields, setShowOptionalCategoryFields] = useState(true);
+  const [showOptionalCategoryFields, setShowOptionalCategoryFields] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [lastAddedItemId, setLastAddedItemId] = useState<string | null>(null);
 
-  const resetDraftForCategory = (category: QuotationCategory, preserveOpen = true) => {
+  const resetDraftForCategory = (
+    category: QuotationCategory,
+    preserveOpen = true,
+    mode: 'preuploaded' | 'manual' = 'preuploaded'
+  ) => {
     const meta = CATEGORY_META[category];
+    setAddProductMode(mode);
     setDraftCategory(category);
     setDraftProductId('');
-    setDraftProductName(meta.defaultName);
+    setDraftSelectedOptionKey('');
+    setDraftVariantId('');
+    setDraftCustomImageSrc(undefined);
+    setDraftProductName(mode === 'manual' ? meta.defaultName : '');
     setDraftQuantity(1);
-    setDraftUnitPrice(meta.defaultPrice);
+    setDraftUnitPrice(mode === 'manual' ? meta.defaultPrice : 0);
     setDraftDiscountPct(0);
     setDraftRemarks('');
     setDraftOptionalSpecs({});
     setEditingItemId(null);
-    setShowOptionalCategoryFields(true);
+    setShowOptionalCategoryFields(mode === 'manual');
     if (preserveOpen) setIsAddProductOpen(true);
   };
 
@@ -331,6 +512,7 @@ export function CreateQuotationModal({
       setValidTillDate(editingQuotation.validTillDate || '');
       setGstRate(typeof editingQuotation.gstRate === 'number' ? editingQuotation.gstRate : 18);
       setStatus(editingQuotation.status || 'sent');
+      setIsCustomized(Boolean(editingQuotation.isCustomized) || editingQuotation.status === 'customized');
       setPaymentTerms(editingQuotation.paymentTerms || '50% Advance, 50% Before Dispatch');
       setNotes(
         editingQuotation.notes ||
@@ -384,7 +566,8 @@ export function CreateQuotationModal({
     setQuotationDate(today.toISOString().split('T')[0]);
     setValidTillDate(validUntil.toISOString().split('T')[0]);
     setGstRate(18);
-    setStatus('sent');
+    setStatus(defaultCustomized ? 'customized' : 'sent');
+    setIsCustomized(Boolean(defaultCustomized));
     setPaymentTerms('50% Advance, 50% Before Dispatch');
 
     if (initialCartItems && initialCartItems.length > 0) {
@@ -397,7 +580,7 @@ export function CreateQuotationModal({
       setItems([]);
       resetDraftForCategory('Workstation', true);
     }
-  }, [isOpen, initialProduct, initialVariant, initialImageSrc, initialVariantIds, initialCartItems, editingQuotation]);
+  }, [isOpen, initialProduct, initialVariant, initialImageSrc, initialVariantIds, initialCartItems, editingQuotation, defaultCustomized]);
 
   const setupInitialCartItems = async (cartItems: QuotationCheckoutCartItem[]) => {
     const builtItems = await Promise.all(
@@ -516,10 +699,120 @@ export function CreateQuotationModal({
     ]);
   };
 
+  const applyPreUploadedOptionToDraft = (opt: PreUploadedOption) => {
+    setDraftSelectedOptionKey(opt.key);
+    setDraftCategory(opt.quotationCategory);
+    setDraftProductId(opt.fullProduct ? opt.id : '');
+    setDraftProductName(opt.name);
+    setDraftUnitPrice(opt.unitPrice);
+    setDraftQuantity(opt.defaultQuantity || 1);
+    setDraftDiscountPct(0);
+    setDraftCustomImageSrc(opt.thumbnailSrc);
+
+    const firstVariant = opt.fullProduct?.variants?.find(Boolean) || null;
+    setDraftVariantId(firstVariant?.id || '');
+
+    const remarksPrefix = opt.isCollection && opt.projectName ? `Collection: ${opt.projectName}` : '';
+    const combinedRemarks = [remarksPrefix, opt.specsSummary].filter(Boolean).join(' | ');
+    setDraftRemarks(combinedRemarks);
+    setDraftOptionalSpecs({});
+    setErrorMessage('');
+  };
+
+  const findMatchingItemForOption = (opt: PreUploadedOption) =>
+    items.find(
+      (it) =>
+        (opt.fullProduct && it.productId === opt.id) ||
+        (!opt.fullProduct && it.productName === opt.name)
+    );
+
+  const handleQuickAddPreUploadedOption = async (opt: PreUploadedOption) => {
+    const existing = findMatchingItemForOption(opt);
+    if (existing) {
+      setItems((prev) =>
+        prev.map((it) => (it.id === existing.id ? { ...it, quantity: it.quantity + 1 } : it))
+      );
+      setLastAddedItemId(existing.id);
+      setErrorMessage('');
+      return;
+    }
+
+    const matchedProd = opt.fullProduct || null;
+    const firstVariant = matchedProd?.variants?.find(Boolean) || null;
+    const imgData = matchedProd
+      ? await resolveBestItemImage(matchedProd, firstVariant, undefined, opt.thumbnailSrc)
+      : opt.thumbnailSrc;
+
+    const remarksPrefix = opt.isCollection && opt.projectName ? `Collection: ${opt.projectName}` : '';
+    const summary =
+      [remarksPrefix, opt.specsSummary].filter(Boolean).join(' | ') ||
+      (firstVariant ? firstVariant.name : '') ||
+      'Standard Specification';
+
+    const newItemId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setItems((prev) => [
+      ...prev,
+      {
+        id: newItemId,
+        category: opt.quotationCategory,
+        productName: opt.name,
+        product: matchedProd,
+        productId: matchedProd ? opt.id : undefined,
+        selectedVariant: firstVariant,
+        selectedOptionsSummary: summary,
+        optionalSpecs: {},
+        remarks: summary === 'Standard Specification' ? '' : summary,
+        unitPrice: opt.unitPrice,
+        quantity: opt.defaultQuantity || 1,
+        discountPct: 0,
+        imageSrc: imgData
+      }
+    ]);
+    setLastAddedItemId(newItemId);
+    setErrorMessage('');
+  };
+
+  const handleDecrementPreUploadedOption = (opt: PreUploadedOption) => {
+    const existing = findMatchingItemForOption(opt);
+    if (!existing) return;
+    if (existing.quantity <= 1) {
+      removeItem(existing.id);
+    } else {
+      updateItem(existing.id, 'quantity', existing.quantity - 1);
+    }
+  };
+
+  const handleDraftVariantChange = (variantId: string) => {
+    setDraftVariantId(variantId);
+    const matchedProd = draftProductId
+      ? effectiveProducts.find((p) => p.id === draftProductId || p.docId === draftProductId) || null
+      : null;
+    if (!matchedProd) return;
+    const baseProdPrice =
+      matchedProd.salesRate ||
+      parsePriceNumber(matchedProd.price || matchedProd.details?.perUnitPrice || matchedProd.details?.totalUnitPrice) ||
+      0;
+    const variant = matchedProd.variants?.find((v) => v && v.id === variantId) || null;
+    if (variant) {
+      const vNum = parsePriceNumber(variant.price);
+      if (vNum > 0) {
+        const mode = resolveVariantPriceMode(variant, baseProdPrice);
+        setDraftUnitPrice(mode === 'addon' && variant.priceMode === 'addon' ? baseProdPrice + vNum : vNum);
+      }
+    } else if (baseProdPrice > 0) {
+      setDraftUnitPrice(baseProdPrice);
+    }
+  };
+
   const handleCatalogPrefillChange = async (prodId: string) => {
     setDraftProductId(prodId);
     if (!prodId) return;
-    const prod = allProducts.find((p) => p.id === prodId || p.docId === prodId);
+    const matchedOpt = preUploadedOptions.find((o) => o.id === prodId || o.key === prodId);
+    if (matchedOpt) {
+      applyPreUploadedOptionToDraft(matchedOpt);
+      return;
+    }
+    const prod = effectiveProducts.find((p) => p.id === prodId || p.docId === prodId);
     if (!prod) return;
     setDraftProductName(prod.name || prod.productName || CATEGORY_META[draftCategory].defaultName);
     const rawPrice =
@@ -534,7 +827,7 @@ export function CreateQuotationModal({
 
   const handleConfirmDraftProduct = async () => {
     if (!draftProductName.trim()) {
-      setErrorMessage('Please enter a Product Name before adding the item.');
+      setErrorMessage('Please select a pre-uploaded product or enter a Product Name before adding the item.');
       return;
     }
     if (draftQuantity < 1) {
@@ -547,16 +840,32 @@ export function CreateQuotationModal({
     }
 
     const matchedProd = draftProductId
-      ? allProducts.find((p) => p.id === draftProductId || p.docId === draftProductId) || null
+      ? effectiveProducts.find((p) => p.id === draftProductId || p.docId === draftProductId) || null
       : null;
 
-    let imgData: string | undefined;
-    if (matchedProd && (matchedProd.docId || matchedProd.id)) {
-      imgData = (await getProductFile(matchedProd.docId || matchedProd.id)) || undefined;
-    }
+    const selectedVariant =
+      (draftVariantId && matchedProd?.variants?.find((v) => v && v.id === draftVariantId)) ||
+      matchedProd?.variants?.[0] ||
+      null;
+
+    const imgData = matchedProd
+      ? await resolveBestItemImage(matchedProd, selectedVariant, undefined, draftCustomImageSrc)
+      : draftCustomImageSrc;
 
     const optionalSummary = formatOptionalSpecsSummary(draftCategory, draftOptionalSpecs);
-    const combinedSummary = [optionalSummary, draftRemarks.trim()].filter(Boolean).join(' | ') || 'Standard Specification';
+    const variantLabel = selectedVariant
+      ? [
+          selectedVariant.size ? `Size: ${selectedVariant.size}` : '',
+          selectedVariant.color ? `Color: ${selectedVariant.color}` : '',
+          selectedVariant.sideStorage ? `Storage: ${selectedVariant.sideStorage}` : '',
+          selectedVariant.electricOption ? `Electric: ${selectedVariant.electricOption}` : ''
+        ]
+          .filter(Boolean)
+          .join(', ') || selectedVariant.name
+      : '';
+    const combinedSummary =
+      [variantLabel, optionalSummary, draftRemarks.trim()].filter(Boolean).join(' | ') ||
+      'Standard Specification';
 
     const cleanSpecs: Record<string, string> = {};
     Object.entries(draftOptionalSpecs).forEach(([k, v]) => {
@@ -573,6 +882,7 @@ export function CreateQuotationModal({
                 productName: draftProductName.trim(),
                 product: matchedProd || it.product,
                 productId: matchedProd ? matchedProd.docId || matchedProd.id : it.productId,
+                selectedVariant: selectedVariant || it.selectedVariant,
                 selectedOptionsSummary: combinedSummary,
                 optionalSpecs: cleanSpecs,
                 remarks: draftRemarks.trim(),
@@ -593,7 +903,7 @@ export function CreateQuotationModal({
           productName: draftProductName.trim(),
           product: matchedProd,
           productId: matchedProd ? matchedProd.docId || matchedProd.id : undefined,
-          selectedVariant: matchedProd?.variants?.[0] || null,
+          selectedVariant,
           selectedOptionsSummary: combinedSummary,
           optionalSpecs: cleanSpecs,
           remarks: draftRemarks.trim(),
@@ -612,8 +922,12 @@ export function CreateQuotationModal({
 
   const handleEditItem = (item: QuotationItemState) => {
     setEditingItemId(item.id);
+    setAddProductMode('manual');
     setDraftCategory(item.category);
     setDraftProductId(item.productId || '');
+    setDraftSelectedOptionKey(item.productId ? `prod:${item.productId}` : '');
+    setDraftVariantId(item.selectedVariant?.id || '');
+    setDraftCustomImageSrc(item.imageSrc);
     setDraftProductName(item.productName);
     setDraftQuantity(item.quantity);
     setDraftUnitPrice(item.unitPrice);
@@ -714,6 +1028,7 @@ export function CreateQuotationModal({
       paymentTerms: paymentTerms.trim(),
       notes: notes.trim(),
       status,
+      isCustomized: isCustomized || status === 'customized',
       signedByName: signer.name,
       signedByEmail: signer.email,
       signedByRole: signer.role,
@@ -808,16 +1123,55 @@ export function CreateQuotationModal({
 
   if (!isOpen) return null;
 
-  const categoryProducts = allProducts.filter((p) => {
-    const mapped = mapProductCategoryToQuotationCategory(p.category);
-    return mapped === draftCategory;
+  const collectionOptions = preUploadedOptions.filter((o) => o.isCollection);
+  const catalogCategoryCounts = preUploadedOptions.reduce<Record<string, number>>((acc, opt) => {
+    if (opt.isCollection) return acc;
+    acc[opt.rawCategory] = (acc[opt.rawCategory] || 0) + 1;
+    return acc;
+  }, {});
+  const allDynamicCategories = Object.keys(catalogCategoryCounts).sort((a, b) => a.localeCompare(b));
+
+  const collectionProjectsWithCounts = customProjects
+    .map((proj) => {
+      const pid = proj.docId || proj.id;
+      const count = collectionOptions.filter((o) => o.projectId === pid).length;
+      return { id: pid, name: proj.projectName, count };
+    })
+    .filter((p) => p.count > 0);
+
+  const filteredPreUploadedOptions = preUploadedOptions.filter((opt) => {
+    if (selectedSourceCategory === 'COLLECTION') {
+      if (!opt.isCollection) return false;
+      if (selectedCollectionProjectId !== 'ALL' && opt.projectId !== selectedCollectionProjectId) {
+        return false;
+      }
+    } else if (selectedSourceCategory !== 'ALL') {
+      if (opt.isCollection || opt.rawCategory !== selectedSourceCategory) return false;
+    }
+    const q = catalogSearchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      opt.name.toLowerCase().includes(q) ||
+      opt.rawCategory.toLowerCase().includes(q) ||
+      (opt.projectName || '').toLowerCase().includes(q) ||
+      opt.specsSummary.toLowerCase().includes(q)
+    );
   });
+
+  const selectedFullProductForDraft = draftProductId
+    ? effectiveProducts.find((p) => p.id === draftProductId || p.docId === draftProductId) || null
+    : null;
+  const draftProductVariants = (selectedFullProductForDraft?.variants || []).filter(Boolean);
 
   const activeCategoryMeta = CATEGORY_META[draftCategory];
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[80] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[93vh] flex flex-col overflow-hidden border border-slate-100 my-auto animate-in fade-in zoom-in-95 duration-200">
+      <div
+        className={`bg-white rounded-2xl shadow-2xl w-full ${
+          isAddProductOpen && addProductMode === 'preuploaded' ? 'max-w-6xl' : 'max-w-5xl'
+        } max-h-[93vh] flex flex-col overflow-hidden border border-slate-200 my-auto transition-all duration-200`}
+      >
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
@@ -1063,11 +1417,18 @@ export function CreateQuotationModal({
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
                 <select
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as QuotationStatus)}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as QuotationStatus;
+                    setStatus(nextStatus);
+                    if (nextStatus === 'customized') {
+                      setIsCustomized(true);
+                    }
+                  }}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800"
                 >
                   <option value="sent">Sent</option>
                   <option value="draft">Draft</option>
+                  <option value="customized">Customized</option>
                   <option value="approved">Approved</option>
                   <option value="converted">Converted</option>
                 </select>
@@ -1093,7 +1454,10 @@ export function CreateQuotationModal({
                   if (isAddProductOpen && !editingItemId) {
                     setIsAddProductOpen(false);
                   } else {
-                    resetDraftForCategory(draftCategory, true);
+                    setCatalogSearchQuery('');
+                    setSelectedSourceCategory('ALL');
+                    setSelectedCollectionProjectId('ALL');
+                    resetDraftForCategory(draftCategory, true, 'preuploaded');
                   }
                 }}
                 className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-colors shadow-xs cursor-pointer"
@@ -1103,367 +1467,781 @@ export function CreateQuotationModal({
               </button>
             </div>
 
-            {/* Category-Driven Add/Edit Product Panel */}
+            {/* Category-Driven & Pre-Uploaded Add/Edit Product Panel */}
             {isAddProductOpen && (
-              <div className="p-4 rounded-xl border-2 border-indigo-200 bg-indigo-50/40 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-indigo-900 uppercase tracking-wider">
-                    {editingItemId ? 'Edit Quotation Product' : 'Step 1: Select Product Category'}
-                  </span>
+              <div className="pt-1 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                  <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingItemId(null);
+                        setAddProductMode('preuploaded');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        addProductMode === 'preuploaded' && !editingItemId
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                      <span>Pre-Uploaded Catalog ({preUploadedOptions.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddProductMode('manual');
+                        if (!draftProductName.trim()) {
+                          setDraftProductName(CATEGORY_META[draftCategory].defaultName);
+                          setDraftUnitPrice(CATEGORY_META[draftCategory].defaultPrice);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        addProductMode === 'manual' || Boolean(editingItemId)
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>{editingItemId ? 'Edit Item Details' : 'Manual / Category Entry'}</span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => {
                       setIsAddProductOpen(false);
                       setEditingItemId(null);
                     }}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                   >
-                    Close
+                    Done
                   </button>
                 </div>
 
-                {/* 4 Product Category Buttons */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {QUOTATION_CATEGORIES.map((cat) => {
-                    const active = draftCategory === cat;
-                    const meta = CATEGORY_META[cat];
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => {
-                          if (editingItemId) {
-                            setDraftCategory(cat);
-                            setDraftOptionalSpecs({});
-                          } else {
-                            resetDraftForCategory(cat, true);
-                          }
-                        }}
-                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                          active
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-md'
-                            : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 font-bold text-xs">
-                          {getCategoryIcon(cat)}
-                          <span>{meta.label}</span>
+                {addProductMode === 'preuploaded' && !editingItemId ? (
+                  /* 2-Column Split Workspace: Left = Browse Catalog | Right = Live Added Products */
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    {/* Left Column: Pre-Uploaded Product Catalog */}
+                    <div className="lg:col-span-7 space-y-3 min-w-0">
+                      {/* Search + Category Select Row */}
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                          <input
+                            type="text"
+                            value={catalogSearchQuery}
+                            onChange={(e) => setCatalogSearchQuery(e.target.value)}
+                            placeholder="Search products, categories, or collection projects..."
+                            className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                          />
+                          {catalogSearchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setCatalogSearchQuery('')}
+                              className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                              aria-label="Clear search"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
-                        <p className={`text-[10px] mt-1 leading-tight ${active ? 'text-indigo-100' : 'text-slate-500'}`}>
-                          {meta.subtitle}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
 
-                {/* Default Fields (Always Open for Selected Category) */}
-                <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                      Default Fields — {draftCategory}
-                    </span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Core Item Details
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                    {categoryProducts.length > 0 && (
-                      <div className="sm:col-span-12">
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Quick Prefill from Catalog ({categoryProducts.length} in {draftCategory}) — Optional
-                        </label>
                         <select
-                          value={draftProductId}
-                          onChange={(e) => handleCatalogPrefillChange(e.target.value)}
-                          className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 font-medium text-slate-800"
+                          value={selectedSourceCategory}
+                          onChange={(e) => {
+                            setSelectedSourceCategory(e.target.value);
+                            setSelectedCollectionProjectId('ALL');
+                          }}
+                          className="sm:w-52 px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                         >
-                          <option value="">-- Custom / Manual Entry --</option>
-                          {categoryProducts.map((p) => (
-                            <option key={p.id || p.docId} value={p.id || p.docId}>
-                              {p.name || p.productName}
+                          <option value="ALL">All Categories ({preUploadedOptions.length})</option>
+                          <option value="COLLECTION">Collection Pages ({collectionOptions.length})</option>
+                          {allDynamicCategories.map((catName) => (
+                            <option key={catName} value={catName}>
+                              {catName} ({catalogCategoryCounts[catName]})
                             </option>
                           ))}
                         </select>
                       </div>
-                    )}
 
-                    <div className="sm:col-span-5">
-                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
-                        <span>Product Name *</span>
-                        <span className="text-[9px] font-bold text-rose-600 uppercase">Required</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={draftProductName}
-                        onChange={(e) => setDraftProductName(e.target.value)}
-                        placeholder={activeCategoryMeta.defaultName}
-                        className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white"
-                      />
+                      {/* Single-line Quick Filter Bar */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSourceCategory('ALL');
+                            setSelectedCollectionProjectId('ALL');
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                            selectedSourceCategory === 'ALL'
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                          }`}
+                        >
+                          All ({preUploadedOptions.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSourceCategory('COLLECTION');
+                            setSelectedCollectionProjectId('ALL');
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                            selectedSourceCategory === 'COLLECTION'
+                              ? 'bg-purple-700 text-white'
+                              : 'bg-purple-50 text-purple-700 hover:bg-purple-100'
+                          }`}
+                        >
+                          <FolderKanban className="w-3.5 h-3.5" />
+                          <span>Collection ({collectionOptions.length})</span>
+                        </button>
+                        {allDynamicCategories.slice(0, 6).map((catName) => (
+                          <button
+                            key={catName}
+                            type="button"
+                            onClick={() => {
+                              setSelectedSourceCategory(catName);
+                              setSelectedCollectionProjectId('ALL');
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                              selectedSourceCategory === catName
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                            }`}
+                          >
+                            {catName} ({catalogCategoryCounts[catName]})
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Collection Project Sub-Filter */}
+                      {selectedSourceCategory === 'COLLECTION' && collectionProjectsWithCounts.length > 0 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                          <span className="text-[11px] font-medium text-slate-500 shrink-0 mr-1">Project:</span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCollectionProjectId('ALL')}
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                              selectedCollectionProjectId === 'ALL'
+                                ? 'bg-purple-700 text-white'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                            }`}
+                          >
+                            All Projects ({collectionOptions.length})
+                          </button>
+                          {collectionProjectsWithCounts.map((proj) => (
+                            <button
+                              key={proj.id}
+                              type="button"
+                              onClick={() => setSelectedCollectionProjectId(proj.id)}
+                              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                                selectedCollectionProjectId === proj.id
+                                  ? 'bg-purple-700 text-white'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                              }`}
+                            >
+                              {proj.name} ({proj.count})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Clean Hairline-Divided Catalog List */}
+                      <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+                        <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-medium text-slate-500">
+                          <span>
+                            Showing <strong className="text-slate-800 tabular-nums">{filteredPreUploadedOptions.length}</strong>{' '}
+                            {filteredPreUploadedOptions.length === 1 ? 'product' : 'products'}
+                          </span>
+                          <span>Click Add to include in quotation</span>
+                        </div>
+
+                        {filteredPreUploadedOptions.length === 0 ? (
+                          <div className="p-8 text-center text-xs text-slate-500">
+                            No pre-uploaded products match your search or category filter.
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto custom-scrollbar">
+                            {filteredPreUploadedOptions.map((opt) => {
+                              const matchedInQuotation = findMatchingItemForOption(opt);
+                              return (
+                                <div
+                                  key={opt.key}
+                                  className={`px-3.5 py-3 flex items-center gap-3.5 transition-colors ${
+                                    matchedInQuotation
+                                      ? 'bg-emerald-50/40'
+                                      : 'hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div className="w-16 h-16 rounded-lg bg-slate-50 border border-slate-200/80 flex items-center justify-center p-1.5 overflow-hidden shrink-0">
+                                    {opt.thumbnailSrc ? (
+                                      <img
+                                        src={opt.thumbnailSrc}
+                                        alt={opt.name}
+                                        referrerPolicy="no-referrer"
+                                        className="max-w-full max-h-full object-contain"
+                                      />
+                                    ) : (
+                                      <ImageIcon className="w-6 h-6 text-slate-300" />
+                                    )}
+                                  </div>
+
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-sm font-semibold text-slate-900 truncate">
+                                      {opt.name}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5 truncate">
+                                      {opt.isCollection ? (
+                                        <>
+                                          <span className="text-purple-700 font-medium">
+                                            Collection / {opt.projectName}
+                                          </span>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{opt.rawCategory}</span>
+                                        </>
+                                      ) : (
+                                        <span>{opt.rawCategory}</span>
+                                      )}
+                                      {opt.fullProduct?.variants && opt.fullProduct.variants.length > 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{opt.fullProduct.variants.length} variants</span>
+                                        </>
+                                      )}
+                                    </div>
+                                    <div className="text-xs font-mono tabular-nums font-semibold text-slate-800 mt-1">
+                                      {opt.unitPrice > 0
+                                        ? `₹${opt.unitPrice.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
+                                        : 'Set price in quotation'}
+                                    </div>
+                                  </div>
+
+                                  <div className="shrink-0">
+                                    {matchedInQuotation ? (
+                                      <div className="flex items-center gap-1 bg-white border border-emerald-300 rounded-lg p-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDecrementPreUploadedOption(opt)}
+                                          className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+                                          title="Decrease quantity"
+                                        >
+                                          <Minus className="w-3.5 h-3.5" />
+                                        </button>
+                                        <span className="w-7 text-center text-xs font-mono tabular-nums font-bold text-emerald-700">
+                                          {matchedInQuotation.quantity}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleQuickAddPreUploadedOption(opt)}
+                                          className="w-7 h-7 flex items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer"
+                                          title="Add one more"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickAddPreUploadedOption(opt)}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>Add</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="sm:col-span-2">
-                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
-                        <span>Qty *</span>
-                        <span className="text-[9px] font-bold text-rose-600 uppercase">Req</span>
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={draftQuantity}
-                        onChange={(e) => setDraftQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                        className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white"
-                      />
-                    </div>
+                    {/* Right Column: Live Added Products in Quotation (Always Visible!) */}
+                    <div className="lg:col-span-5 border border-slate-200 rounded-xl bg-slate-50/70 overflow-hidden flex flex-col">
+                      <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-900">
+                            Added to Quotation ({items.length})
+                          </h4>
+                          <p className="text-[11px] text-slate-500">
+                            Edit price or quantity directly below
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] text-slate-500">Subtotal</div>
+                          <div className="text-sm font-mono tabular-nums font-bold text-slate-900">
+                            ₹{totals.subtotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                          </div>
+                        </div>
+                      </div>
 
-                    <div className="sm:col-span-3">
-                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
-                        <span>Unit Price (₹) *</span>
-                        <span className="text-[9px] font-bold text-rose-600 uppercase">Req</span>
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={draftUnitPrice}
-                        onChange={(e) => setDraftUnitPrice(Math.max(0, parseFloat(e.target.value) || 0))}
-                        className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white"
-                      />
-                    </div>
+                      {items.length === 0 ? (
+                        <div className="p-8 text-center space-y-2">
+                          <div className="w-10 h-10 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                            <Package className="w-5 h-5" />
+                          </div>
+                          <p className="text-xs font-semibold text-slate-700">No products selected yet</p>
+                          <p className="text-[11px] text-slate-500">
+                            Click <strong>+ Add</strong> on any product on the left and it will appear here right away.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-200/80 max-h-[380px] overflow-y-auto custom-scrollbar">
+                          {items.map((item, idx) => {
+                            const isJustAdded = lastAddedItemId === item.id;
+                            const lineNet = item.unitPrice * item.quantity * (1 - item.discountPct / 100);
+                            return (
+                              <div
+                                key={item.id}
+                                className={`p-3 space-y-2.5 transition-colors ${
+                                  isJustAdded ? 'bg-emerald-50/70' : 'bg-white'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5">
+                                  <div className="w-11 h-11 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center p-1 overflow-hidden shrink-0">
+                                    {item.imageSrc ? (
+                                      <img
+                                        src={item.imageSrc}
+                                        alt={item.productName}
+                                        referrerPolicy="no-referrer"
+                                        className="max-w-full max-h-full object-contain"
+                                      />
+                                    ) : (
+                                      <ImageIcon className="w-4 h-4 text-slate-300" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-semibold text-slate-900 truncate">
+                                      {idx + 1}. {item.productName}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                      {item.category}
+                                      {item.selectedOptionsSummary && item.selectedOptionsSummary !== 'Standard Specification'
+                                        ? ` · ${item.selectedOptionsSummary}`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEditItem(item)}
+                                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
+                                      title="Edit Specifications"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeItem(item.id)}
+                                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                                      title="Remove"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
 
-                    <div className="sm:col-span-2">
-                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
-                        <span>Disc (%)</span>
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase">Opt</span>
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={draftDiscountPct}
-                        onChange={(e) => setDraftDiscountPct(Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)))}
-                        className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white"
-                      />
-                    </div>
+                                <div className="grid grid-cols-3 gap-2 items-end">
+                                  <div>
+                                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                      Rate (₹)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={item.unitPrice}
+                                      onChange={(e) => updateItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)}
+                                      className="w-full text-xs bg-slate-50 focus:bg-white border border-slate-200 rounded-md px-2 py-1 font-mono tabular-nums text-slate-900"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                      Qty
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={item.quantity}
+                                      onChange={(e) =>
+                                        updateItem(item.id, 'quantity', Math.max(1, parseInt(e.target.value, 10) || 1))
+                                      }
+                                      className="w-full text-xs bg-slate-50 focus:bg-white border border-slate-200 rounded-md px-2 py-1 font-mono tabular-nums text-slate-900"
+                                    />
+                                  </div>
+                                  <div className="text-right">
+                                    <div className="text-[10px] font-medium text-slate-500 mb-0.5">Total</div>
+                                    <div className="text-xs font-mono tabular-nums font-bold text-slate-900 py-1">
+                                      ₹{lineNet.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                    <div className="sm:col-span-12">
-                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
-                        <span>Additional Remarks / Custom Description</span>
-                        <span className="text-[9px] font-semibold text-slate-400 uppercase">Optional</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={draftRemarks}
-                        onChange={(e) => setDraftRemarks(e.target.value)}
-                        placeholder="Any custom dimension, finish, or hardware note..."
-                        className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white"
-                      />
+                      {items.length > 0 && (
+                        <div className="p-3 bg-white border-t border-slate-200">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsAddProductOpen(false);
+                              setEditingItemId(null);
+                            }}
+                            className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Done Selecting ({items.length} {items.length === 1 ? 'Product' : 'Products'})</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
-
-                {/* Category-Linked Optional Fields */}
-                <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
-                  <button
-                    type="button"
-                    onClick={() => setShowOptionalCategoryFields((v) => !v)}
-                    className="w-full flex items-center justify-between text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                        Optional Specifications — {draftCategory}
-                      </span>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                        Category Linked • Optional
-                      </span>
-                    </div>
-                    {showOptionalCategoryFields ? (
-                      <ChevronUp className="w-4 h-4 text-slate-500" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-500" />
-                    )}
-                  </button>
-
-                  {showOptionalCategoryFields && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-                      {activeCategoryMeta.optionalFields.map((field) => (
-                        <div key={field.key}>
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            {field.label}
-                          </label>
-                          {field.type === 'select' && field.options ? (
-                            <select
-                              value={draftOptionalSpecs[field.key] || ''}
-                              onChange={(e) =>
-                                setDraftOptionalSpecs((prev) => ({
-                                  ...prev,
-                                  [field.key]: e.target.value
-                                }))
+                ) : (
+                  /* Manual / Category Entry OR Edit Existing Item Mode */
+                  <div className="space-y-4">
+                    {/* 4 Product Category Buttons for Manual Entry */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {QUOTATION_CATEGORIES.map((cat) => {
+                        const active = draftCategory === cat;
+                        const meta = CATEGORY_META[cat];
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => {
+                              if (editingItemId) {
+                                setDraftCategory(cat);
+                                setDraftOptionalSpecs({});
+                              } else {
+                                resetDraftForCategory(cat, true, 'manual');
                               }
-                              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800"
+                            }}
+                            className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 font-bold text-xs">
+                              {getCategoryIcon(cat)}
+                              <span>{meta.label}</span>
+                            </div>
+                            <p className={`text-[10px] mt-1 leading-tight ${active ? 'text-indigo-100' : 'text-slate-500'}`}>
+                              {meta.subtitle}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Core Item Details */}
+                    <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="text-xs font-bold text-slate-800">
+                          Item Details · {draftCategory}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        {draftProductVariants.length > 0 && (
+                          <div className="sm:col-span-12">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Select Variant ({draftProductVariants.length} available) — Optional
+                            </label>
+                            <select
+                              value={draftVariantId}
+                              onChange={(e) => handleDraftVariantChange(e.target.value)}
+                              className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-medium text-slate-800"
                             >
-                              <option value="">-- Select (Optional) --</option>
-                              {field.options.map((opt) => (
-                                <option key={opt} value={opt}>
-                                  {opt}
+                              <option value="">-- Base Product / Default --</option>
+                              {draftProductVariants.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {[v.size, v.color, v.sideStorage, v.electricOption, v.name].filter(Boolean).join(' · ')}
+                                  {parsePriceNumber(v.price) > 0 ? ` — ₹${parsePriceNumber(v.price).toLocaleString('en-IN')}` : ''}
                                 </option>
                               ))}
                             </select>
-                          ) : (
-                            <input
-                              type="text"
-                              value={draftOptionalSpecs[field.key] || ''}
-                              onChange={(e) =>
-                                setDraftOptionalSpecs((prev) => ({
-                                  ...prev,
-                                  [field.key]: e.target.value
-                                }))
-                              }
-                              placeholder={field.placeholder || 'Optional'}
-                              className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800"
-                            />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Add / Update Item Footer */}
-                <div className="flex items-center justify-between pt-1">
-                  <div className="text-xs font-semibold text-slate-600">
-                    Line Amount:{' '}
-                    <span className="font-mono font-bold text-slate-900">
-                      ₹
-                      {(draftUnitPrice * draftQuantity * (1 - draftDiscountPct / 100)).toLocaleString('en-IN', {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2
-                      })}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleConfirmDraftProduct}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{editingItemId ? 'Update Item' : 'Add to Quotation'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Added Items List */}
-            {items.length === 0 ? (
-              <div className="p-6 text-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-500">
-                No products added yet. Select a category above and click <strong>Add to Quotation</strong>.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {items.map((item, idx) => (
-                  <div
-                    key={item.id}
-                    className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 bg-white rounded-lg border border-slate-200 flex items-center justify-center p-1 overflow-hidden shrink-0">
-                          {item.imageSrc ? (
-                            <img
-                              src={item.imageSrc}
-                              alt={item.productName}
-                              className="w-full h-full object-contain"
-                            />
-                          ) : (
-                            <ImageIcon className="w-5 h-5 text-slate-300" />
-                          )}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-200 text-slate-700 px-2 py-0.5 rounded-md">
-                              Item #{idx + 1}
-                            </span>
-                            <span className="text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
-                              {getCategoryIcon(item.category)}
-                              {item.category}
-                            </span>
                           </div>
-                          <h4 className="font-bold text-slate-900 text-sm mt-1">{item.productName}</h4>
-                          <p className="text-[11px] text-slate-600 mt-0.5">{item.selectedOptionsSummary}</p>
-                        </div>
-                      </div>
+                        )}
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleEditItem(item)}
-                          className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
-                          title="Edit Item Specifications"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeItem(item.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                          title="Remove Product"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Product Name <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={draftProductName}
+                            onChange={(e) => setDraftProductName(e.target.value)}
+                            placeholder={activeCategoryMeta.defaultName}
+                            className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Qty <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={draftQuantity}
+                            onChange={(e) => setDraftQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                            className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-mono tabular-nums text-slate-900"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Unit Price (₹) <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={draftUnitPrice}
+                            onChange={(e) => setDraftUnitPrice(Math.max(0, parseFloat(e.target.value) || 0))}
+                            className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-mono tabular-nums text-slate-900"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Disc (%)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={draftDiscountPct}
+                            onChange={(e) => setDraftDiscountPct(Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)))}
+                            className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-mono tabular-nums text-slate-900"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-12">
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Additional Remarks / Custom Description (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={draftRemarks}
+                            onChange={(e) => setDraftRemarks(e.target.value)}
+                            placeholder="Any custom dimension, finish, or hardware note..."
+                            className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900"
+                          />
+                        </div>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-200/70">
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Unit Price (₹)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          value={item.unitPrice}
-                          onChange={(e) => updateItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)}
-                          className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2 py-1.5 font-mono text-slate-800"
-                        />
-                      </div>
+                    {/* Category-Linked Optional Fields */}
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowOptionalCategoryFields((v) => !v)}
+                        className="w-full flex items-center justify-between text-left cursor-pointer"
+                      >
+                        <span className="text-xs font-bold text-slate-800">
+                          Optional Specifications · {draftCategory}
+                        </span>
+                        {showOptionalCategoryFields ? (
+                          <ChevronUp className="w-4 h-4 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-slate-500" />
+                        )}
+                      </button>
 
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Qty</label>
-                        <input
-                          type="number"
-                          min="1"
-                          value={item.quantity}
-                          onChange={(e) => updateItem(item.id, 'quantity', Math.max(1, parseInt(e.target.value, 10) || 1))}
-                          className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2 py-1.5 font-mono text-slate-800"
-                        />
-                      </div>
+                      {showOptionalCategoryFields && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                          {activeCategoryMeta.optionalFields.map((field) => (
+                            <div key={field.key}>
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                {field.label}
+                              </label>
+                              {field.type === 'select' && field.options ? (
+                                <select
+                                  value={draftOptionalSpecs[field.key] || ''}
+                                  onChange={(e) =>
+                                    setDraftOptionalSpecs((prev) => ({
+                                      ...prev,
+                                      [field.key]: e.target.value
+                                    }))
+                                  }
+                                  className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800"
+                                >
+                                  <option value="">-- Select (Optional) --</option>
+                                  {field.options.map((opt) => (
+                                    <option key={opt} value={opt}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  value={draftOptionalSpecs[field.key] || ''}
+                                  onChange={(e) =>
+                                    setDraftOptionalSpecs((prev) => ({
+                                      ...prev,
+                                      [field.key]: e.target.value
+                                    }))
+                                  }
+                                  placeholder={field.placeholder || 'Optional'}
+                                  className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800"
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
 
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Discount (%)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={item.discountPct}
-                          onChange={(e) =>
-                            updateItem(item.id, 'discountPct', Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)))
-                          }
-                          className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2 py-1.5 font-mono text-slate-800"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Line Total (₹)</label>
-                        <div className="px-2.5 py-1.5 bg-slate-200/70 rounded-lg text-xs font-mono font-bold text-slate-900">
+                    {/* Add / Update Item Footer */}
+                    <div className="flex items-center justify-between pt-1">
+                      <div className="text-xs font-semibold text-slate-600">
+                        Line Amount:{' '}
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
                           ₹
-                          {(item.unitPrice * item.quantity * (1 - item.discountPct / 100)).toLocaleString('en-IN', {
+                          {(draftUnitPrice * draftQuantity * (1 - draftDiscountPct / 100)).toLocaleString('en-IN', {
                             minimumFractionDigits: 2,
                             maximumFractionDigits: 2
                           })}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleConfirmDraftProduct}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>{editingItemId ? 'Update Item' : 'Add to Quotation'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Full-Width Added Items List (Hidden during Pre-Uploaded split view since right column shows them live!) */}
+            {!(isAddProductOpen && addProductMode === 'preuploaded' && !editingItemId) && (
+              items.length === 0 ? (
+                <div className="p-8 text-center rounded-xl border border-dashed border-slate-300 bg-slate-50/70 space-y-2">
+                  <p className="text-xs font-semibold text-slate-700">No products added to this quotation yet</p>
+                  <p className="text-[11px] text-slate-500">
+                    Click <strong>+ Add Product</strong> above to pick from pre-uploaded products across all categories and Collection pages.
+                  </p>
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden bg-white divide-y divide-slate-200">
+                  {items.map((item, idx) => (
+                    <div key={item.id} className="p-4 space-y-3 hover:bg-slate-50/50 transition-colors">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-14 h-14 bg-slate-50 rounded-lg border border-slate-200 flex items-center justify-center p-1.5 overflow-hidden shrink-0">
+                            {item.imageSrc ? (
+                              <img
+                                src={item.imageSrc}
+                                alt={item.productName}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-contain"
+                              />
+                            ) : (
+                              <ImageIcon className="w-5 h-5 text-slate-300" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="font-semibold text-slate-900 text-sm truncate">
+                              {item.productName}
+                            </h4>
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5 flex-wrap">
+                              <span className="font-mono tabular-nums text-slate-600">#{idx + 1}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium text-indigo-700">{item.category}</span>
+                              {item.selectedOptionsSummary && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate max-w-md">{item.selectedOptionsSummary}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleEditItem(item)}
+                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+                            title="Edit Item Specifications"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeItem(item.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                            title="Remove Product"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Unit Price (₹)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={item.unitPrice}
+                            onChange={(e) => updateItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)}
+                            className="w-full text-xs bg-slate-50 focus:bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-900"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Qty</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.quantity}
+                            onChange={(e) => updateItem(item.id, 'quantity', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                            className="w-full text-xs bg-slate-50 focus:bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-900"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Discount (%)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={item.discountPct}
+                            onChange={(e) =>
+                              updateItem(item.id, 'discountPct', Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)))
+                            }
+                            className="w-full text-xs bg-slate-50 focus:bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-slate-900"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-500 mb-1">Line Total (₹)</label>
+                          <div className="px-2.5 py-1.5 bg-slate-100 rounded-lg text-xs font-mono tabular-nums font-bold text-slate-900">
+                            ₹
+                            {(item.unitPrice * item.quantity * (1 - item.discountPct / 100)).toLocaleString('en-IN', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2
+                            })}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )
             )}
           </div>
 
