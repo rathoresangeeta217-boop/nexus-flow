@@ -400,22 +400,23 @@ export function CollectionTab({
   const [recentlyCreatedProject, setRecentlyCreatedProject] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
+    if (!canManageProjects) return;
     const unsubscribe = subscribeToQuotations(setQuotations);
     return () => unsubscribe();
-  }, []);
+  }, [canManageProjects]);
 
   useEffect(() => {
     const unsubProjects = subscribeToCustomizedProjects(setCustomProjects);
     const unsubLegacyProducts = subscribeToCustomizedProjectProducts(setLegacyProjectProducts);
     const unsubProducts = subscribeToProducts(setCatalogProducts);
-    const unsubVendors = subscribeToVendors(setVendors);
+    const unsubVendors = canManageProjects ? subscribeToVendors(setVendors) : () => {};
     return () => {
       unsubProjects();
       unsubLegacyProducts();
       unsubProducts();
       unsubVendors();
     };
-  }, []);
+  }, [canManageProjects]);
 
   const customizedQuotations = useMemo(
     () => quotations.filter((q) => isQuotationCustomized(q)),
@@ -443,18 +444,62 @@ export function CollectionTab({
   const legacyProductsByProjectId = useMemo(() => {
     const map: Record<string, CustomizedProjectProduct[]> = {};
     legacyProjectProducts.forEach((prod) => {
-      if (!prod.projectId) return;
-      if (!map[prod.projectId]) map[prod.projectId] = [];
-      map[prod.projectId].push(prod);
+      const pid = prod.projectId || 'default_custom_project';
+      if (!map[pid]) map[pid] = [];
+      map[pid].push(prod);
     });
     return map;
   }, [legacyProjectProducts]);
 
+  // Merge saved customized_projects docs with any projects reconstructed from linked custom products
+  // so projects and their custom products remain visible even if customized_projects query is delayed/unavailable
+  const allProjects = useMemo(() => {
+    const byId = new Map<string, CustomizedProject>();
+    customProjects.forEach((proj) => {
+      const id = proj.docId || proj.id;
+      if (id) byId.set(id, proj);
+    });
+
+    fullProjectProducts.forEach((prod) => {
+      const pid = prod.customizedProjectId;
+      if (!pid || byId.has(pid)) return;
+      const fallbackCover =
+        prod.thumbnailData ||
+        prod.productImageData ||
+        prod.details?.productImageData ||
+        prod.images?.[0] ||
+        '';
+      byId.set(pid, {
+        id: pid,
+        docId: pid,
+        projectName: prod.customizedProjectName?.trim() || 'Customized Project',
+        status: 'active',
+        coverImage: fallbackCover || undefined,
+        createdAt: prod.createdAt || null
+      });
+    });
+
+    legacyProjectProducts.forEach((prod) => {
+      const pid = prod.projectId || 'default_custom_project';
+      if (byId.has(pid)) return;
+      byId.set(pid, {
+        id: pid,
+        docId: pid,
+        projectName: 'Customized Project',
+        status: 'active',
+        coverImage: prod.imageData || undefined,
+        createdAt: prod.createdAt || null
+      });
+    });
+
+    return Array.from(byId.values());
+  }, [customProjects, fullProjectProducts, legacyProjectProducts]);
+
   // Filtered Customized Projects
   const filteredProjects = useMemo(() => {
     const sq = searchQuery.trim().toLowerCase();
-    if (!sq) return customProjects;
-    return customProjects.filter((proj) => {
+    if (!sq) return allProjects;
+    return allProjects.filter((proj) => {
       const projId = proj.docId || proj.id;
       const projFullProducts = fullProductsByProjectId[projId] || [];
       const projLegacyProducts = legacyProductsByProjectId[projId] || [];
@@ -479,7 +524,7 @@ export function CollectionTab({
         )
       );
     });
-  }, [customProjects, fullProductsByProjectId, legacyProductsByProjectId, searchQuery]);
+  }, [allProjects, fullProductsByProjectId, legacyProductsByProjectId, searchQuery]);
 
   const totalCustomProductsCount = fullProjectProducts.length + legacyProjectProducts.length;
 
@@ -624,7 +669,7 @@ export function CollectionTab({
 
       {/* Recently Created Project Prompt — Immediate CTA to Create Custom Product */}
       {recentlyCreatedProject && canManageProjects && (() => {
-        const matchedProj = customProjects.find(
+        const matchedProj = allProjects.find(
           (p) => (p.docId || p.id) === recentlyCreatedProject.id
         );
         return (
@@ -676,7 +721,7 @@ export function CollectionTab({
             <FolderKanban className="w-3.5 h-3.5 text-purple-600" />
             Customized Projects
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1">{customProjects.length}</div>
+          <div className="text-2xl font-bold text-slate-900 mt-1">{allProjects.length}</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -733,7 +778,7 @@ export function CollectionTab({
               <FolderPlus className="w-6 h-6" />
             </div>
             <h4 className="text-base font-bold text-slate-800">
-              {customProjects.length === 0
+              {allProjects.length === 0
                 ? 'No Customized Projects Yet'
                 : 'No Customized Projects Match Your Search'}
             </h4>

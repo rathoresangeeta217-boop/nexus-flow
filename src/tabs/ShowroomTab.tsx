@@ -42,6 +42,9 @@ import {
   buildReadyToShipSku,
   buildUnitQrCode,
   extractQrCodeFromScan,
+  parseUnitQrCode,
+  findMatchingStockOrCatalogForQr,
+  fetchShowroomQrFullDetails,
   getIsoWeekKey,
   getWeekDateRangeLabel,
   getRecentWeekOptions,
@@ -340,6 +343,9 @@ export function ShowroomTab({
   const streamRef = useRef<MediaStream | null>(null);
   const scanLoopRef = useRef<number | null>(null);
   const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const executeScanRef = useRef<(rawCode: string, openDetailsPage?: boolean) => Promise<void>>(
+    async () => {}
+  );
 
   useEffect(() => {
     let stockReady = false;
@@ -1182,14 +1188,17 @@ export function ShowroomTab({
   const executeWeeklyVerifyScan = async (rawCode: string, openDetailsPage: boolean = true) => {
     const code = extractQrCodeFromScan(rawCode);
     if (!code) return;
+    const parsed = parseUnitQrCode(rawCode);
     const actor = profile?.displayName || profile?.email || 'Staff';
     const nowIso = new Date().toISOString();
 
     // 1. Exact QR unit code match
-    let matchedUnit = qrUnits.find((u) => u.qrCode.toUpperCase() === code);
+    let matchedUnit =
+      qrUnits.find((u) => u.qrCode.toUpperCase() === code) ||
+      (parsed ? qrUnits.find((u) => u.qrCode.toUpperCase() === parsed.qrCode) : undefined);
 
-    // 2. Fallback: if salesperson scans a base product SKU, pick the first unscanned active unit of that product
-    if (!matchedUnit) {
+    // 2. Fallback: if salesperson scans a base product SKU (without -U###), pick first unscanned active unit
+    if (!matchedUnit && (!parsed || !parsed.hasUnitSuffix)) {
       const baseUnits = qrUnits.filter(
         (u) => u.productSku.toUpperCase() === code && u.status === 'available'
       );
@@ -1199,29 +1208,102 @@ export function ShowroomTab({
       }
     }
 
+    // 3. Cross-device auto-match against Ready-to-Ship Stock / Catalog / QR URL metadata
+    // (Handles scanning a QR generated on another device, e.g. Desktop -> Mobile Phone on Vercel)
+    let matchedStockFromCatalog: MergedShowroomStockItem | undefined;
+    if (!matchedUnit && parsed) {
+      const match = findMatchingStockOrCatalogForQr(rawCode, stockItems, catalogProducts);
+      if (match && (match.stockItem || match.catalogProduct || (parsed.baseSku.startsWith('SRK-') && match.meta.productName))) {
+        const stockMatch =
+          (match.stockItem
+            ? stockItems.find(
+                (s) =>
+                  (s.docId || s.id) === (match.stockItem!.docId || match.stockItem!.id) ||
+                  s.sku.toUpperCase() === match.stockItem!.sku.toUpperCase()
+              )
+            : undefined) ||
+          (match.stockItem as MergedShowroomStockItem | undefined);
+
+        matchedStockFromCatalog = stockMatch;
+        const unitQrCode = parsed.hasUnitSuffix
+          ? parsed.qrCode
+          : buildUnitQrCode(stockMatch?.sku || parsed.baseSku, 1);
+        const unitPayload = {
+          qrCode: unitQrCode,
+          unitNumber: parsed.unitNumber,
+          stockDocId:
+            stockMatch?.docId ||
+            stockMatch?.id ||
+            (match.catalogProduct ? `rts_${match.catalogProduct.docId || match.catalogProduct.id}` : `stk_${parsed.baseSku}`),
+          productId:
+            stockMatch?.productId ||
+            match.catalogProduct?.docId ||
+            match.catalogProduct?.id ||
+            match.meta.productId ||
+            '',
+          productSku: stockMatch?.sku || parsed.baseSku,
+          productName:
+            stockMatch?.productName ||
+            match.catalogProduct?.name ||
+            match.catalogProduct?.productName ||
+            match.meta.productName ||
+            `Showroom Product (${parsed.baseSku})`,
+          category:
+            stockMatch?.category ||
+            match.catalogProduct?.category ||
+            match.catalogProduct?.details?.category ||
+            match.meta.category ||
+            'Ready to Ship',
+          floorZone: stockMatch?.floorZone || match.meta.floorZone || SHOWROOM_FLOOR_ZONES[0],
+          unitPrice: Number(stockMatch?.unitPrice) || Number(match.meta.unitPrice) || 0,
+          imageData: stockMatch?.imageData || '',
+          status: 'available' as const,
+          generatedAt: nowIso,
+          generatedBy: actor
+        };
+        const createdId = await createShowroomQrUnit(unitPayload);
+        matchedUnit = {
+          id: createdId,
+          docId: createdId,
+          ...unitPayload
+        };
+      }
+    }
+
+    // 4. Final lookup via server / Firestore fallback if still not matched locally
     if (!matchedUnit) {
-      await recordShowroomScan({
-        code,
-        productName: 'Unrecognized QR Code',
-        action: 'weekly_verify',
-        quantityDelta: 0,
-        auditWeek: selectedAuditWeek,
-        scannedBy: actor,
-        notes: scanNotes.trim() || 'QR code not found in generated unit tags'
-      });
+      try {
+        const remote = await fetchShowroomQrFullDetails(rawCode, {
+          stockItems,
+          catalogProducts
+        });
+        if (remote.unit) {
+          matchedUnit = remote.unit;
+        }
+      } catch {
+        // ignore lookup error
+      }
+    }
+
+    if (!matchedUnit) {
       setLastScanResult({
         status: 'unmatched',
         code,
-        message: `No generated QR unit matched "${code}". Generate a QR code from the Stock tab first.`,
+        message: 'QR code not found. Please scan a valid product QR tag.',
         timestamp: nowIso
       });
       setScanInput('');
       return;
     }
 
-    const linkedStock = stockItems.find(
-      (s) => (s.docId || s.id) === matchedUnit!.stockDocId || s.sku === matchedUnit!.productSku
-    );
+    const linkedStock =
+      matchedStockFromCatalog ||
+      stockItems.find(
+        (s) =>
+          (s.docId || s.id) === matchedUnit!.stockDocId ||
+          s.sku.toUpperCase() === matchedUnit!.productSku.toUpperCase() ||
+          (matchedUnit!.productId && s.productId === matchedUnit!.productId)
+      );
 
     const alreadyScanned = matchedUnit.lastScannedWeek === selectedAuditWeek;
 
@@ -1247,9 +1329,11 @@ export function ShowroomTab({
 
     if (openDetailsPage) {
       stopCamera();
-      setOpenedQrDetailCode(matchedUnit.qrCode);
+      setOpenedQrDetailCode(rawCode.includes('?') ? rawCode : matchedUnit.qrCode);
     }
   };
+
+  executeScanRef.current = executeWeeklyVerifyScan;
 
   const startCameraScanner = async () => {
     setCameraError('');
@@ -1289,14 +1373,16 @@ export function ShowroomTab({
                 if (raw && (raw !== lastCode || now - lastTime > 2500)) {
                   lastCode = raw;
                   lastTime = now;
-                  await executeWeeklyVerifyScan(raw);
+                  await executeScanRef.current(raw);
                 }
               }
             }
           } catch {
             // ignore transient frame errors
           }
-          scanLoopRef.current = requestAnimationFrame(tick);
+          if (streamRef.current) {
+            scanLoopRef.current = requestAnimationFrame(tick);
+          }
         };
         scanLoopRef.current = requestAnimationFrame(tick);
       } else {
@@ -2561,17 +2647,37 @@ export function ShowroomTab({
                 </div>
               ) : lastScanResult.status === 'unmatched' ? (
                 <div className="space-y-3">
-                  <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-800">
-                    <div className="font-mono font-bold text-sm text-rose-900">{lastScanResult.code}</div>
-                    <p className="mt-1">{lastScanResult.message}</p>
+                  <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-800 space-y-1">
+                    <div className="font-semibold text-sm text-rose-900">QR Code Not Found</div>
+                    <p className="text-rose-700">
+                      This QR code does not match any product. Please try scanning again.
+                    </p>
+                    <div className="font-mono text-[11px] text-rose-600 pt-0.5 truncate">
+                      {lastScanResult.code}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onSubTabChange('stock')}
-                    className="w-full py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
-                  >
-                    Go to Stock to Generate QR (+1 Qty)
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLastScanResult(null);
+                        setScanInput('');
+                        if (!cameraActive) {
+                          scanInputRef.current?.focus();
+                        }
+                      }}
+                      className="flex-1 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                    >
+                      Try Again
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSubTabChange('stock')}
+                      className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      Open Stock
+                    </button>
+                  </div>
                 </div>
               ) : (
                 lastScanResult.unit && (
@@ -3168,6 +3274,8 @@ export function ShowroomTab({
           auditWeek={selectedAuditWeek}
           autoVerifyOnOpen={false}
           isOverlay={true}
+          stockItems={stockItems}
+          catalogProducts={catalogProducts}
           onClose={() => setOpenedQrDetailCode(null)}
           onBillProduct={(stock) => {
             const merged = stockItems.find((s) => (s.docId || s.id) === (stock.docId || stock.id));

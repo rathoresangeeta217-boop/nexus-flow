@@ -1299,7 +1299,13 @@ export function ShowroomTagModal({
       setQrDataUrl('');
       return;
     }
-    const scanUrl = buildShowroomQrScanUrl(activeUnit.qrCode);
+    const scanUrl = buildShowroomQrScanUrl(activeUnit.qrCode, {
+      productId: item?.productId || activeUnit.productId,
+      productName: item?.productName || activeUnit.productName,
+      unitPrice: Number(item?.unitPrice ?? activeUnit.unitPrice) || 0,
+      floorZone: item?.floorZone || activeUnit.floorZone,
+      category: item?.category || activeUnit.category
+    });
     QRCode.toDataURL(scanUrl, {
       width: 280,
       margin: 2,
@@ -1315,7 +1321,7 @@ export function ShowroomTagModal({
     return () => {
       cancelled = true;
     };
-  }, [activeUnit?.qrCode]);
+  }, [activeUnit?.qrCode, item?.productId, item?.productName, item?.unitPrice, item?.floorZone, item?.category]);
 
   if (!item) return null;
 

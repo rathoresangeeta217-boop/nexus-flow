@@ -1,8 +1,13 @@
-import { getDoc, doc } from 'firebase/firestore';
+import {
+  getDoc,
+  setDoc,
+  deleteDoc,
+  doc
+} from 'firebase/firestore';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { db, auth } from './firebase';
-import { Product } from './products';
+import { Product, parsePriceNumber } from './products';
 
 export type ShowroomStockStatus = 'in_stock' | 'low_stock' | 'out_of_stock' | 'reserved';
 
@@ -265,6 +270,42 @@ function writeLocalCache(state: LocalShowroomState): void {
 let storeState: LocalShowroomState = readLocalCache();
 let syncTimer: ReturnType<typeof setInterval> | null = null;
 let inflightSync: Promise<void> | null = null;
+let apiServerUnavailable = false;
+let firestoreQuotaCooldownUntil = 0;
+
+function isFirestoreInCooldown(): boolean {
+  return Date.now() < firestoreQuotaCooldownUntil;
+}
+
+function handleFirestoreSyncError(err: any) {
+  const msg = String(err?.message || err?.code || '').toLowerCase();
+  if (
+    msg.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('429')
+  ) {
+    firestoreQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
+  }
+}
+
+function mirrorDocToFirestore(collectionName: string, docId: string, data: Record<string, any>) {
+  if (!docId || isFirestoreInCooldown()) return;
+  const payload = sanitizePayload({ ...data });
+  if (typeof payload.imageData === 'string' && payload.imageData.length > 200000) {
+    payload.imageData = '';
+  }
+  void setDoc(doc(db, collectionName, docId), payload, { merge: true }).catch((err) => {
+    handleFirestoreSyncError(err);
+  });
+}
+
+function deleteDocFromFirestore(collectionName: string, docId: string) {
+  if (!docId || isFirestoreInCooldown()) return;
+  void deleteDoc(doc(db, collectionName, docId)).catch((err) => {
+    handleFirestoreSyncError(err);
+  });
+}
 
 function notifyAll() {
   listeners.stock.forEach((cb) => cb([...storeState.stock]));
@@ -304,6 +345,9 @@ async function showroomApiFetch<T>(
   endpoint: string,
   options?: { method?: string; body?: any }
 ): Promise<T> {
+  if (apiServerUnavailable) {
+    throw new Error('Showroom server API unavailable');
+  }
   const headers = await getAuthHeaders();
   const res = await fetch(`/api/showroom${endpoint}`, {
     method: options?.method || 'GET',
@@ -311,6 +355,9 @@ async function showroomApiFetch<T>(
     ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {})
   });
   if (!res.ok) {
+    if (res.status === 404 || res.status === 405) {
+      apiServerUnavailable = true;
+    }
     let msg = `Showroom API error (${res.status})`;
     try {
       const data = await res.json();
@@ -368,8 +415,8 @@ export async function syncShowroomFromServer(): Promise<void> {
       };
       writeLocalCache(storeState);
       notifyAll();
-    } catch (err) {
-      console.warn('[Showroom] Server sync skipped, using local cache:', err);
+    } catch {
+      // Static deployments without Express server stay isolated on local cache (zero shared Firestore reads)
     } finally {
       inflightSync = null;
     }
@@ -449,8 +496,7 @@ export const createShowroomStockItem = async (
     writeLocalCache(storeState);
     notifyChannel('stock');
     return res.id;
-  } catch (err) {
-    console.warn('[Showroom] Falling back to local stock create:', err);
+  } catch {
     const localId = makeClientFallbackId('stk');
     const nowIso = new Date().toISOString();
     const localItem: ShowroomStockItem = {
@@ -463,6 +509,7 @@ export const createShowroomStockItem = async (
     storeState.stock = [localItem, ...storeState.stock];
     writeLocalCache(storeState);
     notifyChannel('stock');
+    mirrorDocToFirestore('showroom_stock', localId, localItem);
     return localId;
   }
 };
@@ -509,8 +556,7 @@ export const upsertShowroomStockItem = async (
     writeLocalCache(storeState);
     notifyChannel('stock');
     return res.id;
-  } catch (err) {
-    console.warn('[Showroom] Falling back to local stock upsert:', err);
+  } catch {
     const nowIso = new Date().toISOString();
     const localItem: ShowroomStockItem = {
       id: safeDocId,
@@ -522,6 +568,7 @@ export const upsertShowroomStockItem = async (
     storeState.stock = mergeById([localItem], storeState.stock);
     writeLocalCache(storeState);
     notifyChannel('stock');
+    mirrorDocToFirestore('showroom_stock', safeDocId, localItem);
     return safeDocId;
   }
 };
@@ -546,11 +593,13 @@ export const updateShowroomStockItem = async (
     );
     storeState.stock = mergeById([res.item], storeState.stock);
   } catch {
+    const nowIso = new Date().toISOString();
     storeState.stock = storeState.stock.map((s) =>
       (s.docId || s.id) === safeDocId
-        ? { ...s, ...clean, updatedAt: new Date().toISOString() }
+        ? { ...s, ...clean, updatedAt: nowIso }
         : s
     );
+    mirrorDocToFirestore('showroom_stock', safeDocId, { ...clean, updatedAt: nowIso });
   }
   writeLocalCache(storeState);
   notifyChannel('stock');
@@ -561,7 +610,7 @@ export const deleteShowroomStockItem = async (docId: string): Promise<void> => {
   try {
     await showroomApiFetch(`/stock/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
   } catch {
-    // proceed with local deletion
+    deleteDocFromFirestore('showroom_stock', safeDocId);
   }
   storeState.stock = storeState.stock.filter((s) => (s.docId || s.id) !== safeDocId);
   writeLocalCache(storeState);
@@ -629,6 +678,7 @@ export const createShowroomBill = async (
     storeState.bills = [localBill, ...storeState.bills];
     writeLocalCache(storeState);
     notifyChannel('bills');
+    mirrorDocToFirestore('showroom_bills', localId, localBill);
     return localId;
   }
 };
@@ -646,11 +696,13 @@ export const updateShowroomBill = async (
     );
     storeState.bills = mergeById([res.bill], storeState.bills);
   } catch {
+    const nowIso = new Date().toISOString();
     storeState.bills = storeState.bills.map((b) =>
       (b.docId || b.id) === safeDocId
-        ? { ...b, ...clean, updatedAt: new Date().toISOString() }
+        ? { ...b, ...clean, updatedAt: nowIso }
         : b
     );
+    mirrorDocToFirestore('showroom_bills', safeDocId, { ...clean, updatedAt: nowIso });
   }
   writeLocalCache(storeState);
   notifyChannel('bills');
@@ -661,7 +713,7 @@ export const deleteShowroomBill = async (docId: string): Promise<void> => {
   try {
     await showroomApiFetch(`/bills/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
   } catch {
-    // ignore
+    deleteDocFromFirestore('showroom_bills', safeDocId);
   }
   storeState.bills = storeState.bills.filter((b) => (b.docId || b.id) !== safeDocId);
   writeLocalCache(storeState);
@@ -722,6 +774,7 @@ export const recordShowroomScan = async (
     storeState.scans = [localScan, ...storeState.scans];
     writeLocalCache(storeState);
     notifyChannel('scans');
+    mirrorDocToFirestore('showroom_scans', localId, localScan);
     return localId;
   }
 };
@@ -731,7 +784,7 @@ export const deleteShowroomScan = async (docId: string): Promise<void> => {
   try {
     await showroomApiFetch(`/scans/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
   } catch {
-    // ignore
+    deleteDocFromFirestore('showroom_scans', safeDocId);
   }
   storeState.scans = storeState.scans.filter((s) => (s.docId || s.id) !== safeDocId);
   writeLocalCache(storeState);
@@ -782,18 +835,60 @@ export function getRecentWeekOptions(count: number = 6): Array<{ key: string; la
   return options;
 }
 
+export interface QrUrlMetadata {
+  productId?: string;
+  productName?: string;
+  category?: string;
+  floorZone?: string;
+  unitPrice?: number;
+}
+
+export interface ParsedUnitQr {
+  qrCode: string;
+  baseSku: string;
+  unitNumber: number;
+  hasUnitSuffix: boolean;
+  productIdSuffix?: string;
+}
+
 export function buildUnitQrCode(productSku: string, unitNumber: number): string {
   const cleanSku = (productSku || 'SRK-RTS').trim().toUpperCase();
   return `${cleanSku}-U${String(Math.max(1, unitNumber)).padStart(3, '0')}`;
 }
 
-export function buildShowroomQrScanUrl(qrCode: string): string {
+export function parseUnitQrCode(rawInput: string): ParsedUnitQr | null {
+  const code = extractQrCodeFromScan(rawInput);
+  if (!code) return null;
+  const unitMatch = code.match(/^(.*)-U(\d+)$/i);
+  const hasUnitSuffix = Boolean(unitMatch);
+  const baseSku = (unitMatch ? unitMatch[1] : code).trim().toUpperCase();
+  const unitNumber = unitMatch ? Math.max(1, Number(unitMatch[2]) || 1) : 1;
+  const rtsMatch = baseSku.match(/^SRK-RTS-([A-Z0-9]{4,})$/i);
+  return {
+    qrCode: hasUnitSuffix ? `${baseSku}-U${String(unitNumber).padStart(3, '0')}` : baseSku,
+    baseSku,
+    unitNumber,
+    hasUnitSuffix,
+    productIdSuffix: rtsMatch ? rtsMatch[1].toUpperCase() : undefined
+  };
+}
+
+export function buildShowroomQrScanUrl(qrCode: string, meta?: QrUrlMetadata): string {
   const clean = (qrCode || '').trim().toUpperCase();
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://srkmodular.com';
-  return `${origin}/?qr=${encodeURIComponent(clean)}`;
+  const params = new URLSearchParams();
+  params.set('qr', clean);
+  if (meta?.productId) params.set('pid', meta.productId.slice(0, 64));
+  if (meta?.productName) params.set('n', meta.productName.trim().slice(0, 72));
+  if (typeof meta?.unitPrice === 'number' && meta.unitPrice > 0) {
+    params.set('p', String(Math.round(meta.unitPrice)));
+  }
+  if (meta?.floorZone) params.set('z', meta.floorZone.trim().slice(0, 40));
+  if (meta?.category) params.set('c', meta.category.trim().slice(0, 32));
+  return `${origin}/?${params.toString()}`;
 }
 
 export function extractQrCodeFromScan(rawInput: string): string {
@@ -819,6 +914,162 @@ export function extractQrCodeFromScan(rawInput: string): string {
   return trimmed.toUpperCase();
 }
 
+export function extractQrMetaFromScan(rawInput: string): QrUrlMetadata {
+  const meta: QrUrlMetadata = {};
+  const readFromParams = (params: URLSearchParams) => {
+    const pid = params.get('pid')?.trim();
+    const n = params.get('n')?.trim();
+    const p = params.get('p')?.trim();
+    const z = params.get('z')?.trim();
+    const c = params.get('c')?.trim();
+    if (pid) meta.productId = pid;
+    if (n) meta.productName = n;
+    if (p && Number.isFinite(Number(p)) && Number(p) > 0) meta.unitPrice = Number(p);
+    if (z) meta.floorZone = z;
+    if (c) meta.category = c;
+  };
+
+  const trimmed = (rawInput || '').trim();
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      readFromParams(new URL(trimmed).searchParams);
+    } else if (trimmed.includes('?')) {
+      readFromParams(new URLSearchParams(trimmed.slice(trimmed.indexOf('?') + 1)));
+    }
+  } catch {
+    // ignore malformed URL
+  }
+
+  // Also check current browser URL query params when opened directly via /?qr=...
+  if (typeof window !== 'undefined' && window.location?.search) {
+    try {
+      const pageParams = new URLSearchParams(window.location.search);
+      const pageQr = (pageParams.get('qr') || '').trim().toUpperCase();
+      const targetQr = extractQrCodeFromScan(trimmed);
+      if (pageQr && (!targetQr || pageQr === targetQr)) {
+        if (!meta.productId && pageParams.get('pid')) meta.productId = pageParams.get('pid')!.trim();
+        if (!meta.productName && pageParams.get('n')) meta.productName = pageParams.get('n')!.trim();
+        const pVal = Number(pageParams.get('p'));
+        if (!meta.unitPrice && Number.isFinite(pVal) && pVal > 0) meta.unitPrice = pVal;
+        if (!meta.floorZone && pageParams.get('z')) meta.floorZone = pageParams.get('z')!.trim();
+        if (!meta.category && pageParams.get('c')) meta.category = pageParams.get('c')!.trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return meta;
+}
+
+function resolveCatalogProductPrice(p: Product): number {
+  const direct =
+    (typeof p.salesRate === 'number' && p.salesRate > 0 ? p.salesRate : 0) ||
+    parsePriceNumber(p.price) ||
+    parsePriceNumber(p.details?.totalUnitPrice) ||
+    parsePriceNumber(p.details?.perUnitPrice);
+  if (direct > 0) return direct;
+  const variantPrices = (p.variants || [])
+    .map((v) => Number(v?.price) || 0)
+    .filter((n) => n > 0);
+  return variantPrices.length > 0 ? Math.min(...variantPrices) : 0;
+}
+
+function resolveCatalogProductThumb(p: Product): string {
+  return (
+    p.thumbnailData ||
+    p.productImageData ||
+    p.details?.productImageData ||
+    p.images?.[0] ||
+    p.details?.images?.[0] ||
+    ''
+  );
+}
+
+function matchesProductIdSuffix(id: string | undefined, suffix: string | undefined): boolean {
+  if (!id || !suffix) return false;
+  const cleaned = id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const tail = cleaned.slice(-6).padStart(6, '0');
+  return tail === suffix || cleaned.endsWith(suffix);
+}
+
+export function findMatchingStockOrCatalogForQr(
+  rawInput: string,
+  stockItems: ShowroomStockItem[],
+  catalogProducts: Product[] = [],
+  fallbackMeta?: QrUrlMetadata
+): {
+  parsed: ParsedUnitQr;
+  stockItem: ShowroomStockItem | null;
+  catalogProduct: Product | null;
+  meta: QrUrlMetadata;
+} | null {
+  const parsed = parseUnitQrCode(rawInput);
+  if (!parsed) return null;
+
+  const meta: QrUrlMetadata = {
+    ...extractQrMetaFromScan(rawInput),
+    ...(fallbackMeta || {})
+  };
+
+  let stockItem: ShowroomStockItem | null =
+    stockItems.find((s) => (s.sku || '').toUpperCase() === parsed.baseSku) ||
+    stockItems.find((s) => (s.sku || '').toUpperCase() === parsed.qrCode) ||
+    (meta.productId
+      ? stockItems.find((s) => s.productId === meta.productId || (s.docId || s.id) === `rts_${meta.productId}`)
+      : null) ||
+    stockItems.find((s) => s.productId && buildReadyToShipSku(s.productId) === parsed.baseSku) ||
+    (parsed.productIdSuffix
+      ? stockItems.find(
+          (s) =>
+            matchesProductIdSuffix(s.productId, parsed.productIdSuffix) ||
+            matchesProductIdSuffix(s.docId || s.id, parsed.productIdSuffix)
+        )
+      : null) ||
+    null;
+
+  let catalogProduct: Product | null =
+    (stockItem?.productId
+      ? catalogProducts.find((p) => (p.docId || p.id) === stockItem!.productId)
+      : null) ||
+    (meta.productId
+      ? catalogProducts.find((p) => (p.docId || p.id) === meta.productId)
+      : null) ||
+    catalogProducts.find((p) => buildReadyToShipSku(p.docId || p.id) === parsed.baseSku) ||
+    (parsed.productIdSuffix
+      ? catalogProducts.find((p) => matchesProductIdSuffix(p.docId || p.id, parsed.productIdSuffix))
+      : null) ||
+    null;
+
+  if (!stockItem && catalogProduct) {
+    const prodId = catalogProduct.docId || catalogProduct.id;
+    const deterministicDocId = `rts_${prodId}`;
+    stockItem = {
+      id: deterministicDocId,
+      docId: deterministicDocId,
+      sku: buildReadyToShipSku(prodId),
+      productId: prodId,
+      productName: catalogProduct.name || catalogProduct.productName || meta.productName || 'Showroom Product',
+      category: catalogProduct.category || catalogProduct.details?.category || meta.category || 'Ready to Ship',
+      floorZone: meta.floorZone || SHOWROOM_FLOOR_ZONES[0],
+      dimensions:
+        catalogProduct.specification ||
+        (catalogProduct.details as any)?.size ||
+        (catalogProduct.details as any)?.dimensions ||
+        '',
+      finishColor: '',
+      quantity: 1,
+      minStockLevel: 2,
+      unitPrice: resolveCatalogProductPrice(catalogProduct) || meta.unitPrice || 0,
+      costPrice: 0,
+      imageData: resolveCatalogProductThumb(catalogProduct),
+      status: 'in_stock'
+    };
+  }
+
+  return { parsed, stockItem, catalogProduct, meta };
+}
+
 export interface ShowroomQrFullDetails {
   unit: ShowroomQrUnit | null;
   stockItem: ShowroomStockItem | null;
@@ -826,69 +1077,198 @@ export interface ShowroomQrFullDetails {
   unitScans: ShowroomScanLog[];
 }
 
+export interface FetchQrDetailsOptions {
+  stockItems?: ShowroomStockItem[];
+  catalogProducts?: Product[];
+  fallbackMeta?: QrUrlMetadata;
+}
+
 export async function fetchShowroomQrFullDetails(
-  rawCode: string
+  rawCode: string,
+  options?: FetchQrDetailsOptions
 ): Promise<ShowroomQrFullDetails> {
   const code = extractQrCodeFromScan(rawCode);
   if (!code) {
     return { unit: null, stockItem: null, catalogProduct: null, unitScans: [] };
   }
 
+  const parsed = parseUnitQrCode(rawCode);
+  const urlMeta: QrUrlMetadata = {
+    ...extractQrMetaFromScan(rawCode),
+    ...(options?.fallbackMeta || {})
+  };
+
   let unit: ShowroomQrUnit | null = null;
   let stockItem: ShowroomStockItem | null = null;
+  let catalogProduct: Product | null = null;
   let unitScans: ShowroomScanLog[] = [];
 
   // 1. Primary lookup from Express server (works across mobile phones & desktops, zero Firestore quota)
-  try {
-    const serverRes = await showroomApiFetch<{
-      unit: ShowroomQrUnit | null;
-      stockItem: ShowroomStockItem | null;
-      unitScans: ShowroomScanLog[];
-    }>(`/qr-lookup?code=${encodeURIComponent(code)}`);
-    unit = serverRes.unit || null;
-    stockItem = serverRes.stockItem || null;
-    unitScans = Array.isArray(serverRes.unitScans) ? serverRes.unitScans : [];
-  } catch {
-    // Fall back to local cache
+  if (!apiServerUnavailable) {
+    try {
+      const serverRes = await showroomApiFetch<{
+        unit: ShowroomQrUnit | null;
+        stockItem: ShowroomStockItem | null;
+        unitScans: ShowroomScanLog[];
+      }>(`/qr-lookup?code=${encodeURIComponent(code)}`);
+      unit = serverRes.unit || null;
+      stockItem = serverRes.stockItem || null;
+      unitScans = Array.isArray(serverRes.unitScans) ? serverRes.unitScans : [];
+    } catch {
+      // Fall back to local cache & catalog resolution
+    }
   }
 
-  // 2. Fallback to local browser cache if not returned from server
+  // 2. Local cache lookup
   if (!unit) {
     unit =
       storeState.qrUnits.find((u) => (u.qrCode || '').toUpperCase() === code) ||
+      (parsed
+        ? storeState.qrUnits.find((u) => (u.qrCode || '').toUpperCase() === parsed.qrCode)
+        : null) ||
       storeState.qrUnits.find((u) => (u.productSku || '').toUpperCase() === code) ||
       null;
   }
+
+  // 3. Match against provided stockItems / catalogProducts / local stock store (zero extra Firestore reads)
+  const combinedStock = [...(options?.stockItems || []), ...storeState.stock];
+  const providedCatalog = options?.catalogProducts || [];
+  const localMatch = findMatchingStockOrCatalogForQr(
+    rawCode,
+    combinedStock,
+    providedCatalog,
+    urlMeta
+  );
+
   if (!stockItem) {
-    const lookupSku = unit?.productSku || code.replace(/-U\d+$/i, '');
+    const lookupSku = unit?.productSku || parsed?.baseSku || code.replace(/-U\d+$/i, '');
     stockItem =
       (unit?.stockDocId
-        ? storeState.stock.find((s) => (s.docId || s.id) === unit!.stockDocId)
+        ? combinedStock.find((s) => (s.docId || s.id) === unit!.stockDocId)
         : null) ||
-      storeState.stock.find((s) => (s.sku || '').toUpperCase() === lookupSku) ||
+      combinedStock.find((s) => (s.sku || '').toUpperCase() === lookupSku) ||
+      localMatch?.stockItem ||
       null;
   }
+
+  if (!catalogProduct) {
+    const prodId = unit?.productId || stockItem?.productId || urlMeta.productId;
+    if (prodId && providedCatalog.length > 0) {
+      catalogProduct = providedCatalog.find((p) => (p.docId || p.id) === prodId) || null;
+    }
+    if (!catalogProduct && localMatch?.catalogProduct) {
+      catalogProduct = localMatch.catalogProduct;
+    }
+  }
+
+  // 4. Single-document product lookup ONLY when exact productId is known and not already in memory
+  if (!catalogProduct && !isFirestoreInCooldown()) {
+    const resolvedProductId = unit?.productId || stockItem?.productId || urlMeta.productId;
+    if (resolvedProductId) {
+      try {
+        const prodSnap = await getDoc(doc(db, 'products', resolvedProductId));
+        if (prodSnap.exists()) {
+          catalogProduct = {
+            id: prodSnap.id,
+            docId: prodSnap.id,
+            ...prodSnap.data()
+          } as Product;
+        }
+      } catch (err) {
+        handleFirestoreSyncError(err);
+      }
+    }
+  }
+
+  // Re-derive stockItem from catalogProduct if we just fetched it from Firestore
+  if (!stockItem && catalogProduct) {
+    const prodId = catalogProduct.docId || catalogProduct.id;
+    const deterministicDocId = `rts_${prodId}`;
+    stockItem = {
+      id: deterministicDocId,
+      docId: deterministicDocId,
+      sku: buildReadyToShipSku(prodId),
+      productId: prodId,
+      productName: catalogProduct.name || catalogProduct.productName || urlMeta.productName || 'Showroom Product',
+      category: catalogProduct.category || catalogProduct.details?.category || urlMeta.category || 'Ready to Ship',
+      floorZone: urlMeta.floorZone || SHOWROOM_FLOOR_ZONES[0],
+      dimensions:
+        catalogProduct.specification ||
+        (catalogProduct.details as any)?.size ||
+        (catalogProduct.details as any)?.dimensions ||
+        '',
+      finishColor: '',
+      quantity: 1,
+      minStockLevel: 2,
+      unitPrice: resolveCatalogProductPrice(catalogProduct) || urlMeta.unitPrice || 0,
+      costPrice: 0,
+      imageData: resolveCatalogProductThumb(catalogProduct),
+      status: 'in_stock'
+    };
+  }
+
+  // 6. Self-healing cross-device unit registration:
+  // If a valid SRK unit QR code (e.g. SRK-RTS-IZGPYE-U001) was generated on desktop and scanned on mobile,
+  // auto-register it cleanly on this device using the matched Ready-to-Ship product or embedded QR metadata!
+  if (!unit && parsed && (stockItem || catalogProduct || (parsed.baseSku.startsWith('SRK-') && urlMeta.productName))) {
+    const targetQrCode = parsed.hasUnitSuffix
+      ? parsed.qrCode
+      : buildUnitQrCode(stockItem?.sku || parsed.baseSku, 1);
+    const deterministicUnitId = `qru_${targetQrCode.replace(/[^A-Z0-9_-]/gi, '_')}`;
+    const existingByCode = storeState.qrUnits.find(
+      (u) => (u.qrCode || '').toUpperCase() === targetQrCode || (u.docId || u.id) === deterministicUnitId
+    );
+    if (existingByCode) {
+      unit = existingByCode;
+    } else {
+      const nowIso = new Date().toISOString();
+      const autoUnit: ShowroomQrUnit = {
+        id: deterministicUnitId,
+        docId: deterministicUnitId,
+        qrCode: targetQrCode,
+        unitNumber: parsed.unitNumber,
+        stockDocId: stockItem?.docId || stockItem?.id || (catalogProduct ? `rts_${catalogProduct.docId || catalogProduct.id}` : `stk_${parsed.baseSku}`),
+        productId: stockItem?.productId || catalogProduct?.docId || catalogProduct?.id || urlMeta.productId || '',
+        productSku: stockItem?.sku || parsed.baseSku,
+        productName:
+          stockItem?.productName ||
+          catalogProduct?.name ||
+          catalogProduct?.productName ||
+          urlMeta.productName ||
+          `Showroom Product (${parsed.baseSku})`,
+        category:
+          stockItem?.category ||
+          catalogProduct?.category ||
+          catalogProduct?.details?.category ||
+          urlMeta.category ||
+          'Ready to Ship',
+        floorZone: stockItem?.floorZone || urlMeta.floorZone || SHOWROOM_FLOOR_ZONES[0],
+        unitPrice:
+          Number(stockItem?.unitPrice) ||
+          (catalogProduct ? resolveCatalogProductPrice(catalogProduct) : 0) ||
+          Number(urlMeta.unitPrice) ||
+          0,
+        imageData:
+          stockItem?.imageData ||
+          (catalogProduct ? resolveCatalogProductThumb(catalogProduct) : '') ||
+          '',
+        status: 'available',
+        generatedAt: nowIso,
+        generatedBy: 'Synced via QR Scan',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      unit = autoUnit;
+      storeState.qrUnits = mergeById([autoUnit], storeState.qrUnits);
+      writeLocalCache(storeState);
+      notifyChannel('qrUnits');
+      mirrorDocToFirestore('showroom_qr_units', deterministicUnitId, autoUnit);
+    }
+  }
+
   if (unitScans.length === 0) {
     const scanCode = (unit?.qrCode || code).toUpperCase();
     unitScans = storeState.scans.filter((s) => (s.code || '').toUpperCase() === scanCode);
-  }
-
-  // 3. Optional catalog enrichment (never fails QR page if Firestore quota is exceeded)
-  let catalogProduct: Product | null = null;
-  const resolvedProductId = unit?.productId || stockItem?.productId;
-  if (resolvedProductId) {
-    try {
-      const prodSnap = await getDoc(doc(db, 'products', resolvedProductId));
-      if (prodSnap.exists()) {
-        catalogProduct = {
-          id: prodSnap.id,
-          docId: prodSnap.id,
-          ...prodSnap.data()
-        } as Product;
-      }
-    } catch {
-      // Non-fatal: product details from unit/stockItem still render cleanly
-    }
   }
 
   return { unit, stockItem, catalogProduct, unitScans };
@@ -910,8 +1290,9 @@ export const subscribeToShowroomQrUnits = (
 export const createShowroomQrUnit = async (
   data: Omit<ShowroomQrUnit, 'id' | 'docId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> => {
+  const normalizedQr = data.qrCode.trim().toUpperCase().slice(0, 128);
   const payload = sanitizePayload({
-    qrCode: data.qrCode.trim().toUpperCase().slice(0, 128),
+    qrCode: normalizedQr,
     unitNumber: Math.max(1, Number(data.unitNumber) || 1),
     stockDocId: data.stockDocId.trim().slice(0, 128),
     productId: data.productId?.trim().slice(0, 128) || '',
@@ -942,21 +1323,21 @@ export const createShowroomQrUnit = async (
     writeLocalCache(storeState);
     notifyChannel('qrUnits');
     return res.id;
-  } catch (err) {
-    console.warn('[Showroom] Falling back to local QR unit create:', err);
-    const localId = makeClientFallbackId('qru');
+  } catch {
+    const deterministicId = `qru_${normalizedQr.replace(/[^A-Z0-9_-]/gi, '_')}`;
     const nowIso = new Date().toISOString();
     const localUnit: ShowroomQrUnit = {
-      id: localId,
-      docId: localId,
+      id: deterministicId,
+      docId: deterministicId,
       ...(payload as any),
       createdAt: nowIso,
       updatedAt: nowIso
     };
-    storeState.qrUnits = [localUnit, ...storeState.qrUnits];
+    storeState.qrUnits = mergeById([localUnit], storeState.qrUnits);
     writeLocalCache(storeState);
     notifyChannel('qrUnits');
-    return localId;
+    mirrorDocToFirestore('showroom_qr_units', deterministicId, localUnit);
+    return deterministicId;
   }
 };
 
@@ -973,11 +1354,13 @@ export const updateShowroomQrUnit = async (
     );
     storeState.qrUnits = mergeById([res.unit], storeState.qrUnits);
   } catch {
+    const nowIso = new Date().toISOString();
     storeState.qrUnits = storeState.qrUnits.map((u) =>
       (u.docId || u.id) === safeDocId
-        ? { ...u, ...clean, updatedAt: new Date().toISOString() }
+        ? { ...u, ...clean, updatedAt: nowIso }
         : u
     );
+    mirrorDocToFirestore('showroom_qr_units', safeDocId, { ...clean, updatedAt: nowIso });
   }
   writeLocalCache(storeState);
   notifyChannel('qrUnits');
@@ -988,7 +1371,7 @@ export const deleteShowroomQrUnit = async (docId: string): Promise<void> => {
   try {
     await showroomApiFetch(`/qr-units/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
   } catch {
-    // ignore
+    deleteDocFromFirestore('showroom_qr_units', safeDocId);
   }
   storeState.qrUnits = storeState.qrUnits.filter((u) => (u.docId || u.id) !== safeDocId);
   writeLocalCache(storeState);

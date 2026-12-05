@@ -28,6 +28,7 @@ import {
   ShowroomScanLog,
   fetchShowroomQrFullDetails,
   buildShowroomQrScanUrl,
+  extractQrCodeFromScan,
   getIsoWeekKey,
   getWeekDateRangeLabel,
   updateShowroomQrUnit,
@@ -47,6 +48,8 @@ interface ShowroomQrDetailPageProps {
   auditWeek?: string;
   autoVerifyOnOpen?: boolean;
   isOverlay?: boolean;
+  stockItems?: ShowroomStockItem[];
+  catalogProducts?: Product[];
   onClose?: () => void;
   onBillProduct?: (stockItem: ShowroomStockItem) => void;
   onUnitMutated?: () => void;
@@ -74,11 +77,14 @@ export function ShowroomQrDetailPage({
   auditWeek,
   autoVerifyOnOpen = false,
   isOverlay = false,
+  stockItems,
+  catalogProducts,
   onClose,
   onBillProduct,
   onUnitMutated
 }: ShowroomQrDetailPageProps) {
   const { profile, user } = useAuth();
+  const displayQrCode = useMemo(() => extractQrCodeFromScan(qrCode) || qrCode, [qrCode]);
   const targetWeek = auditWeek || getIsoWeekKey();
   const weekRangeLabel = useMemo(() => getWeekDateRangeLabel(targetWeek), [targetWeek]);
 
@@ -123,7 +129,10 @@ export function ShowroomQrDetailPage({
 
     (async () => {
       try {
-        const res = await fetchShowroomQrFullDetails(qrCode);
+        const res = await fetchShowroomQrFullDetails(qrCode, {
+          stockItems,
+          catalogProducts
+        });
         if (cancelled) return;
 
         let resolvedUnit = res.unit;
@@ -279,10 +288,16 @@ export function ShowroomQrDetailPage({
 
   // Render scannable URL QR code for this unit
   useEffect(() => {
-    const code = unit?.qrCode || qrCode;
+    const code = unit?.qrCode || displayQrCode;
     if (!code) return;
     let cancelled = false;
-    const scanUrl = buildShowroomQrScanUrl(code);
+    const scanUrl = buildShowroomQrScanUrl(code, {
+      productId: unit?.productId || stockItem?.productId,
+      productName: stockItem?.productName || unit?.productName,
+      unitPrice: Number(stockItem?.unitPrice ?? unit?.unitPrice) || 0,
+      floorZone: stockItem?.floorZone || unit?.floorZone,
+      category: stockItem?.category || unit?.category
+    });
     QRCode.toDataURL(scanUrl, {
       width: 220,
       margin: 2,
@@ -298,7 +313,7 @@ export function ShowroomQrDetailPage({
     return () => {
       cancelled = true;
     };
-  }, [unit?.qrCode, qrCode]);
+  }, [unit?.qrCode, unit?.productId, unit?.productName, unit?.unitPrice, unit?.floorZone, unit?.category, stockItem?.productId, stockItem?.productName, stockItem?.unitPrice, stockItem?.floorZone, stockItem?.category, qrCode]);
 
   const productName =
     stockItem?.productName ||
@@ -600,10 +615,18 @@ export function ShowroomQrDetailPage({
   };
 
   const handleCopyScanUrl = async () => {
-    const code = unit?.qrCode || qrCode;
+    const code = unit?.qrCode || displayQrCode;
     if (!code) return;
     try {
-      await navigator.clipboard.writeText(buildShowroomQrScanUrl(code));
+      await navigator.clipboard.writeText(
+        buildShowroomQrScanUrl(code, {
+          productId: unit?.productId || stockItem?.productId,
+          productName: stockItem?.productName || unit?.productName,
+          unitPrice: Number(stockItem?.unitPrice ?? unit?.unitPrice) || 0,
+          floorZone: stockItem?.floorZone || unit?.floorZone,
+          category: stockItem?.category || unit?.category
+        })
+      );
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
@@ -674,7 +697,7 @@ export function ShowroomQrDetailPage({
           <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap">
             <span>Weekly Stocking QR</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono font-semibold text-slate-700">{unit?.qrCode || qrCode}</span>
+            <span className="font-mono font-semibold text-slate-700">{unit?.qrCode || displayQrCode}</span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -719,31 +742,32 @@ export function ShowroomQrDetailPage({
             <div className="lg:col-span-6 h-96 rounded-xl border border-slate-200 bg-white animate-pulse" />
           </div>
         ) : errorMsg ? (
-          <div className="bg-white border border-rose-200 rounded-xl p-8 text-center max-w-lg mx-auto space-y-3">
+          <div className="bg-white border border-rose-200 rounded-xl p-8 text-center max-w-md mx-auto space-y-3">
             <AlertTriangle className="w-8 h-8 text-rose-600 mx-auto" />
-            <h2 className="text-base font-bold text-slate-900">Unable to Load Product Details</h2>
-            <p className="text-xs text-slate-600">{errorMsg}</p>
+            <h2 className="text-base font-bold text-slate-900">Could Not Load Product</h2>
+            <p className="text-xs text-slate-600">Please try scanning the QR code again.</p>
             <button
               type="button"
               onClick={handleExitExternal}
               className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
             >
-              Return
+              {isOverlay ? 'Back to Scanner' : 'Go Home'}
             </button>
           </div>
         ) : !unit && !stockItem ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-lg mx-auto space-y-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-md mx-auto space-y-3">
             <QrCode className="w-10 h-10 text-slate-300 mx-auto" />
             <h2 className="text-lg font-bold text-slate-900">QR Code Not Found</h2>
             <p className="text-sm text-slate-500">
-              No showroom product matched <span className="font-mono font-semibold text-slate-800">{qrCode}</span>. Make sure this QR tag was generated from Showroom → Stock.
+              This QR code does not match any product. Please try scanning again.
             </p>
+            <div className="text-xs font-mono text-slate-400">{displayQrCode}</div>
             <button
               type="button"
               onClick={handleExitExternal}
               className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
             >
-              {isOverlay ? 'Back to Scanner' : 'Go to Storefront'}
+              {isOverlay ? 'Scan Again' : 'Go to Storefront'}
             </button>
           </div>
         ) : (
