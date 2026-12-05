@@ -278,6 +278,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["qrCode", "unitNumber", "stockDocId", "productSku", "productName", "status"]
+    },
+    "Catalogue": {
+      "title": "Catalogue",
+      "description": "Uploaded product catalogue PDF metadata and compressed Page 1 cover thumbnail.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 120 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "fileSize": { "type": "number" },
+        "pageCount": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "coverImageData": { "type": "string", "maxLength": 350000 },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "fileName", "fileSize", "chunkCount"]
+    },
+    "CatalogueChunk": {
+      "title": "CatalogueChunk",
+      "description": "Base64-encoded binary chunk of an uploaded Catalogue PDF stored under 1MB per document.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string", "maxLength": 700000 }
+      },
+      "required": ["index", "data"]
     }
   },
   "firestore": {
@@ -332,6 +361,14 @@
     "/showroom_qr_units/{qrUnitId}": {
       "schema": { "$ref": "#/entities/ShowroomQrUnit" },
       "description": "Serialized physical showroom product units tracked by unique QR codes and weekly availability scans"
+    },
+    "/catalogues/{catalogueId}": {
+      "schema": { "$ref": "#/entities/Catalogue" },
+      "description": "Uploaded product catalogue PDFs with metadata and Page 1 cover preview"
+    },
+    "/catalogues/{catalogueId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CatalogueChunk" },
+      "description": "Chunked PDF binary payload subcollection enabling multi-MB catalogue PDF persistence in Firestore"
     }
   }
 }

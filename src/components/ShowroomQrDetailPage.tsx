@@ -17,7 +17,8 @@ import {
   Palette,
   Info,
   RotateCcw,
-  AlertTriangle
+  AlertTriangle,
+  ClipboardCheck
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useAuth } from '../contexts/AuthContext';
@@ -71,7 +72,7 @@ function formatDateTime(ts: any): string {
 export function ShowroomQrDetailPage({
   qrCode,
   auditWeek,
-  autoVerifyOnOpen = true,
+  autoVerifyOnOpen = false,
   isOverlay = false,
   onClose,
   onBillProduct,
@@ -95,6 +96,7 @@ export function ShowroomQrDetailPage({
   const [staffNameInput, setStaffNameInput] = useState(
     () => profile?.displayName || profile?.email || ''
   );
+  const [selectedFloorZone, setSelectedFloorZone] = useState<string>(SHOWROOM_FLOOR_ZONES[0]);
   const [scanNoteInput, setScanNoteInput] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -111,7 +113,7 @@ export function ShowroomQrDetailPage({
     }
   }, [profile]);
 
-  // Load full details from Firestore and optionally auto-verify weekly availability (+0 qty)
+  // Load full product & QR unit details from Firestore
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -127,7 +129,10 @@ export function ShowroomQrDetailPage({
         let resolvedUnit = res.unit;
         let resolvedScans = res.unitScans;
 
-        // Auto-verify weekly availability (+0 qty added) when opened via phone QR scan
+        const initialZone =
+          res.stockItem?.floorZone || resolvedUnit?.floorZone || SHOWROOM_FLOOR_ZONES[0];
+        setSelectedFloorZone(initialZone);
+
         if (
           autoVerifyOnOpen &&
           resolvedUnit &&
@@ -165,9 +170,7 @@ export function ShowroomQrDetailPage({
             resultingQty: res.stockItem?.quantity,
             auditWeek: targetWeek,
             scannedBy: actor,
-            notes: alreadyVerified
-              ? `Re-scanned QR details page for ${targetWeek} (0 qty added)`
-              : `QR details page opened — verified available for ${targetWeek} (0 qty added)`
+            notes: `Stocking completed for ${targetWeek} (0 qty added)`
           });
 
           resolvedScans = [
@@ -186,23 +189,23 @@ export function ShowroomQrDetailPage({
               resultingQty: res.stockItem?.quantity,
               auditWeek: targetWeek,
               scannedBy: actor,
-              notes: alreadyVerified
-                ? `Re-scanned QR details page for ${targetWeek} (0 qty added)`
-                : `QR details page opened — verified available for ${targetWeek} (0 qty added)`,
+              notes: `Stocking completed for ${targetWeek} (0 qty added)`,
               createdAt: nowIso
             },
             ...resolvedScans
           ];
 
           setVerifyBanner(
-            alreadyVerified
-              ? `Already verified available for ${targetWeek} — no quantity added (+0 Qty).`
-              : `Weekly availability verified for ${targetWeek} — no quantity added (+0 Qty).`
+            `Stocking completed for ${targetWeek} — unit verified available (+0 Qty).`
           );
           onUnitMutated?.();
-        } else if (resolvedUnit && resolvedUnit.status === 'available' && resolvedUnit.lastScannedWeek === targetWeek) {
+        } else if (
+          resolvedUnit &&
+          resolvedUnit.status === 'available' &&
+          resolvedUnit.lastScannedWeek === targetWeek
+        ) {
           setVerifyBanner(
-            `Verified available on showroom floor for ${targetWeek} — no quantity added (+0 Qty).`
+            `Stocking already completed for ${targetWeek} by ${resolvedUnit.lastScannedBy || 'Staff'} (+0 Qty).`
           );
         }
 
@@ -227,7 +230,8 @@ export function ShowroomQrDetailPage({
         addImg(resolvedUnit?.imageData);
         setGalleryImages(initialImgs);
 
-        const prodId = resolvedUnit?.productId || res.stockItem?.productId || res.catalogProduct?.docId;
+        const prodId =
+          resolvedUnit?.productId || res.stockItem?.productId || res.catalogProduct?.docId;
         if (prodId) {
           try {
             const localImg = await getProductFile(prodId);
@@ -310,7 +314,7 @@ export function ShowroomQrDetailPage({
     catalogProduct?.details?.category ||
     'Ready to Ship';
 
-  const floorZone = stockItem?.floorZone || unit?.floorZone || SHOWROOM_FLOOR_ZONES[0];
+  const floorZone = selectedFloorZone || stockItem?.floorZone || unit?.floorZone || SHOWROOM_FLOOR_ZONES[0];
 
   const resolvedPrice =
     Number(stockItem?.unitPrice) ||
@@ -368,17 +372,20 @@ export function ShowroomQrDetailPage({
 
   const variants = catalogProduct?.variants || [];
 
-  const handleManualVerifyWithNote = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Primary Action: Complete Stocking (verifies availability for current week, +0 qty added)
+  const handleCompleteStocking = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!unit?.docId || actionBusy) return;
     setActionBusy(true);
     try {
       const actor =
         staffNameInput.trim() || profile?.displayName || profile?.email || 'Salesperson';
       const nowIso = new Date().toISOString();
+      const targetZone = selectedFloorZone || unit.floorZone || SHOWROOM_FLOOR_ZONES[0];
 
       await updateShowroomQrUnit(unit.docId, {
         status: 'available',
+        floorZone: targetZone,
         lastScannedWeek: targetWeek,
         lastScannedAt: nowIso,
         lastScannedBy: actor
@@ -390,14 +397,16 @@ export function ShowroomQrDetailPage({
         qrUnitId: unit.docId,
         productName,
         category: productCategory,
-        floorZone,
+        floorZone: targetZone,
         action: 'weekly_verify',
         quantityDelta: 0,
         previousQty: stockItem?.quantity,
         resultingQty: stockItem?.quantity,
         auditWeek: targetWeek,
         scannedBy: actor,
-        notes: scanNoteInput.trim() || `Confirmed available in showroom for ${targetWeek} (0 qty added)`
+        notes:
+          scanNoteInput.trim() ||
+          `Stocking completed in ${targetZone} for ${targetWeek} (0 qty added)`
       });
 
       setUnit((prev) =>
@@ -405,6 +414,7 @@ export function ShowroomQrDetailPage({
           ? {
               ...prev,
               status: 'available',
+              floorZone: targetZone,
               lastScannedWeek: targetWeek,
               lastScannedAt: nowIso,
               lastScannedBy: actor
@@ -420,20 +430,24 @@ export function ShowroomQrDetailPage({
           qrUnitId: unit.docId,
           productName,
           category: productCategory,
-          floorZone,
+          floorZone: targetZone,
           action: 'weekly_verify',
           quantityDelta: 0,
           previousQty: stockItem?.quantity,
           resultingQty: stockItem?.quantity,
           auditWeek: targetWeek,
           scannedBy: actor,
-          notes: scanNoteInput.trim() || `Confirmed available in showroom for ${targetWeek} (0 qty added)`,
+          notes:
+            scanNoteInput.trim() ||
+            `Stocking completed in ${targetZone} for ${targetWeek} (0 qty added)`,
           createdAt: nowIso
         },
         ...prev
       ]);
       setScanNoteInput('');
-      setVerifyBanner(`Availability saved by ${actor} for ${targetWeek} — 0 quantity added.`);
+      setVerifyBanner(
+        `Stocking completed by ${actor} for ${targetWeek} — unit verified available (+0 Qty).`
+      );
       onUnitMutated?.();
     } finally {
       setActionBusy(false);
@@ -578,7 +592,7 @@ export function ShowroomQrDetailPage({
             }
           : prev
       );
-      setVerifyBanner(`Restored to Available for ${targetWeek} (+1 qty).`);
+      setVerifyBanner(`Restored and completed stocking for ${targetWeek} (+1 qty).`);
       onUnitMutated?.();
     } finally {
       setActionBusy(false);
@@ -632,7 +646,7 @@ export function ShowroomQrDetailPage({
     ? 'fixed inset-0 z-50 bg-slate-50 overflow-y-auto'
     : 'min-h-screen bg-slate-50 text-slate-900';
 
-  const isVerifiedThisWeek =
+  const isStockingCompleted =
     unit?.status === 'available' && unit?.lastScannedWeek === targetWeek;
 
   return (
@@ -658,7 +672,7 @@ export function ShowroomQrDetailPage({
           </div>
 
           <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap">
-            <span>Product QR Verification</span>
+            <span>Weekly Stocking QR</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono font-semibold text-slate-700">{unit?.qrCode || qrCode}</span>
           </div>
@@ -698,7 +712,7 @@ export function ShowroomQrDetailPage({
       </header>
 
       {/* Main Content */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 space-y-6">
         {loading ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-6 h-96 rounded-xl border border-slate-200 bg-white animate-pulse" />
@@ -739,7 +753,7 @@ export function ShowroomQrDetailPage({
               className={`rounded-xl border px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${
                 unit?.status === 'sold'
                   ? 'bg-rose-50 border-rose-200 text-rose-900'
-                  : isVerifiedThisWeek
+                  : isStockingCompleted
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                   : 'bg-amber-50 border-amber-200 text-amber-900'
               }`}
@@ -747,7 +761,7 @@ export function ShowroomQrDetailPage({
               <div className="flex items-center gap-2.5 text-sm font-semibold">
                 {unit?.status === 'sold' ? (
                   <Tag className="w-4 h-4 text-rose-700 shrink-0" />
-                ) : isVerifiedThisWeek ? (
+                ) : isStockingCompleted ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                 ) : (
                   <Clock className="w-4 h-4 text-amber-700 shrink-0" />
@@ -756,9 +770,9 @@ export function ShowroomQrDetailPage({
                   {verifyBanner ||
                     (unit?.status === 'sold'
                       ? `Confirmed Sold${unit.billNo ? ` · Bill ${unit.billNo}` : ''}`
-                      : isVerifiedThisWeek
-                      ? `Verified Available in Showroom (${targetWeek}) — 0 Quantity Added`
-                      : `Not Yet Scanned for ${targetWeek}`)}
+                      : isStockingCompleted
+                      ? `Stocking Completed (${targetWeek}) — Verified Available (+0 Qty)`
+                      : `Pending Weekly Stocking (${targetWeek}) — Review details and click "Complete Stocking" below`)}
                 </span>
               </div>
               <div className="text-xs font-mono tabular-nums opacity-80">
@@ -811,7 +825,7 @@ export function ShowroomQrDetailPage({
                 )}
               </div>
 
-              {/* RIGHT: Contiguous Product Identity, Pricing, Stock & Actions */}
+              {/* RIGHT: Contiguous Product Identity, Pricing, Stock & Quick Actions */}
               <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -847,21 +861,21 @@ export function ShowroomQrDetailPage({
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-xs text-slate-500">Unit Status</div>
+                    <div className="text-xs text-slate-500">Weekly Stocking Status</div>
                     <div
                       className={`text-sm font-bold mt-0.5 ${
                         unit?.status === 'sold'
                           ? 'text-rose-700'
-                          : isVerifiedThisWeek
+                          : isStockingCompleted
                           ? 'text-emerald-700'
                           : 'text-amber-700'
                       }`}
                     >
                       {unit?.status === 'sold'
                         ? 'Confirmed Sold'
-                        : isVerifiedThisWeek
-                        ? 'Available (Verified)'
-                        : 'Available (Not Scanned)'}
+                        : isStockingCompleted
+                        ? 'Stocking Completed'
+                        : 'Pending Stocking'}
                     </div>
                   </div>
                 </div>
@@ -911,7 +925,7 @@ export function ShowroomQrDetailPage({
                   )}
                   {unit?.lastScannedAt && (
                     <div className="flex items-center justify-between py-1.5">
-                      <span className="text-slate-500">Last Weekly Scan</span>
+                      <span className="text-slate-500">Last Stocking Check</span>
                       <span className="font-mono tabular-nums text-emerald-700 font-semibold">
                         {formatDateTime(unit.lastScannedAt)}
                         {unit.lastScannedBy ? ` · ${unit.lastScannedBy}` : ''}
@@ -920,77 +934,40 @@ export function ShowroomQrDetailPage({
                   )}
                 </div>
 
-                {/* Salesperson Verification Note Form & Actions */}
+                {/* Secondary Staff Tools */}
                 {unit && (
-                  <div className="pt-4 border-t border-slate-200 space-y-3">
-                    {unit.status === 'available' ? (
-                      <form onSubmit={handleManualVerifyWithNote} className="space-y-2.5">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            value={staffNameInput}
-                            onChange={(e) => setStaffNameInput(e.target.value)}
-                            placeholder="Salesperson name"
-                            className="px-3 py-2 text-xs border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-emerald-500"
-                          />
-                          <input
-                            type="text"
-                            value={scanNoteInput}
-                            onChange={(e) => setScanNoteInput(e.target.value)}
-                            placeholder="Optional floor remark..."
-                            className="px-3 py-2 text-xs border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-emerald-500"
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="submit"
-                            disabled={actionBusy}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-4 h-4" />
-                            {actionBusy ? 'Saving...' : 'Save Weekly Verification (+0 Qty)'}
-                          </button>
-                          {canManage && onBillProduct && stockItem && (
-                            <button
-                              type="button"
-                              onClick={() => onBillProduct(stockItem)}
-                              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg whitespace-nowrap cursor-pointer"
-                            >
-                              <Receipt className="w-4 h-4" />
-                              Bill Product
-                            </button>
-                          )}
-                          {canManage && (
-                            <button
-                              type="button"
-                              disabled={actionBusy}
-                              onClick={handleMarkSoldFromPage}
-                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
-                            >
-                              <Tag className="w-3.5 h-3.5" />
-                              Mark Sold (-1)
-                            </button>
-                          )}
-                        </div>
-                      </form>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="text-xs text-rose-800">
-                          Sold on <span className="font-mono">{formatDateTime(unit.soldAt)}</span>
-                          {unit.soldBy ? ` by ${unit.soldBy}` : ''}
-                        </div>
-                        {canManage && (
-                          <button
-                            type="button"
-                            disabled={actionBusy}
-                            onClick={handleRestoreFromPage}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            Restore to Available (+1 Qty)
-                          </button>
-                        )}
-                      </div>
+                  <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                    {canManage && onBillProduct && stockItem && unit.status === 'available' && (
+                      <button
+                        type="button"
+                        onClick={() => onBillProduct(stockItem)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg whitespace-nowrap cursor-pointer"
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        Bill Product
+                      </button>
+                    )}
+                    {canManage && unit.status === 'available' && (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handleMarkSoldFromPage}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
+                      >
+                        <Tag className="w-3.5 h-3.5" />
+                        Mark Sold (-1 Qty)
+                      </button>
+                    )}
+                    {canManage && unit.status === 'sold' && (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handleRestoreFromPage}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Restore &amp; Complete Stocking (+1 Qty)
+                      </button>
                     )}
                   </div>
                 )}
@@ -1043,7 +1020,7 @@ export function ShowroomQrDetailPage({
                         <div className="pt-2 space-y-1.5">
                           <div className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                             <Info className="w-3.5 h-3.5 text-slate-400" />
-                            Product Description & Showroom Notes
+                            Product Description &amp; Showroom Notes
                           </div>
                           <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
                             {descriptionText}
@@ -1059,7 +1036,7 @@ export function ShowroomQrDetailPage({
                   <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200">
                       <h2 className="text-sm font-bold text-slate-900">
-                        Available Sizes, Colors & Variants ({variants.length})
+                        Available Sizes, Colors &amp; Variants ({variants.length})
                       </h2>
                     </div>
                     <div className="overflow-x-auto">
@@ -1152,12 +1129,12 @@ export function ShowroomQrDetailPage({
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200">
                     <h2 className="text-xs font-bold text-slate-900">
-                      Unit Scan History ({unitScans.length})
+                      Unit Stocking &amp; Scan History ({unitScans.length})
                     </h2>
                   </div>
                   {unitScans.length === 0 ? (
                     <div className="p-5 text-center text-xs text-slate-500">
-                      No scan logs recorded for this unit yet.
+                      No stocking checks recorded for this unit yet.
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
@@ -1168,7 +1145,7 @@ export function ShowroomQrDetailPage({
                               {s.action === 'qr_generated'
                                 ? 'QR Generated (+1 Qty)'
                                 : s.action === 'weekly_verify'
-                                ? 'Weekly Verified (0 Qty)'
+                                ? 'Stocking Completed (0 Qty)'
                                 : s.action === 'marked_sold'
                                 ? 'Marked Sold (-1 Qty)'
                                 : s.action}
@@ -1191,9 +1168,159 @@ export function ShowroomQrDetailPage({
                 </div>
               </div>
             </div>
+
+            {/* DEDICATED COMPLETE STOCKING CARD BELOW PRODUCT DETAILS */}
+            {unit && unit.status === 'available' && (
+              <form
+                onSubmit={handleCompleteStocking}
+                className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                        isStockingCompleted
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-indigo-50 text-indigo-700'
+                      }`}
+                    >
+                      <ClipboardCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        {isStockingCompleted
+                          ? `Stocking Completed for ${targetWeek}`
+                          : `Weekly Showroom Stocking (${targetWeek})`}
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Confirm this physical unit is present in the showroom. Completing stocking marks it available without adding extra quantity (+0 Qty).
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Salesperson Name
+                    </label>
+                    <input
+                      type="text"
+                      value={staffNameInput}
+                      onChange={(e) => setStaffNameInput(e.target.value)}
+                      placeholder="Enter salesperson name"
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Confirmed Floor Zone
+                    </label>
+                    <select
+                      value={selectedFloorZone}
+                      onChange={(e) => setSelectedFloorZone(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      {SHOWROOM_FLOOR_ZONES.map((z) => (
+                        <option key={z} value={z}>
+                          {z}
+                        </option>
+                      ))}
+                      {!SHOWROOM_FLOOR_ZONES.includes(selectedFloorZone as any) && selectedFloorZone && (
+                        <option value={selectedFloorZone}>{selectedFloorZone}</option>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Stocking Remark (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={scanNoteInput}
+                      onChange={(e) => setScanNoteInput(e.target.value)}
+                      placeholder="Display condition or bay note..."
+                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-slate-500">
+                    Unit <span className="font-mono font-semibold text-slate-800">{unit.qrCode}</span> · Stock stays at{' '}
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {stockItem ? stockItem.quantity : '-'}
+                    </span>{' '}
+                    (+0 qty)
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={actionBusy}
+                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                      isStockingCompleted
+                        ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {actionBusy
+                      ? 'Completing Stocking...'
+                      : isStockingCompleted
+                      ? 'Stocking Completed · Update Check'
+                      : 'Complete Stocking'}
+                  </button>
+                </div>
+              </form>
+            )}
           </>
         )}
       </main>
+
+      {/* Compact Sticky Bottom Bar for 1-Tap Complete Stocking on Mobile & Desktop */}
+      {!loading && unit && unit.status === 'available' && (
+        <div className="fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-slate-200 px-4 py-3">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 truncate">
+                {productName} · Unit #{unit.unitNumber}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {isStockingCompleted
+                  ? `Stocking completed for ${targetWeek} (+0 Qty)`
+                  : `Ready to confirm weekly stocking for ${targetWeek} (+0 Qty)`}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {isStockingCompleted && isOverlay && onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap cursor-pointer"
+                >
+                  Scan Next
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => handleCompleteStocking()}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                  isStockingCompleted
+                    ? 'bg-emerald-700 hover:bg-emerald-800'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {actionBusy
+                  ? 'Saving...'
+                  : isStockingCompleted
+                  ? 'Stocking Completed'
+                  : 'Complete Stocking'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

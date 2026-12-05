@@ -66,8 +66,7 @@ import {
   Product,
   subscribeToProducts,
   isReadyToShipProduct,
-  parsePriceNumber,
-  loadProductMediaFromFirestore
+  parsePriceNumber
 } from '../lib/products';
 import { getProductFile } from '../lib/fileStorage';
 import {
@@ -142,15 +141,9 @@ function ShowroomProductThumb({
         const local = await getProductFile(productId);
         if (!cancelled && local) {
           setSrc(local);
-          return;
-        }
-        const cloud = await loadProductMediaFromFirestore(productId);
-        const resolved = cloud.primaryImage || cloud.images?.[0] || '';
-        if (!cancelled && resolved) {
-          setSrc(resolved);
         }
       } catch {
-        // ignore missing media
+        // ignore missing local media
       }
     })();
     return () => {
@@ -1129,8 +1122,63 @@ export function ShowroomTab({
     });
   };
 
-  // Weekly Salesperson Verification Scan: NEVER adds quantity (quantityDelta = 0)
-  // Opens the full Product QR Details Page immediately upon scan!
+  // Direct 1-click Complete Stocking from table rows (0 qty added)
+  const handleQuickCompleteStocking = async (rawCode: string) => {
+    const code = extractQrCodeFromScan(rawCode);
+    if (!code) return;
+    const actor = profile?.displayName || profile?.email || 'Staff';
+    const nowIso = new Date().toISOString();
+
+    const matchedUnit = qrUnits.find((u) => u.qrCode.toUpperCase() === code);
+    if (!matchedUnit || matchedUnit.status !== 'available') return;
+
+    const linkedStock = stockItems.find(
+      (s) => (s.docId || s.id) === matchedUnit.stockDocId || s.sku === matchedUnit.productSku
+    );
+    const alreadyScanned = matchedUnit.lastScannedWeek === selectedAuditWeek;
+
+    if (!alreadyScanned && matchedUnit.docId) {
+      await updateShowroomQrUnit(matchedUnit.docId, {
+        lastScannedWeek: selectedAuditWeek,
+        lastScannedAt: nowIso,
+        lastScannedBy: actor
+      });
+    }
+
+    await recordShowroomScan({
+      code: matchedUnit.qrCode,
+      stockItemId: linkedStock ? linkedStock.docId || linkedStock.id : matchedUnit.stockDocId,
+      qrUnitId: matchedUnit.docId || matchedUnit.id,
+      productName: matchedUnit.productName,
+      category: matchedUnit.category,
+      floorZone: matchedUnit.floorZone,
+      action: 'weekly_verify',
+      quantityDelta: 0,
+      previousQty: linkedStock ? linkedStock.quantity : undefined,
+      resultingQty: linkedStock ? linkedStock.quantity : undefined,
+      auditWeek: selectedAuditWeek,
+      scannedBy: actor,
+      notes:
+        scanNotes.trim() ||
+        `Stocking completed for ${selectedAuditWeek} (0 qty added)`
+    });
+
+    setLastScanResult({
+      status: alreadyScanned ? 'already_verified' : 'verified',
+      code: matchedUnit.qrCode,
+      unit: {
+        ...matchedUnit,
+        lastScannedWeek: selectedAuditWeek,
+        lastScannedAt: nowIso,
+        lastScannedBy: actor
+      },
+      item: linkedStock,
+      message: `Stocking completed for ${selectedAuditWeek} — no quantity added (+0).`,
+      timestamp: nowIso
+    });
+  };
+
+  // Scanning a QR opens the full Product Details Page with the "Complete Stocking" button below (0 qty added)
   const executeWeeklyVerifyScan = async (rawCode: string, openDetailsPage: boolean = true) => {
     const code = extractQrCodeFromScan(rawCode);
     if (!code) return;
@@ -1175,72 +1223,27 @@ export function ShowroomTab({
       (s) => (s.docId || s.id) === matchedUnit!.stockDocId || s.sku === matchedUnit!.productSku
     );
 
-    if (matchedUnit.status === 'sold') {
-      setLastScanResult({
-        status: 'sold_unit',
-        code: matchedUnit.qrCode,
-        unit: matchedUnit,
-        item: linkedStock,
-        message: `Unit #${matchedUnit.unitNumber} (${matchedUnit.productName}) was previously marked Sold. No quantity changed (+0).`,
-        timestamp: nowIso
-      });
-      setScanInput('');
-      if (openDetailsPage) {
-        stopCamera();
-        setOpenedQrDetailCode(matchedUnit.qrCode);
-      }
-      return;
-    }
-
     const alreadyScanned = matchedUnit.lastScannedWeek === selectedAuditWeek;
 
-    if (!alreadyScanned && matchedUnit.docId) {
-      await updateShowroomQrUnit(matchedUnit.docId, {
-        lastScannedWeek: selectedAuditWeek,
-        lastScannedAt: nowIso,
-        lastScannedBy: actor
-      });
-    }
-
-    await recordShowroomScan({
-      code: matchedUnit.qrCode,
-      stockItemId: linkedStock ? linkedStock.docId || linkedStock.id : matchedUnit.stockDocId,
-      qrUnitId: matchedUnit.docId || matchedUnit.id,
-      productName: matchedUnit.productName,
-      category: matchedUnit.category,
-      floorZone: matchedUnit.floorZone,
-      action: 'weekly_verify',
-      quantityDelta: 0,
-      previousQty: linkedStock ? linkedStock.quantity : undefined,
-      resultingQty: linkedStock ? linkedStock.quantity : undefined,
-      auditWeek: selectedAuditWeek,
-      scannedBy: actor,
-      notes:
-        scanNotes.trim() ||
-        (alreadyScanned
-          ? `Re-verified available for ${selectedAuditWeek} (0 qty added)`
-          : `Weekly scan verified available for ${selectedAuditWeek} (0 qty added)`)
-    });
-
-    const updatedUnit: ShowroomQrUnit = {
-      ...matchedUnit,
-      lastScannedWeek: selectedAuditWeek,
-      lastScannedAt: nowIso,
-      lastScannedBy: actor
-    };
-
     setLastScanResult({
-      status: alreadyScanned ? 'already_verified' : 'verified',
+      status:
+        matchedUnit.status === 'sold'
+          ? 'sold_unit'
+          : alreadyScanned
+          ? 'already_verified'
+          : 'verified',
       code: matchedUnit.qrCode,
-      unit: updatedUnit,
+      unit: matchedUnit,
       item: linkedStock,
-      message: alreadyScanned
-        ? `Already verified available for ${selectedAuditWeek} — no quantity added (+0).`
-        : `Verified available in showroom for ${selectedAuditWeek} — no quantity added (+0).`,
+      message:
+        matchedUnit.status === 'sold'
+          ? `Unit #${matchedUnit.unitNumber} (${matchedUnit.productName}) was previously marked Sold.`
+          : alreadyScanned
+          ? `Stocking already completed for ${selectedAuditWeek} (+0 qty).`
+          : `Opened full product details — tap "Complete Stocking" below to verify availability for ${selectedAuditWeek}.`,
       timestamp: nowIso
     });
     setScanInput('');
-    setScanNotes('');
 
     if (openDetailsPage) {
       stopCamera();
@@ -2510,7 +2513,7 @@ export function ShowroomTab({
                     type="submit"
                     className="px-5 py-2.5 text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Verify Available
+                    Scan &amp; Open Details
                   </button>
                 </div>
                 <input
@@ -2833,11 +2836,19 @@ export function ShowroomTab({
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => executeWeeklyVerifyScan(unit.qrCode)}
-                                    className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
-                                    title="Mark available for this week (0 qty added)"
+                                    onClick={() => setOpenedQrDetailCode(unit.qrCode)}
+                                    className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                                    title="Open full product details page"
                                   >
-                                    Mark Available
+                                    View Details
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickCompleteStocking(unit.qrCode)}
+                                    className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
+                                    title="Complete weekly stocking (0 qty added)"
+                                  >
+                                    Complete Stocking
                                   </button>
                                   {canManage && linkedStock && (
                                     <button

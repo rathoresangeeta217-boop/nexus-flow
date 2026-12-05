@@ -1,18 +1,4 @@
-import {
-  collection,
-  addDoc,
-  setDoc,
-  getDoc,
-  getDocs,
-  where,
-  orderBy,
-  query,
-  serverTimestamp,
-  doc,
-  onSnapshot,
-  updateDoc,
-  deleteDoc
-} from 'firebase/firestore';
+import { getDoc, doc } from 'firebase/firestore';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { db, auth } from './firebase';
@@ -161,61 +147,7 @@ export const SHOWROOM_FLOOR_ZONES = [
   'Dispatch Bay'
 ] as const;
 
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write'
-}
 
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null
-): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email
-        })) || []
-    },
-    operationType,
-    path
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-const STOCK_PATH = 'showroom_stock';
-const BILLS_PATH = 'showroom_bills';
-const SCANS_PATH = 'showroom_scans';
 
 const sanitizePayload = (obj: Record<string, any>): Record<string, any> => {
   const clean: Record<string, any> = {};
@@ -259,32 +191,227 @@ export function generateShowroomBillNo(): string {
   return `SH-${ym}-${rnd}`;
 }
 
+// ---------- SERVER-BACKED + LOCAL CACHE REACTIVE SHOWROOM STORE ----------
+// Persists via Express /api/showroom/* (shared across desktop & mobile phone QR scans)
+// with instant browser localStorage fallback — zero Firestore daily quota usage.
+
+const LOCAL_STORE_KEY = 'srk_showroom_store_v1';
+
+interface LocalShowroomState {
+  stock: ShowroomStockItem[];
+  qrUnits: ShowroomQrUnit[];
+  scans: ShowroomScanLog[];
+  bills: ShowroomBill[];
+}
+
+type ShowroomListeners = {
+  stock: Set<(items: ShowroomStockItem[]) => void>;
+  qrUnits: Set<(units: ShowroomQrUnit[]) => void>;
+  scans: Set<(scans: ShowroomScanLog[]) => void>;
+  bills: Set<(bills: ShowroomBill[]) => void>;
+};
+
+const listeners: ShowroomListeners = {
+  stock: new Set(),
+  qrUnits: new Set(),
+  scans: new Set(),
+  bills: new Set()
+};
+
+function readLocalCache(): LocalShowroomState {
+  if (typeof window === 'undefined') {
+    return { stock: [], qrUnits: [], scans: [], bills: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORE_KEY);
+    if (!raw) return { stock: [], qrUnits: [], scans: [], bills: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      stock: Array.isArray(parsed.stock) ? parsed.stock : [],
+      qrUnits: Array.isArray(parsed.qrUnits) ? parsed.qrUnits : [],
+      scans: Array.isArray(parsed.scans) ? parsed.scans : [],
+      bills: Array.isArray(parsed.bills) ? parsed.bills : []
+    };
+  } catch {
+    return { stock: [], qrUnits: [], scans: [], bills: [] };
+  }
+}
+
+function writeLocalCache(state: LocalShowroomState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    // Strip heavy base64 images from localStorage fallback if quota is tight
+    window.localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(state));
+  } catch {
+    try {
+      const compact: LocalShowroomState = {
+        ...state,
+        stock: state.stock.map((s) => ({
+          ...s,
+          imageData: s.imageData && s.imageData.length > 40000 ? '' : s.imageData
+        })),
+        qrUnits: state.qrUnits.map((u) => ({
+          ...u,
+          imageData: u.imageData && u.imageData.length > 40000 ? '' : u.imageData
+        }))
+      };
+      window.localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore storage quota error
+    }
+  }
+}
+
+let storeState: LocalShowroomState = readLocalCache();
+let syncTimer: ReturnType<typeof setInterval> | null = null;
+let inflightSync: Promise<void> | null = null;
+
+function notifyAll() {
+  listeners.stock.forEach((cb) => cb([...storeState.stock]));
+  listeners.qrUnits.forEach((cb) => cb([...storeState.qrUnits]));
+  listeners.scans.forEach((cb) => cb([...storeState.scans]));
+  listeners.bills.forEach((cb) => cb([...storeState.bills]));
+}
+
+function notifyChannel<K extends keyof ShowroomListeners>(channel: K) {
+  if (channel === 'stock') listeners.stock.forEach((cb) => cb([...storeState.stock]));
+  else if (channel === 'qrUnits') listeners.qrUnits.forEach((cb) => cb([...storeState.qrUnits]));
+  else if (channel === 'scans') listeners.scans.forEach((cb) => cb([...storeState.scans]));
+  else if (channel === 'bills') listeners.bills.forEach((cb) => cb([...storeState.bills]));
+}
+
+function hasAnyListener(): boolean {
+  return (
+    listeners.stock.size > 0 ||
+    listeners.qrUnits.size > 0 ||
+    listeners.scans.size > 0 ||
+    listeners.bills.size > 0
+  );
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const token = await auth.currentUser?.getIdToken?.();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+  } catch {
+    // Allow unauthenticated phone QR scan requests
+  }
+  return headers;
+}
+
+async function showroomApiFetch<T>(
+  endpoint: string,
+  options?: { method?: string; body?: any }
+): Promise<T> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/showroom${endpoint}`, {
+    method: options?.method || 'GET',
+    headers,
+    ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {})
+  });
+  if (!res.ok) {
+    let msg = `Showroom API error (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.error) msg = data.error;
+    } catch {
+      // ignore json parse failure
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as T;
+}
+
+function mergeById<T extends { id?: string; docId?: string }>(
+  serverList: T[],
+  localList: T[]
+): T[] {
+  const map = new Map<string, T>();
+  for (const item of localList) {
+    const k = item.docId || item.id;
+    if (k) map.set(k, item);
+  }
+  for (const item of serverList) {
+    const k = item.docId || item.id;
+    if (k) map.set(k, item);
+  }
+  return Array.from(map.values());
+}
+
+export async function syncShowroomFromServer(): Promise<void> {
+  if (inflightSync) return inflightSync;
+  inflightSync = (async () => {
+    try {
+      const serverData = await showroomApiFetch<LocalShowroomState>('/state');
+      storeState = {
+        stock: Array.isArray(serverData.stock)
+          ? serverData.stock.length > 0
+            ? serverData.stock
+            : storeState.stock
+          : storeState.stock,
+        qrUnits: Array.isArray(serverData.qrUnits)
+          ? serverData.qrUnits.length > 0
+            ? serverData.qrUnits
+            : storeState.qrUnits
+          : storeState.qrUnits,
+        scans: Array.isArray(serverData.scans)
+          ? serverData.scans.length > 0
+            ? serverData.scans
+            : storeState.scans
+          : storeState.scans,
+        bills: Array.isArray(serverData.bills)
+          ? serverData.bills.length > 0
+            ? serverData.bills
+            : storeState.bills
+          : storeState.bills
+      };
+      writeLocalCache(storeState);
+      notifyAll();
+    } catch (err) {
+      console.warn('[Showroom] Server sync skipped, using local cache:', err);
+    } finally {
+      inflightSync = null;
+    }
+  })();
+  return inflightSync;
+}
+
+function ensurePollingStarted() {
+  void syncShowroomFromServer();
+  if (!syncTimer && typeof window !== 'undefined') {
+    syncTimer = setInterval(() => {
+      if (hasAnyListener()) {
+        void syncShowroomFromServer();
+      }
+    }, 12000);
+  }
+}
+
+function stopPollingIfIdle() {
+  if (!hasAnyListener() && syncTimer) {
+    clearInterval(syncTimer);
+    syncTimer = null;
+  }
+}
+
+function makeClientFallbackId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 // ---------- STOCK OPERATIONS ----------
 
 export const subscribeToShowroomStock = (
   callback: (items: ShowroomStockItem[]) => void,
-  onError?: (err: Error) => void
+  _onError?: (err: Error) => void
 ) => {
-  const q = query(collection(db, STOCK_PATH), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map((d) => ({
-        id: d.id,
-        docId: d.id,
-        ...d.data()
-      })) as ShowroomStockItem[];
-      callback(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, STOCK_PATH);
-      } catch (wrappedErr) {
-        if (onError && wrappedErr instanceof Error) onError(wrappedErr);
-        callback([]);
-      }
-    }
-  );
+  listeners.stock.add(callback);
+  callback([...storeState.stock]);
+  ensurePollingStarted();
+  return () => {
+    listeners.stock.delete(callback);
+    stopPollingIfIdle();
+  };
 };
 
 export const createShowroomStockItem = async (
@@ -292,35 +419,51 @@ export const createShowroomStockItem = async (
     status?: ShowroomStockStatus;
   }
 ): Promise<string> => {
+  const qty = Math.max(0, Number(data.quantity) || 0);
+  const minLevel = Math.max(0, Number(data.minStockLevel) || 2);
+  const status = computeStockStatus(qty, minLevel, data.status);
+  const payload = sanitizePayload({
+    sku: (data.sku || generateShowroomSku(data.category)).trim().toUpperCase().slice(0, 64),
+    productId: data.productId?.trim().slice(0, 128) || '',
+    productName: data.productName.trim().slice(0, 200),
+    category: (data.category || 'Workstations').trim().slice(0, 120),
+    floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
+    dimensions: data.dimensions?.trim().slice(0, 160) || '',
+    finishColor: data.finishColor?.trim().slice(0, 120) || '',
+    quantity: qty,
+    minStockLevel: minLevel,
+    unitPrice: Math.max(0, Number(data.unitPrice) || 0),
+    costPrice: Math.max(0, Number(data.costPrice) || 0),
+    imageData: typeof data.imageData === 'string' ? data.imageData.slice(0, 350000) : '',
+    status,
+    notes: data.notes?.trim().slice(0, 1000) || '',
+    createdBy: data.createdBy || auth.currentUser?.email || 'staff'
+  });
+
   try {
-    const qty = Math.max(0, Number(data.quantity) || 0);
-    const minLevel = Math.max(0, Number(data.minStockLevel) || 2);
-    const status = computeStockStatus(qty, minLevel, data.status);
-    const clean = sanitizePayload({
-      sku: (data.sku || generateShowroomSku(data.category)).trim().toUpperCase().slice(0, 64),
-      productId: data.productId?.trim().slice(0, 128) || '',
-      productName: data.productName.trim().slice(0, 200),
-      category: (data.category || 'Workstations').trim().slice(0, 120),
-      floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
-      dimensions: data.dimensions?.trim().slice(0, 160) || '',
-      finishColor: data.finishColor?.trim().slice(0, 120) || '',
-      quantity: qty,
-      minStockLevel: minLevel,
-      unitPrice: Math.max(0, Number(data.unitPrice) || 0),
-      costPrice: Math.max(0, Number(data.costPrice) || 0),
-      imageData: data.imageData ? data.imageData.slice(0, 350000) : '',
-      status,
-      notes: data.notes?.trim().slice(0, 1000) || '',
-      createdBy: data.createdBy || auth.currentUser?.email || 'staff'
+    const res = await showroomApiFetch<{ id: string; item: ShowroomStockItem }>('/stock', {
+      method: 'POST',
+      body: payload
     });
-    const docRef = await addDoc(collection(db, STOCK_PATH), {
-      ...clean,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
-    return docRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, STOCK_PATH);
+    storeState.stock = mergeById([res.item], storeState.stock);
+    writeLocalCache(storeState);
+    notifyChannel('stock');
+    return res.id;
+  } catch (err) {
+    console.warn('[Showroom] Falling back to local stock create:', err);
+    const localId = makeClientFallbackId('stk');
+    const nowIso = new Date().toISOString();
+    const localItem: ShowroomStockItem = {
+      id: localId,
+      docId: localId,
+      ...(payload as any),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    storeState.stock = [localItem, ...storeState.stock];
+    writeLocalCache(storeState);
+    notifyChannel('stock');
+    return localId;
   }
 };
 
@@ -331,41 +474,55 @@ export const upsertShowroomStockItem = async (
     hasExistingDoc?: boolean;
   }
 ): Promise<string> => {
-  const docPath = `${STOCK_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128) || makeClientFallbackId('stk');
+  const qty = Math.max(0, Number(data.quantity) || 0);
+  const minLevel = Math.max(0, Number(data.minStockLevel) || 2);
+  const status = computeStockStatus(qty, minLevel, data.status);
+  const payload = sanitizePayload({
+    sku: (data.sku || generateShowroomSku(data.category)).trim().toUpperCase().slice(0, 64),
+    productId: data.productId?.trim().slice(0, 128) || '',
+    productName: data.productName.trim().slice(0, 200),
+    category: (data.category || 'Ready to Ship').trim().slice(0, 120),
+    floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
+    dimensions: data.dimensions?.trim().slice(0, 160) || '',
+    finishColor: data.finishColor?.trim().slice(0, 120) || '',
+    quantity: qty,
+    minStockLevel: minLevel,
+    unitPrice: Math.max(0, Number(data.unitPrice) || 0),
+    costPrice: Math.max(0, Number(data.costPrice) || 0),
+    imageData: typeof data.imageData === 'string' ? data.imageData.slice(0, 350000) : '',
+    status,
+    lastScannedAt: data.lastScannedAt || '',
+    notes: data.notes?.trim().slice(0, 1000) || '',
+    createdBy: data.createdBy || auth.currentUser?.email || 'staff'
+  });
+
   try {
-    const qty = Math.max(0, Number(data.quantity) || 0);
-    const minLevel = Math.max(0, Number(data.minStockLevel) || 2);
-    const status = computeStockStatus(qty, minLevel, data.status);
-    const clean = sanitizePayload({
-      sku: (data.sku || generateShowroomSku(data.category)).trim().toUpperCase().slice(0, 64),
-      productId: data.productId?.trim().slice(0, 128) || '',
-      productName: data.productName.trim().slice(0, 200),
-      category: (data.category || 'Ready to Ship').trim().slice(0, 120),
-      floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
-      dimensions: data.dimensions?.trim().slice(0, 160) || '',
-      finishColor: data.finishColor?.trim().slice(0, 120) || '',
-      quantity: qty,
-      minStockLevel: minLevel,
-      unitPrice: Math.max(0, Number(data.unitPrice) || 0),
-      costPrice: Math.max(0, Number(data.costPrice) || 0),
-      imageData: data.imageData ? data.imageData.slice(0, 350000) : '',
-      status,
-      lastScannedAt: data.lastScannedAt,
-      notes: data.notes?.trim().slice(0, 1000) || '',
-      createdBy: data.createdBy || auth.currentUser?.email || 'staff'
-    });
-    await setDoc(
-      doc(db, STOCK_PATH, docId),
+    const res = await showroomApiFetch<{ id: string; item: ShowroomStockItem }>(
+      `/stock/${encodeURIComponent(safeDocId)}`,
       {
-        ...clean,
-        ...(data.hasExistingDoc ? {} : { createdAt: serverTimestamp() }),
-        updatedAt: serverTimestamp()
-      },
-      { merge: true }
+        method: 'PUT',
+        body: payload
+      }
     );
-    return docId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, docPath);
+    storeState.stock = mergeById([res.item], storeState.stock);
+    writeLocalCache(storeState);
+    notifyChannel('stock');
+    return res.id;
+  } catch (err) {
+    console.warn('[Showroom] Falling back to local stock upsert:', err);
+    const nowIso = new Date().toISOString();
+    const localItem: ShowroomStockItem = {
+      id: safeDocId,
+      docId: safeDocId,
+      ...(payload as any),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    storeState.stock = mergeById([localItem], storeState.stock);
+    writeLocalCache(storeState);
+    notifyChannel('stock');
+    return safeDocId;
   }
 };
 
@@ -373,96 +530,106 @@ export const updateShowroomStockItem = async (
   docId: string,
   updates: Partial<Omit<ShowroomStockItem, 'id' | 'docId' | 'createdAt'>>
 ): Promise<void> => {
-  const docPath = `${STOCK_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  const clean = sanitizePayload(updates);
+  if (typeof clean.sku === 'string') clean.sku = clean.sku.trim().toUpperCase().slice(0, 64);
+  if (typeof clean.productName === 'string') clean.productName = clean.productName.trim().slice(0, 200);
+  if (typeof clean.imageData === 'string') clean.imageData = clean.imageData.slice(0, 350000);
+
   try {
-    const clean = sanitizePayload(updates);
-    if (typeof clean.sku === 'string') {
-      clean.sku = clean.sku.trim().toUpperCase().slice(0, 64);
-    }
-    if (typeof clean.productName === 'string') {
-      clean.productName = clean.productName.trim().slice(0, 200);
-    }
-    if (typeof clean.imageData === 'string') {
-      clean.imageData = clean.imageData.slice(0, 350000);
-    }
-    await updateDoc(doc(db, STOCK_PATH, docId), {
-      ...clean,
-      updatedAt: serverTimestamp()
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    const res = await showroomApiFetch<{ id: string; item: ShowroomStockItem }>(
+      `/stock/${encodeURIComponent(safeDocId)}`,
+      {
+        method: 'PATCH',
+        body: clean
+      }
+    );
+    storeState.stock = mergeById([res.item], storeState.stock);
+  } catch {
+    storeState.stock = storeState.stock.map((s) =>
+      (s.docId || s.id) === safeDocId
+        ? { ...s, ...clean, updatedAt: new Date().toISOString() }
+        : s
+    );
   }
+  writeLocalCache(storeState);
+  notifyChannel('stock');
 };
 
 export const deleteShowroomStockItem = async (docId: string): Promise<void> => {
-  const docPath = `${STOCK_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
   try {
-    await deleteDoc(doc(db, STOCK_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+    await showroomApiFetch(`/stock/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
+  } catch {
+    // proceed with local deletion
   }
+  storeState.stock = storeState.stock.filter((s) => (s.docId || s.id) !== safeDocId);
+  writeLocalCache(storeState);
+  notifyChannel('stock');
 };
 
 // ---------- BILLING OPERATIONS ----------
 
 export const subscribeToShowroomBills = (
   callback: (bills: ShowroomBill[]) => void,
-  onError?: (err: Error) => void
+  _onError?: (err: Error) => void
 ) => {
-  const q = query(collection(db, BILLS_PATH), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map((d) => ({
-        id: d.id,
-        docId: d.id,
-        ...d.data()
-      })) as ShowroomBill[];
-      callback(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, BILLS_PATH);
-      } catch (wrappedErr) {
-        if (onError && wrappedErr instanceof Error) onError(wrappedErr);
-        callback([]);
-      }
-    }
-  );
+  listeners.bills.add(callback);
+  callback([...storeState.bills]);
+  ensurePollingStarted();
+  return () => {
+    listeners.bills.delete(callback);
+    stopPollingIfIdle();
+  };
 };
 
 export const createShowroomBill = async (
   data: Omit<ShowroomBill, 'id' | 'docId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> => {
+  const payload = sanitizePayload({
+    billNo: (data.billNo || generateShowroomBillNo()).trim().slice(0, 64),
+    billDate: data.billDate.trim().slice(0, 32),
+    customerName: data.customerName.trim().slice(0, 150),
+    customerMobile: data.customerMobile.trim().slice(0, 40),
+    customerCompany: data.customerCompany?.trim().slice(0, 200) || '',
+    customerGst: data.customerGst?.trim().toUpperCase().slice(0, 32) || '',
+    customerAddress: data.customerAddress?.trim().slice(0, 500) || '',
+    items: (data.items || []).slice(0, 100),
+    subtotal: Math.max(0, Number(data.subtotal) || 0),
+    discountTotal: Math.max(0, Number(data.discountTotal) || 0),
+    gstRate: Math.max(0, Number(data.gstRate) || 0),
+    gstAmount: Math.max(0, Number(data.gstAmount) || 0),
+    grandTotal: Math.max(0, Number(data.grandTotal) || 0),
+    paymentMode: data.paymentMode || 'UPI',
+    paymentStatus: data.paymentStatus || 'paid',
+    paidAmount: Math.max(0, Number(data.paidAmount) || 0),
+    notes: data.notes?.trim().slice(0, 1000) || '',
+    createdBy: data.createdBy || auth.currentUser?.email || 'staff'
+  });
+
   try {
-    const clean = sanitizePayload({
-      billNo: (data.billNo || generateShowroomBillNo()).trim().slice(0, 64),
-      billDate: data.billDate.trim().slice(0, 32),
-      customerName: data.customerName.trim().slice(0, 150),
-      customerMobile: data.customerMobile.trim().slice(0, 40),
-      customerCompany: data.customerCompany?.trim().slice(0, 200) || '',
-      customerGst: data.customerGst?.trim().toUpperCase().slice(0, 32) || '',
-      customerAddress: data.customerAddress?.trim().slice(0, 500) || '',
-      items: (data.items || []).slice(0, 100),
-      subtotal: Math.max(0, Number(data.subtotal) || 0),
-      discountTotal: Math.max(0, Number(data.discountTotal) || 0),
-      gstRate: Math.max(0, Number(data.gstRate) || 0),
-      gstAmount: Math.max(0, Number(data.gstAmount) || 0),
-      grandTotal: Math.max(0, Number(data.grandTotal) || 0),
-      paymentMode: data.paymentMode || 'UPI',
-      paymentStatus: data.paymentStatus || 'paid',
-      paidAmount: Math.max(0, Number(data.paidAmount) || 0),
-      notes: data.notes?.trim().slice(0, 1000) || '',
-      createdBy: data.createdBy || auth.currentUser?.email || 'staff'
+    const res = await showroomApiFetch<{ id: string; bill: ShowroomBill }>('/bills', {
+      method: 'POST',
+      body: payload
     });
-    const docRef = await addDoc(collection(db, BILLS_PATH), {
-      ...clean,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
-    return docRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, BILLS_PATH);
+    storeState.bills = [res.bill, ...storeState.bills.filter((b) => (b.docId || b.id) !== res.id)];
+    writeLocalCache(storeState);
+    notifyChannel('bills');
+    return res.id;
+  } catch {
+    const localId = makeClientFallbackId('bil');
+    const nowIso = new Date().toISOString();
+    const localBill: ShowroomBill = {
+      id: localId,
+      docId: localId,
+      ...(payload as any),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    storeState.bills = [localBill, ...storeState.bills];
+    writeLocalCache(storeState);
+    notifyChannel('bills');
+    return localId;
   }
 };
 
@@ -470,96 +637,108 @@ export const updateShowroomBill = async (
   docId: string,
   updates: Partial<Omit<ShowroomBill, 'id' | 'docId' | 'createdAt'>>
 ): Promise<void> => {
-  const docPath = `${BILLS_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  const clean = sanitizePayload(updates);
   try {
-    const clean = sanitizePayload(updates);
-    await updateDoc(doc(db, BILLS_PATH, docId), {
-      ...clean,
-      updatedAt: serverTimestamp()
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    const res = await showroomApiFetch<{ id: string; bill: ShowroomBill }>(
+      `/bills/${encodeURIComponent(safeDocId)}`,
+      { method: 'PATCH', body: clean }
+    );
+    storeState.bills = mergeById([res.bill], storeState.bills);
+  } catch {
+    storeState.bills = storeState.bills.map((b) =>
+      (b.docId || b.id) === safeDocId
+        ? { ...b, ...clean, updatedAt: new Date().toISOString() }
+        : b
+    );
   }
+  writeLocalCache(storeState);
+  notifyChannel('bills');
 };
 
 export const deleteShowroomBill = async (docId: string): Promise<void> => {
-  const docPath = `${BILLS_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
   try {
-    await deleteDoc(doc(db, BILLS_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+    await showroomApiFetch(`/bills/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
   }
+  storeState.bills = storeState.bills.filter((b) => (b.docId || b.id) !== safeDocId);
+  writeLocalCache(storeState);
+  notifyChannel('bills');
 };
 
 // ---------- SCAN LOG OPERATIONS ----------
 
 export const subscribeToShowroomScans = (
   callback: (scans: ShowroomScanLog[]) => void,
-  onError?: (err: Error) => void
+  _onError?: (err: Error) => void
 ) => {
-  const q = query(collection(db, SCANS_PATH), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map((d) => ({
-        id: d.id,
-        docId: d.id,
-        ...d.data()
-      })) as ShowroomScanLog[];
-      callback(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, SCANS_PATH);
-      } catch (wrappedErr) {
-        if (onError && wrappedErr instanceof Error) onError(wrappedErr);
-        callback([]);
-      }
-    }
-  );
+  listeners.scans.add(callback);
+  callback([...storeState.scans]);
+  ensurePollingStarted();
+  return () => {
+    listeners.scans.delete(callback);
+    stopPollingIfIdle();
+  };
 };
 
 export const recordShowroomScan = async (
   data: Omit<ShowroomScanLog, 'id' | 'docId' | 'createdAt'>
 ): Promise<string> => {
+  const payload = sanitizePayload({
+    code: data.code.trim().toUpperCase().slice(0, 128),
+    stockItemId: data.stockItemId?.trim().slice(0, 128) || '',
+    qrUnitId: data.qrUnitId?.trim().slice(0, 128) || '',
+    productName: data.productName.trim().slice(0, 200),
+    category: data.category?.trim().slice(0, 120) || '',
+    floorZone: data.floorZone?.trim().slice(0, 120) || '',
+    action: data.action,
+    quantityDelta: Number(data.quantityDelta) || 0,
+    previousQty: typeof data.previousQty === 'number' ? data.previousQty : undefined,
+    resultingQty: typeof data.resultingQty === 'number' ? data.resultingQty : undefined,
+    auditWeek: data.auditWeek?.trim().slice(0, 24) || '',
+    scannedBy: (data.scannedBy || auth.currentUser?.email || 'staff').slice(0, 160),
+    notes: data.notes?.trim().slice(0, 500) || ''
+  });
+
   try {
-    const clean = sanitizePayload({
-      code: data.code.trim().toUpperCase().slice(0, 128),
-      stockItemId: data.stockItemId?.trim().slice(0, 128) || '',
-      qrUnitId: data.qrUnitId?.trim().slice(0, 128) || '',
-      productName: data.productName.trim().slice(0, 200),
-      category: data.category?.trim().slice(0, 120) || '',
-      floorZone: data.floorZone?.trim().slice(0, 120) || '',
-      action: data.action,
-      quantityDelta: Number(data.quantityDelta) || 0,
-      previousQty: typeof data.previousQty === 'number' ? data.previousQty : undefined,
-      resultingQty: typeof data.resultingQty === 'number' ? data.resultingQty : undefined,
-      auditWeek: data.auditWeek?.trim().slice(0, 24) || '',
-      scannedBy: (data.scannedBy || auth.currentUser?.email || 'staff').slice(0, 160),
-      notes: data.notes?.trim().slice(0, 500) || ''
+    const res = await showroomApiFetch<{ id: string; scan: ShowroomScanLog }>('/scans', {
+      method: 'POST',
+      body: payload
     });
-    const docRef = await addDoc(collection(db, SCANS_PATH), {
-      ...clean,
-      createdAt: serverTimestamp()
-    });
-    return docRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, SCANS_PATH);
+    storeState.scans = [res.scan, ...storeState.scans.filter((s) => (s.docId || s.id) !== res.id)];
+    writeLocalCache(storeState);
+    notifyChannel('scans');
+    return res.id;
+  } catch {
+    const localId = makeClientFallbackId('scn');
+    const localScan: ShowroomScanLog = {
+      id: localId,
+      docId: localId,
+      ...(payload as any),
+      createdAt: new Date().toISOString()
+    };
+    storeState.scans = [localScan, ...storeState.scans];
+    writeLocalCache(storeState);
+    notifyChannel('scans');
+    return localId;
   }
 };
 
 export const deleteShowroomScan = async (docId: string): Promise<void> => {
-  const docPath = `${SCANS_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
   try {
-    await deleteDoc(doc(db, SCANS_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+    await showroomApiFetch(`/scans/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
   }
+  storeState.scans = storeState.scans.filter((s) => (s.docId || s.id) !== safeDocId);
+  writeLocalCache(storeState);
+  notifyChannel('scans');
 };
 
 // ---------- SERIALIZED QR UNIT & WEEKLY AUDIT OPERATIONS ----------
-
-const QR_UNITS_PATH = 'showroom_qr_units';
 
 export function getIsoWeekKey(inputDate: Date = new Date()): string {
   const d = new Date(Date.UTC(inputDate.getFullYear(), inputDate.getMonth(), inputDate.getDate()));
@@ -656,66 +835,45 @@ export async function fetchShowroomQrFullDetails(
   }
 
   let unit: ShowroomQrUnit | null = null;
-  try {
-    const unitSnap = await getDocs(
-      query(collection(db, QR_UNITS_PATH), where('qrCode', '==', code))
-    );
-    if (!unitSnap.empty) {
-      const d = unitSnap.docs[0];
-      unit = { id: d.id, docId: d.id, ...d.data() } as ShowroomQrUnit;
-    } else {
-      // Fallback: check if user scanned a product SKU directly
-      const skuSnap = await getDocs(
-        query(collection(db, QR_UNITS_PATH), where('productSku', '==', code))
-      );
-      if (!skuSnap.empty) {
-        const allForSku = skuSnap.docs.map((d) => ({
-          id: d.id,
-          docId: d.id,
-          ...d.data()
-        })) as ShowroomQrUnit[];
-        const currentWk = getIsoWeekKey();
-        unit =
-          allForSku.find((u) => u.status === 'available' && u.lastScannedWeek !== currentWk) ||
-          allForSku.find((u) => u.status === 'available') ||
-          allForSku[0];
-      }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, QR_UNITS_PATH);
-  }
-
   let stockItem: ShowroomStockItem | null = null;
-  if (unit?.stockDocId) {
-    try {
-      const stockDocSnap = await getDoc(doc(db, STOCK_PATH, unit.stockDocId));
-      if (stockDocSnap.exists()) {
-        stockItem = {
-          id: stockDocSnap.id,
-          docId: stockDocSnap.id,
-          ...stockDocSnap.data()
-        } as ShowroomStockItem;
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `${STOCK_PATH}/${unit.stockDocId}`);
-    }
+  let unitScans: ShowroomScanLog[] = [];
+
+  // 1. Primary lookup from Express server (works across mobile phones & desktops, zero Firestore quota)
+  try {
+    const serverRes = await showroomApiFetch<{
+      unit: ShowroomQrUnit | null;
+      stockItem: ShowroomStockItem | null;
+      unitScans: ShowroomScanLog[];
+    }>(`/qr-lookup?code=${encodeURIComponent(code)}`);
+    unit = serverRes.unit || null;
+    stockItem = serverRes.stockItem || null;
+    unitScans = Array.isArray(serverRes.unitScans) ? serverRes.unitScans : [];
+  } catch {
+    // Fall back to local cache
   }
 
+  // 2. Fallback to local browser cache if not returned from server
+  if (!unit) {
+    unit =
+      storeState.qrUnits.find((u) => (u.qrCode || '').toUpperCase() === code) ||
+      storeState.qrUnits.find((u) => (u.productSku || '').toUpperCase() === code) ||
+      null;
+  }
   if (!stockItem) {
     const lookupSku = unit?.productSku || code.replace(/-U\d+$/i, '');
-    try {
-      const stockQuerySnap = await getDocs(
-        query(collection(db, STOCK_PATH), where('sku', '==', lookupSku))
-      );
-      if (!stockQuerySnap.empty) {
-        const d = stockQuerySnap.docs[0];
-        stockItem = { id: d.id, docId: d.id, ...d.data() } as ShowroomStockItem;
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, STOCK_PATH);
-    }
+    stockItem =
+      (unit?.stockDocId
+        ? storeState.stock.find((s) => (s.docId || s.id) === unit!.stockDocId)
+        : null) ||
+      storeState.stock.find((s) => (s.sku || '').toUpperCase() === lookupSku) ||
+      null;
+  }
+  if (unitScans.length === 0) {
+    const scanCode = (unit?.qrCode || code).toUpperCase();
+    unitScans = storeState.scans.filter((s) => (s.code || '').toUpperCase() === scanCode);
   }
 
+  // 3. Optional catalog enrichment (never fails QR page if Firestore quota is exceeded)
   let catalogProduct: Product | null = null;
   const resolvedProductId = unit?.productId || stockItem?.productId;
   if (resolvedProductId) {
@@ -728,26 +886,9 @@ export async function fetchShowroomQrFullDetails(
           ...prodSnap.data()
         } as Product;
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `products/${resolvedProductId}`);
+    } catch {
+      // Non-fatal: product details from unit/stockItem still render cleanly
     }
-  }
-
-  let unitScans: ShowroomScanLog[] = [];
-  const scanCode = unit?.qrCode || code;
-  try {
-    const scansSnap = await getDocs(
-      query(collection(db, SCANS_PATH), where('code', '==', scanCode))
-    );
-    unitScans = scansSnap.docs
-      .map((d) => ({ id: d.id, docId: d.id, ...d.data() }) as ShowroomScanLog)
-      .sort((a, b) => {
-        const ta = typeof a.createdAt?.toMillis === 'function' ? a.createdAt.toMillis() : 0;
-        const tb = typeof b.createdAt?.toMillis === 'function' ? b.createdAt.toMillis() : 0;
-        return tb - ta;
-      });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, SCANS_PATH);
   }
 
   return { unit, stockItem, catalogProduct, unitScans };
@@ -755,61 +896,67 @@ export async function fetchShowroomQrFullDetails(
 
 export const subscribeToShowroomQrUnits = (
   callback: (units: ShowroomQrUnit[]) => void,
-  onError?: (err: Error) => void
+  _onError?: (err: Error) => void
 ) => {
-  const q = query(collection(db, QR_UNITS_PATH), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map((d) => ({
-        id: d.id,
-        docId: d.id,
-        ...d.data()
-      })) as ShowroomQrUnit[];
-      callback(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, QR_UNITS_PATH);
-      } catch (wrappedErr) {
-        if (onError && wrappedErr instanceof Error) onError(wrappedErr);
-        callback([]);
-      }
-    }
-  );
+  listeners.qrUnits.add(callback);
+  callback([...storeState.qrUnits]);
+  ensurePollingStarted();
+  return () => {
+    listeners.qrUnits.delete(callback);
+    stopPollingIfIdle();
+  };
 };
 
 export const createShowroomQrUnit = async (
   data: Omit<ShowroomQrUnit, 'id' | 'docId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> => {
+  const payload = sanitizePayload({
+    qrCode: data.qrCode.trim().toUpperCase().slice(0, 128),
+    unitNumber: Math.max(1, Number(data.unitNumber) || 1),
+    stockDocId: data.stockDocId.trim().slice(0, 128),
+    productId: data.productId?.trim().slice(0, 128) || '',
+    productSku: data.productSku.trim().toUpperCase().slice(0, 64),
+    productName: data.productName.trim().slice(0, 200),
+    category: (data.category || 'Ready to Ship').trim().slice(0, 120),
+    floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
+    unitPrice: Math.max(0, Number(data.unitPrice) || 0),
+    imageData: typeof data.imageData === 'string' ? data.imageData.slice(0, 350000) : '',
+    status: data.status || 'available',
+    generatedAt: data.generatedAt || new Date().toISOString(),
+    generatedBy: (data.generatedBy || auth.currentUser?.email || 'staff').slice(0, 160),
+    lastScannedAt: data.lastScannedAt || '',
+    lastScannedWeek: data.lastScannedWeek || '',
+    lastScannedBy: data.lastScannedBy || '',
+    notes: data.notes?.trim().slice(0, 500) || ''
+  });
+
   try {
-    const clean = sanitizePayload({
-      qrCode: data.qrCode.trim().toUpperCase().slice(0, 128),
-      unitNumber: Math.max(1, Number(data.unitNumber) || 1),
-      stockDocId: data.stockDocId.trim().slice(0, 128),
-      productId: data.productId?.trim().slice(0, 128) || '',
-      productSku: data.productSku.trim().toUpperCase().slice(0, 64),
-      productName: data.productName.trim().slice(0, 200),
-      category: (data.category || 'Ready to Ship').trim().slice(0, 120),
-      floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
-      unitPrice: Math.max(0, Number(data.unitPrice) || 0),
-      imageData: data.imageData ? data.imageData.slice(0, 350000) : '',
-      status: data.status || 'available',
-      generatedAt: data.generatedAt || new Date().toISOString(),
-      generatedBy: (data.generatedBy || auth.currentUser?.email || 'staff').slice(0, 160),
-      lastScannedAt: data.lastScannedAt || '',
-      lastScannedWeek: data.lastScannedWeek || '',
-      lastScannedBy: data.lastScannedBy || '',
-      notes: data.notes?.trim().slice(0, 500) || ''
+    const res = await showroomApiFetch<{ id: string; unit: ShowroomQrUnit }>('/qr-units', {
+      method: 'POST',
+      body: payload
     });
-    const docRef = await addDoc(collection(db, QR_UNITS_PATH), {
-      ...clean,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
-    return docRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, QR_UNITS_PATH);
+    storeState.qrUnits = [
+      res.unit,
+      ...storeState.qrUnits.filter((u) => (u.docId || u.id) !== res.id)
+    ];
+    writeLocalCache(storeState);
+    notifyChannel('qrUnits');
+    return res.id;
+  } catch (err) {
+    console.warn('[Showroom] Falling back to local QR unit create:', err);
+    const localId = makeClientFallbackId('qru');
+    const nowIso = new Date().toISOString();
+    const localUnit: ShowroomQrUnit = {
+      id: localId,
+      docId: localId,
+      ...(payload as any),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    storeState.qrUnits = [localUnit, ...storeState.qrUnits];
+    writeLocalCache(storeState);
+    notifyChannel('qrUnits');
+    return localId;
   }
 };
 
@@ -817,25 +964,35 @@ export const updateShowroomQrUnit = async (
   docId: string,
   updates: Partial<Omit<ShowroomQrUnit, 'id' | 'docId' | 'createdAt'>>
 ): Promise<void> => {
-  const docPath = `${QR_UNITS_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  const clean = sanitizePayload(updates);
   try {
-    const clean = sanitizePayload(updates);
-    await updateDoc(doc(db, QR_UNITS_PATH, docId), {
-      ...clean,
-      updatedAt: serverTimestamp()
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    const res = await showroomApiFetch<{ id: string; unit: ShowroomQrUnit }>(
+      `/qr-units/${encodeURIComponent(safeDocId)}`,
+      { method: 'PATCH', body: clean }
+    );
+    storeState.qrUnits = mergeById([res.unit], storeState.qrUnits);
+  } catch {
+    storeState.qrUnits = storeState.qrUnits.map((u) =>
+      (u.docId || u.id) === safeDocId
+        ? { ...u, ...clean, updatedAt: new Date().toISOString() }
+        : u
+    );
   }
+  writeLocalCache(storeState);
+  notifyChannel('qrUnits');
 };
 
 export const deleteShowroomQrUnit = async (docId: string): Promise<void> => {
-  const docPath = `${QR_UNITS_PATH}/${docId}`;
+  const safeDocId = (docId || '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
   try {
-    await deleteDoc(doc(db, QR_UNITS_PATH, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+    await showroomApiFetch(`/qr-units/${encodeURIComponent(safeDocId)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
   }
+  storeState.qrUnits = storeState.qrUnits.filter((u) => (u.docId || u.id) !== safeDocId);
+  writeLocalCache(storeState);
+  notifyChannel('qrUnits');
 };
 
 export const generateUnscannedSoldReportPDF = (

@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI } from "@google/genai";
 import "dotenv/config";
+import { createShowroomApiRouter } from "./src/server/showroomApi";
 
 // Lazy initialization of Gemini client to prevent startup crashes when API key is not yet set
 let aiClient: GoogleGenAI | null = null;
@@ -155,6 +156,8 @@ async function startServer() {
   app.use(express.urlencoded({ limit: '500mb', extended: true }));
 
   // API routes FIRST
+  app.use("/api/showroom", createShowroomApiRouter());
+
   app.post("/api/parse-order", async (req, res) => {
     try {
       const { fileData } = req.body;

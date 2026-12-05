@@ -1269,6 +1269,7 @@ export function ShowroomTagModal({
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(activeUnitId || null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const sortedUnits = useMemo(() => {
@@ -1326,11 +1327,16 @@ export function ShowroomTagModal({
   const handleGenerateClick = async () => {
     if (!canManage || generating) return;
     setGenerating(true);
+    setGenerateError(null);
     try {
       const created = await onGenerateNextQr(item);
       if (created) {
         setSelectedUnitId(created.docId || created.id);
+      } else {
+        setGenerateError('Unable to generate QR code right now. Please try again.');
       }
+    } catch (err: any) {
+      setGenerateError(err?.message || 'Failed to generate QR code. Please try again.');
     } finally {
       setGenerating(false);
     }
@@ -1463,6 +1469,19 @@ export function ShowroomTagModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6">
+          {generateError && (
+            <div className="mb-4 px-4 py-3 rounded-lg border border-rose-200 bg-rose-50 text-xs font-medium text-rose-800 flex items-center justify-between gap-3">
+              <span>{generateError}</span>
+              <button
+                type="button"
+                onClick={() => setGenerateError(null)}
+                className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
             {/* Left: Active QR Tag Preview */}
             <div className="md:col-span-7 space-y-4">

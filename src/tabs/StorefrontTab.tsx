@@ -14,6 +14,7 @@ import { Workstation3DViewer } from '../components/Workstation3DViewer';
 import { WorkstationTechnicalInfographicModal } from '../components/WorkstationTechnicalInfographicModal';
 import { CreateQuotationModal, QuotationCheckoutCartItem } from '../components/CreateQuotationModal';
 import { CollectionTab } from './CollectionTab';
+import { CataloguesSection } from '../components/CataloguesSection';
 
 export interface StorefrontCartItem {
   id: string;
@@ -75,11 +76,12 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const prevSelectedProductIdRef = React.useRef<string | null>(null);
   const pendingProductIdRef = React.useRef<string | null>(extractProductTokenFromUrl());
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>(() =>
-    typeof window !== 'undefined' && /^\/collection\/?$/i.test(window.location.pathname)
-      ? 'Collection'
-      : 'All'
-  );
+  const [selectedCategory, setSelectedCategory] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'All';
+    if (/^\/collection\/?$/i.test(window.location.pathname)) return 'Collection';
+    if (/^\/catalogues\/?$/i.test(window.location.pathname)) return 'Catalogues';
+    return 'All';
+  });
   const [cart, setCart] = useState<StorefrontCartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
@@ -406,6 +408,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
     } else if (!pendingProductIdRef.current) {
       const isProductPath = /^\/product\/[^/?#]+\/?$/i.test(url.pathname);
       const isCollectionPath = /^\/collection\/?$/i.test(url.pathname);
+      const isCataloguesPath = /^\/catalogues\/?$/i.test(url.pathname);
       if (selectedCategory === 'Collection') {
         if (!isCollectionPath || url.searchParams.has('product')) {
           url.searchParams.delete('product');
@@ -413,8 +416,15 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
           window.history.replaceState({}, '', remainingQs ? `/collection?${remainingQs}` : '/collection');
         }
         document.title = 'Customized Collection | SRK Modular Furniture co.';
+      } else if (selectedCategory === 'Catalogues') {
+        if (!isCataloguesPath || url.searchParams.has('product')) {
+          url.searchParams.delete('product');
+          const remainingQs = url.searchParams.toString();
+          window.history.replaceState({}, '', remainingQs ? `/catalogues?${remainingQs}` : '/catalogues');
+        }
+        document.title = 'Product Catalogues | SRK Modular Furniture co.';
       } else {
-        if (isProductPath || isCollectionPath || url.searchParams.has('product')) {
+        if (isProductPath || isCollectionPath || isCataloguesPath || url.searchParams.has('product')) {
           url.searchParams.delete('product');
           const remainingQs = url.searchParams.toString();
           window.history.replaceState({}, '', remainingQs ? `/?${remainingQs}` : '/');
@@ -814,7 +824,13 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input 
                   type="text" 
-                  placeholder={selectedCategory === 'Collection' ? 'Search customized quotations...' : 'Search modular furniture...'}
+                  placeholder={
+                    selectedCategory === 'Collection'
+                      ? 'Search customized quotations...'
+                      : selectedCategory === 'Catalogues'
+                      ? 'Search catalogue PDFs...'
+                      : 'Search modular furniture...'
+                  }
                   value={searchQuery}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
@@ -2240,6 +2256,14 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                     }
                   : undefined
               }
+            />
+          </div>
+        ) : selectedCategory === 'Catalogues' ? (
+          <div className="max-w-[1520px] mx-auto w-full">
+            <CataloguesSection
+              searchQuery={searchQuery}
+              canManage={canManageStorefront}
+              uploadedByName={profile?.displayName || user?.email || ''}
             />
           </div>
         ) : (

@@ -153,7 +153,7 @@ export default function App() {
     return (
       <ShowroomQrDetailPage
         qrCode={scannedQrCode}
-        autoVerifyOnOpen={true}
+        autoVerifyOnOpen={false}
         onClose={() => {
           setScannedQrCode(null);
           if (typeof window !== 'undefined') {
