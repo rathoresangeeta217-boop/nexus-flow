@@ -772,6 +772,13 @@ export function ScannerOnlyApp() {
     void startCamera(facingMode);
   };
 
+  const verifiedTodayCount = useMemo(() => {
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    return sessionScans.filter(
+      (s) => s.status === 'verified' && s.timestamp.startsWith(todayPrefix)
+    ).length;
+  }, [sessionScans]);
+
   // Directly show the full Product Page when a QR code is scanned
   if (fullDetailCode) {
     const normalizedDetailCode = extractQrCodeFromScan(fullDetailCode) || fullDetailCode;
@@ -827,13 +834,6 @@ export function ScannerOnlyApp() {
   const activePrice = Number(activeStock?.unitPrice ?? activeUnit?.unitPrice ?? 0);
   const isVerifiedThisWeek = Boolean(activeUnit && activeUnit.lastScannedWeek === currentWeekKey);
   const isSoldUnit = activeUnit?.status === 'sold';
-
-  const verifiedTodayCount = useMemo(() => {
-    const todayPrefix = new Date().toISOString().slice(0, 10);
-    return sessionScans.filter(
-      (s) => s.status === 'verified' && s.timestamp.startsWith(todayPrefix)
-    ).length;
-  }, [sessionScans]);
 
   return (
     <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col font-sans">
