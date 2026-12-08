@@ -779,11 +779,30 @@ export function ScannerOnlyApp() {
     ).length;
   }, [sessionScans]);
 
-  // Directly show the full Product Page when a QR code is scanned
+  const activeUnit = scanResult?.unit;
+  const activeStock = scanResult?.stockItem;
+  const activeCatalog = scanResult?.catalogProduct;
+  const activeProductName =
+    String(activeCatalog?.name || activeCatalog?.productName || '').trim() ||
+    activeStock?.productName ||
+    activeUnit?.productName ||
+    'Showroom Product';
+  const activeImage =
+    activeStock?.imageData ||
+    activeUnit?.imageData ||
+    activeCatalog?.productImageData ||
+    activeCatalog?.thumbnailData ||
+    activeCatalog?.images?.[0] ||
+    '';
+  const activePrice = Number(activeStock?.unitPrice ?? activeUnit?.unitPrice ?? 0);
+  const isVerifiedThisWeek = Boolean(activeUnit && activeUnit.lastScannedWeek === currentWeekKey);
+  const isSoldUnit = activeUnit?.status === 'sold';
+
   if (fullDetailCode) {
     const normalizedDetailCode = extractQrCodeFromScan(fullDetailCode) || fullDetailCode;
     return (
       <ShowroomQrDetailPage
+        key={normalizedDetailCode}
         qrCode={fullDetailCode}
         autoVerifyOnOpen={false}
         isOverlay={true}
@@ -815,25 +834,6 @@ export function ScannerOnlyApp() {
       />
     );
   }
-
-  const activeUnit = scanResult?.unit;
-  const activeStock = scanResult?.stockItem;
-  const activeCatalog = scanResult?.catalogProduct;
-  const activeProductName =
-    String(activeCatalog?.name || activeCatalog?.productName || '').trim() ||
-    activeStock?.productName ||
-    activeUnit?.productName ||
-    'Showroom Product';
-  const activeImage =
-    activeStock?.imageData ||
-    activeUnit?.imageData ||
-    activeCatalog?.productImageData ||
-    activeCatalog?.thumbnailData ||
-    activeCatalog?.images?.[0] ||
-    '';
-  const activePrice = Number(activeStock?.unitPrice ?? activeUnit?.unitPrice ?? 0);
-  const isVerifiedThisWeek = Boolean(activeUnit && activeUnit.lastScannedWeek === currentWeekKey);
-  const isSoldUnit = activeUnit?.status === 'sold';
 
   return (
     <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col font-sans">
