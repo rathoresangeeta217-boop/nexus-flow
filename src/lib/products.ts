@@ -582,45 +582,87 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
   let unsubscribeSnapshot: (() => void) | undefined;
 
   const processSnapshot = async (snapshot: any) => {
-    const products = await Promise.all(snapshot.docs.map(async (docSnap: any) => {
+    // 1. Emit Firestore products immediately so mobile/WebView visitors never stall waiting on IndexedDB
+    const immediateProducts: Product[] = snapshot.docs.map((docSnap: any) => {
       const data = docSnap.data();
       const resolvedName = data.name || data.productName || 'Untitled Product';
       const resolvedCategory = data.category || data.details?.category || '';
       const resolvedDescription = data.description || data.details?.details || data.details?.description || '';
+      const baseImages = Array.isArray(data.images) ? [...data.images] : [];
+      const baseSpin360 = Array.isArray(data.spin360Images) ? [...data.spin360Images] : [];
+      const primaryImg = data.productImageData || data.thumbnailData || baseImages[0] || undefined;
+      const images = baseImages.length === 0 && primaryImg ? [primaryImg] : baseImages;
+      const cachedMedia = productMediaCache.get(docSnap.id);
+      const variants = (data.variants || []).map((v: any) => {
+        if (v && v.id && !v.imageData && cachedMedia?.variantImages?.[v.id]) {
+          return { ...v, imageData: cachedMedia.variantImages[v.id] };
+        }
+        return v;
+      });
 
-      // Load multiple images and 360 frames from IndexedDB if not directly in doc
-      let images = data.images || [];
-      let spin360Images = data.spin360Images || [];
+      return {
+        ...data,
+        id: data.id || docSnap.id,
+        docId: docSnap.id,
+        name: resolvedName,
+        category: resolvedCategory,
+        description: resolvedDescription,
+        price: data.price || data.details?.price || data.totalUnitPrice || '0',
+        vendorId: data.vendorId || '',
+        vendorName: data.vendorName || '',
+        createdAt: data.createdAt || null,
+        productImageData: primaryImg,
+        variants,
+        hasVariants: Boolean(variants && variants.length > 0),
+        images,
+        spin360Images: baseSpin360
+      } as Product;
+    });
 
-      if (images.length === 0) {
+    if (active) {
+      callback(immediateProducts);
+    }
+
+    // 2. Hydrate any local IndexedDB-only images asynchronously without blocking initial display
+    let foundLocalHydration = false;
+    const hydratedProducts = await Promise.all(snapshot.docs.map(async (docSnap: any, idx: number) => {
+      const baseProduct = immediateProducts[idx];
+      const data = docSnap.data();
+
+      let images = baseProduct.images || [];
+      let spin360Images = baseProduct.spin360Images || [];
+      let primaryImg = baseProduct.productImageData;
+
+      if (!Array.isArray(data.images) || data.images.length === 0) {
         try {
           const loaded = await getProductImages(docSnap.id);
-          if (loaded && loaded.length > 0) images = loaded;
-        } catch (err) {
-          console.warn("Could not load product images from cache:", err);
-        }
+          if (loaded && loaded.length > 0) {
+            images = loaded;
+            foundLocalHydration = true;
+          }
+        } catch {}
       }
 
       if (spin360Images.length === 0) {
         try {
           const loaded360 = await getProduct360(docSnap.id);
-          if (loaded360 && loaded360.length > 0) spin360Images = loaded360;
-        } catch (err) {
-          console.warn("Could not load 360 spin frames from cache:", err);
-        }
+          if (loaded360 && loaded360.length > 0) {
+            spin360Images = loaded360;
+            foundLocalHydration = true;
+          }
+        } catch {}
       }
 
-      // Load primary product image from Firestore thumbnailData / IndexedDB
-      let primaryImg = data.productImageData;
-      if (!primaryImg) {
+      if (!data.productImageData) {
         try {
           const loadedPrimary = await getProductFile(docSnap.id);
-          if (loadedPrimary) primaryImg = loadedPrimary;
-        } catch (err) {}
+          if (loadedPrimary && loadedPrimary !== primaryImg) {
+            primaryImg = loadedPrimary;
+            foundLocalHydration = true;
+          }
+        } catch {}
       }
-      if (!primaryImg && data.thumbnailData) {
-        primaryImg = data.thumbnailData;
-      }
+
       if (!primaryImg && images.length > 0) {
         primaryImg = images[0];
       }
@@ -628,19 +670,15 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
         images = [primaryImg];
       }
 
-      // Load variant images from IndexedDB or in-memory media cache if present
-      const cachedMedia = productMediaCache.get(docSnap.id);
-      const variantsWithImages = await Promise.all((data.variants || []).map(async (v: any) => {
+      const variantsWithImages = await Promise.all((baseProduct.variants || []).map(async (v: any) => {
         if (v && v.id && !v.imageData) {
-          if (cachedMedia?.variantImages?.[v.id]) {
-            return { ...v, imageData: cachedMedia.variantImages[v.id] };
-          }
           try {
             const vImg = await getVariantFile(v.id);
-            if (vImg) return { ...v, imageData: vImg };
-          } catch (err) {
-            console.warn("Could not load variant image:", err);
-          }
+            if (vImg) {
+              foundLocalHydration = true;
+              return { ...v, imageData: vImg };
+            }
+          } catch {}
         }
         return v;
       }));
@@ -669,28 +707,18 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
         })();
       }
 
-      const productItem: Product = {
-        id: data.id || docSnap.id,
-        docId: docSnap.id,
-        name: resolvedName,
-        category: resolvedCategory,
-        description: resolvedDescription,
-        price: data.price || data.details?.price || data.totalUnitPrice || '0',
-        vendorId: data.vendorId || '',
-        vendorName: data.vendorName || '',
-        createdAt: data.createdAt || null,
-        ...data,
+      return {
+        ...baseProduct,
         productImageData: primaryImg,
         variants: variantsWithImages,
         hasVariants: Boolean(variantsWithImages && variantsWithImages.length > 0),
         images,
         spin360Images
-      };
-      return productItem;
-    })) as Product[];
+      } as Product;
+    }));
 
-    if (active) {
-      callback(products);
+    if (active && foundLocalHydration) {
+      callback(hydratedProducts);
     }
   };
 

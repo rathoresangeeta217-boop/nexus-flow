@@ -143,6 +143,12 @@ export const SHOWROOM_CATEGORIES = [
 ] as const;
 
 export const SHOWROOM_FLOOR_ZONES = [
+  'GR-1',
+  'GR-2',
+  'GR-3',
+  'UF-1',
+  'UF-2',
+  'UF-3',
   'Floor Display — Zone A',
   'Executive Bay',
   'Chair Gallery',
@@ -1231,9 +1237,8 @@ export async function fetchShowroomQrFullDetails(
         productId: stockItem?.productId || catalogProduct?.docId || catalogProduct?.id || urlMeta.productId || '',
         productSku: stockItem?.sku || parsed.baseSku,
         productName:
+          String(catalogProduct?.name || catalogProduct?.productName || '').trim() ||
           stockItem?.productName ||
-          catalogProduct?.name ||
-          catalogProduct?.productName ||
           urlMeta.productName ||
           `Showroom Product (${parsed.baseSku})`,
         category:

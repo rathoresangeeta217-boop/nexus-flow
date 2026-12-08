@@ -83,7 +83,8 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
     
     try {
       let payloadData = fileData;
-      if (isPdfFile(fileData) || isPdfFile(fileName)) {
+      // Send PDFs directly so multi-page quotations extract all items; fall back to image only for oversized PDFs
+      if ((isPdfFile(fileData) || isPdfFile(fileName)) && fileData.length > 15_000_000) {
         payloadData = await convertPdfToImage(fileData).catch(() => fileData);
       }
 
@@ -151,7 +152,8 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
         totalAmount: data.totalAmount || '₹0.00',
         advancePayment: data.advancePayment || '',
         transportationCharges: data.transportationCharges || '',
-        installationCharges: data.installationCharges || ''
+        installationCharges: data.installationCharges || '',
+        bankDetails: data.bankDetails || ''
       }));
       
       if (data.products && Array.isArray(data.products)) {

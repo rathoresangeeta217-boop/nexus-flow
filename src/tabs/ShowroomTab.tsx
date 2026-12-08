@@ -62,6 +62,7 @@ import {
   subscribeToShowroomQrUnits,
   createShowroomQrUnit,
   updateShowroomQrUnit,
+  deleteShowroomQrUnit,
   generateShowroomBillPDF,
   generateUnscannedSoldReportPDF
 } from '../lib/showroom';
@@ -69,7 +70,8 @@ import {
   Product,
   subscribeToProducts,
   isReadyToShipProduct,
-  parsePriceNumber
+  parsePriceNumber,
+  updateProductData
 } from '../lib/products';
 import { getProductFile } from '../lib/fileStorage';
 import {
@@ -293,8 +295,9 @@ export function ShowroomTab({
 
   const [savedStockDocs, setSavedStockDocs] = useState<ShowroomStockItem[]>([]);
   const [bills, setBills] = useState<ShowroomBill[]>([]);
+  const [copiedScannerLink, setCopiedScannerLink] = useState(false);
   const [scans, setScans] = useState<ShowroomScanLog[]>([]);
-  const [qrUnits, setQrUnits] = useState<ShowroomQrUnit[]>([]);
+  const [rawQrUnits, setRawQrUnits] = useState<ShowroomQrUnit[]>([]);
   const [catalogProducts, setCatalogProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -373,7 +376,7 @@ export function ShowroomTab({
       markReady();
     });
     const unsubQrUnits = subscribeToShowroomQrUnits((list) => {
-      setQrUnits(list);
+      setRawQrUnits(list);
       qrReady = true;
       markReady();
     });
@@ -391,6 +394,38 @@ export function ShowroomTab({
       unsubCatalog();
     };
   }, []);
+
+  // Fast catalog lookup so Showroom Stock & QR units always display the exact same title as Ready to Ship products
+  const { catalogById, catalogBySku } = useMemo(() => {
+    const byId = new Map<string, Product>();
+    const bySku = new Map<string, Product>();
+    catalogProducts.forEach((p) => {
+      if (!p) return;
+      if (p.docId) {
+        byId.set(p.docId, p);
+        bySku.set(buildReadyToShipSku(p.docId).toUpperCase(), p);
+      }
+      if (p.id) {
+        byId.set(p.id, p);
+        bySku.set(buildReadyToShipSku(p.id).toUpperCase(), p);
+      }
+    });
+    return { catalogById: byId, catalogBySku: bySku };
+  }, [catalogProducts]);
+
+  // Keep every QR unit's displayed title synced with its linked Ready to Ship product title
+  const qrUnits: ShowroomQrUnit[] = useMemo(() => {
+    return rawQrUnits.map((unit) => {
+      const linkedCatalog =
+        (unit.productId ? catalogById.get(unit.productId) : undefined) ||
+        (unit.productSku ? catalogBySku.get(unit.productSku.toUpperCase()) : undefined);
+      const liveTitle = String(linkedCatalog?.name || linkedCatalog?.productName || '').trim();
+      if (liveTitle && liveTitle !== unit.productName) {
+        return { ...unit, productName: liveTitle };
+      }
+      return unit;
+    });
+  }, [rawQrUnits, catalogById, catalogBySku]);
 
   // Merge all Ready to Ship products automatically with saved showroom_stock docs
   const stockItems: MergedShowroomStockItem[] = useMemo(() => {
@@ -423,7 +458,8 @@ export function ShowroomTab({
         existing && Number(existing.unitPrice) > 0
           ? Number(existing.unitPrice)
           : resolveCatalogPrice(prod);
-      const resolvedName = existing?.productName || prod.name || prod.productName || 'Untitled Product';
+      const liveCatalogTitle = String(prod.name || prod.productName || '').trim();
+      const resolvedName = liveCatalogTitle || existing?.productName || 'Untitled Product';
       const resolvedThumb = existing?.imageData || resolveCatalogThumb(prod);
 
       return {
@@ -460,11 +496,16 @@ export function ShowroomTab({
     // Also retain any additional manually created non-RTS showroom stock items
     const extraManualItems: MergedShowroomStockItem[] = savedStockDocs
       .filter((docItem) => !docItem.docId || !consumedDocIds.has(docItem.docId))
-      .map((docItem) => ({
-        ...docItem,
-        isReadyToShipCatalog: false,
-        hasSavedStockDoc: true
-      }));
+      .map((docItem) => {
+        const linkedCatalog = docItem.productId ? catalogById.get(docItem.productId) : undefined;
+        const liveCatalogTitle = String(linkedCatalog?.name || linkedCatalog?.productName || '').trim();
+        return {
+          ...docItem,
+          productName: liveCatalogTitle || docItem.productName,
+          isReadyToShipCatalog: false,
+          hasSavedStockDoc: true
+        };
+      });
 
     // Put items with quantity > 0 first so updated stock is immediately easy to review, then alphabetical
     return [...extraManualItems, ...mergedRts].sort((a, b) => {
@@ -472,7 +513,7 @@ export function ShowroomTab({
       if (a.quantity === 0 && b.quantity > 0) return 1;
       return (a.productName || '').localeCompare(b.productName || '');
     });
-  }, [catalogProducts, savedStockDocs]);
+  }, [catalogProducts, savedStockDocs, catalogById]);
 
   const readyToShipTotalCount = useMemo(
     () => stockItems.filter((i) => i.isReadyToShipCatalog).length,
@@ -763,6 +804,24 @@ export function ShowroomTab({
         createdBy: editingStockItem.createdBy || actor,
         hasExistingDoc: Boolean(editingStockItem.hasSavedStockDoc)
       });
+      // Keep the linked Ready to Ship catalog product title in sync if renamed from Showroom Stock
+      const trimmedName = (payload.productName || '').trim();
+      const linkedProductId = payload.productId || editingStockItem.productId;
+      if (linkedProductId && trimmedName) {
+        const linkedCatalog = catalogById.get(linkedProductId);
+        const currentCatalogName = String(linkedCatalog?.name || linkedCatalog?.productName || '').trim();
+        const catalogDocId = linkedCatalog?.docId || linkedProductId;
+        if (linkedCatalog && trimmedName !== currentCatalogName) {
+          try {
+            await updateProductData(catalogDocId, {
+              name: trimmedName,
+              productName: trimmedName
+            });
+          } catch (err) {
+            console.warn('Could not sync renamed title to catalog product:', err);
+          }
+        }
+      }
       if (payload.quantity !== prevQty) {
         await recordShowroomScan({
           code: payload.sku,
@@ -902,6 +961,48 @@ export function ShowroomTab({
       return createdUnit;
     } finally {
       setGeneratingQrForDocId(null);
+    }
+  };
+
+  const handleDeleteQrUnit = async (unit: ShowroomQrUnit, rawItem: ShowroomStockItem) => {
+    if (!canManage) return;
+    const unitDocId = unit.docId || unit.id;
+    if (!unitDocId) return;
+
+    await deleteShowroomQrUnit(unitDocId);
+
+    if (tagActiveUnitId === unitDocId) {
+      setTagActiveUnitId(null);
+    }
+
+    // If an active (non-sold) QR unit is deleted, reduce stock quantity by 1 to stay in sync
+    if (unit.status === 'available') {
+      const item =
+        stockItems.find((s) => (s.docId || s.id) === (rawItem.docId || rawItem.id)) ||
+        (rawItem as MergedShowroomStockItem);
+      const targetDocId = item.docId || item.id;
+      const prevQty = Math.max(0, Number(item.quantity) || 0);
+      if (prevQty > 0) {
+        const nextQty = Math.max(0, prevQty - 1);
+        const actor = profile?.displayName || profile?.email || 'Staff';
+        await upsertShowroomStockItem(targetDocId, {
+          sku: item.sku,
+          productId: item.productId || '',
+          productName: item.productName,
+          category: item.category || 'Ready to Ship',
+          floorZone: item.floorZone || SHOWROOM_FLOOR_ZONES[0],
+          dimensions: item.dimensions || '',
+          finishColor: item.finishColor || '',
+          quantity: nextQty,
+          minStockLevel: item.minStockLevel || 2,
+          unitPrice: Number(item.unitPrice) || 0,
+          costPrice: Number(item.costPrice) || 0,
+          imageData: item.imageData || '',
+          notes: item.notes || '',
+          createdBy: item.createdBy || actor,
+          hasExistingDoc: Boolean((item as MergedShowroomStockItem).hasSavedStockDoc)
+        });
+      }
     }
   };
 
@@ -2068,7 +2169,10 @@ export function ShowroomTab({
                                   alt={item.productName}
                                 />
                                 <div className="min-w-0">
-                                  <div className="font-semibold text-slate-900 truncate max-w-[260px]">
+                                  <div
+                                    title={item.productName}
+                                    className="font-semibold text-slate-900 line-clamp-2 max-w-[280px]"
+                                  >
                                     {item.productName}
                                   </div>
                                   <div className="text-xs text-slate-500 truncate max-w-[260px]">
@@ -2549,18 +2653,48 @@ export function ShowroomTab({
                     Use a USB/Bluetooth QR scanner, phone camera, or type the unit QR code (e.g. SRK-RTS-XXXXXX-U001)
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => (cameraActive ? stopCamera() : startCameraScanner())}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
-                    cameraActive
-                      ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {cameraActive ? <CameraOff className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
-                  {cameraActive ? 'Close Camera' : 'Use Camera'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `${window.location.origin}/scan`;
+                      navigator.clipboard?.writeText(url).catch(() => {});
+                      setCopiedScannerLink(true);
+                      setTimeout(() => setCopiedScannerLink(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedScannerLink ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <ScanLine className="w-3.5 h-3.5 text-emerald-600" />
+                    )}
+                    {copiedScannerLink ? 'Scanner Link Copied' : 'Copy /scan Link'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.history.pushState({}, '', '/scan');
+                      window.dispatchEvent(new PopStateEvent('popstate'));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    Open Scanner App
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (cameraActive ? stopCamera() : startCameraScanner())}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                      cameraActive
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {cameraActive ? <CameraOff className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+                    {cameraActive ? 'Close Camera' : 'Use Camera'}
+                  </button>
+                </div>
               </div>
 
               {cameraActive && (
@@ -3257,6 +3391,7 @@ export function ShowroomTab({
         currentWeekKey={selectedAuditWeek}
         canManage={canManage}
         onGenerateNextQr={handleGenerateQrForProduct}
+        onDeleteQrUnit={handleDeleteQrUnit}
         onScanVerifyUnit={(qrCode) => {
           setScansSubView('unscanned');
           onSubTabChange('scans');

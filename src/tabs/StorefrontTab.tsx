@@ -845,10 +845,63 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
           </div>
         </div>
 
+        {/* Mobile Quick Category Strip (always visible on mobile & tablet) */}
+        <div className="lg:hidden border-t border-slate-100 bg-white px-3 py-2 overflow-x-auto">
+          <div className="flex items-center gap-2 min-w-max">
+            {[
+              'All',
+              'Ready to Ship',
+              'Office Studio',
+              'Homes',
+              'Educational & Institutional',
+              'Factories & Warehouses',
+              'Catalogues',
+              'Collection'
+            ].map((catName) => {
+              const isActive = selectedCategory === catName;
+              return (
+                <button
+                  key={catName}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory(catName);
+                    setSelectedProduct(null);
+                    setSearchQuery('');
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-red-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {catName}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Mobile Navigation Drawer */}
         {isMobileMenuOpen && (
-          <div className="lg:hidden bg-white border-b border-slate-200 px-4 py-4 space-y-4 shadow-xl">
+          <div className="lg:hidden bg-white border-b border-slate-200 px-4 py-4 space-y-4 shadow-xl max-h-[calc(100dvh-8.5rem)] overflow-y-auto overscroll-contain pb-8">
+            <div className="relative sm:hidden">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search modular furniture..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (e.target.value) {
+                    setSelectedProduct(null);
+                  }
+                }}
+                className="w-full bg-slate-100 border border-slate-200 text-slate-900 rounded-xl pl-9 pr-4 py-2 text-xs focus:outline-none focus:border-red-500 focus:bg-white"
+              />
+            </div>
             {[
+              { name: 'Ready to Ship' },
               {
                 name: 'Office Studio',
                 subItems: ["Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"]
@@ -865,7 +918,6 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                 name: 'Factories & Warehouses',
                 subItems: ["Racks", "Lockers", "Customize"]
               },
-              { name: 'Ready to Ship' },
               { name: 'Catalogues' },
               { name: 'Collection' }
             ].map(item => (
@@ -877,7 +929,11 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                     setSearchQuery('');
                     setIsMobileMenuOpen(false);
                   }}
-                  className="w-full text-left font-bold text-sm text-slate-800 uppercase tracking-wide py-1.5 hover:text-red-600 transition-colors"
+                  className={`w-full text-left font-bold text-sm uppercase tracking-wide py-1.5 transition-colors ${
+                    selectedCategory === item.name
+                      ? 'text-red-600'
+                      : 'text-slate-800 hover:text-red-600'
+                  }`}
                 >
                   {item.name}
                 </button>
@@ -892,7 +948,11 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                           setSearchQuery('');
                           setIsMobileMenuOpen(false);
                         }}
-                        className="block w-full text-left text-xs text-slate-600 hover:text-red-600 py-1 transition-colors"
+                        className={`block w-full text-left text-xs py-1 transition-colors ${
+                          selectedCategory === sub
+                            ? 'text-red-600 font-semibold'
+                            : 'text-slate-600 hover:text-red-600'
+                        }`}
                       >
                         {sub}
                       </button>
@@ -2474,11 +2534,8 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                         : baseCardPrice;
 
                       return (
-                        <motion.div 
+                        <div 
                           key={product.docId || product.id}
-                          initial={{ opacity: 0, y: 20 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ delay: i * 0.05 }}
                           className="bg-white rounded-xl overflow-hidden group border border-slate-200 hover:shadow-xl transition-all duration-300 flex flex-col cursor-pointer relative"
                           onClick={() => setSelectedProduct(product)}
                         >
@@ -2575,7 +2632,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                               </div>
                             </div>
                           </div>
-                        </motion.div>
+                        </div>
                       );
                     })}
                   </div>
@@ -2859,7 +2916,34 @@ function StorefrontProductImage({
 }) {
   const [src, setSrc] = useState<string | null>(customSrc || null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [isNearViewport, setIsNearViewport] = useState<boolean>(Boolean(customSrc));
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
   const lookupId = docId || productId;
+
+  useEffect(() => {
+    if (customSrc) {
+      setIsNearViewport(true);
+      return;
+    }
+    if (isNearViewport) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsNearViewport(true);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsNearViewport(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [customSrc, isNearViewport]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2869,6 +2953,8 @@ function StorefrontProductImage({
       setSrc(customSrc);
       return;
     }
+
+    if (!isNearViewport) return;
 
     const resolveImage = async () => {
       if (variantId) {
@@ -2910,7 +2996,7 @@ function StorefrontProductImage({
     return () => {
       cancelled = true;
     };
-  }, [lookupId, variantId, customSrc]);
+  }, [lookupId, variantId, customSrc, isNearViewport]);
 
   if (src && !loadFailed) {
     return (
@@ -2918,6 +3004,8 @@ function StorefrontProductImage({
         src={src}
         alt={productName}
         className={className}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setLoadFailed(true)}
       />
@@ -2925,7 +3013,10 @@ function StorefrontProductImage({
   }
   
   return (
-    <div className="w-full h-full bg-slate-100 flex flex-col items-center justify-center rounded-xl text-slate-300 gap-1.5">
+    <div
+      ref={containerRef}
+      className="w-full h-full bg-slate-100 flex flex-col items-center justify-center rounded-xl text-slate-300 gap-1.5"
+    >
       <ImageIcon className="w-8 h-8 opacity-60" />
       <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
         No Photo

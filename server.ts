@@ -50,20 +50,18 @@ function parseJsonOutput(text: string) {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-flash-latest'];
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 
-async function callGeminiWithRetry(params: { model?: string; input: any[]; config?: any }, maxRetries = 3) {
-  const initialModel = params.model || 'gemini-3.8-flash';
+async function callGeminiWithRetry(params: { model?: string; input: any[]; config?: any }, maxRounds = 2) {
+  const initialModel = params.model || PRIMARY_MODEL;
   const modelsToTry = [initialModel, ...FALLBACK_MODELS.filter(m => m !== initialModel)];
 
   let lastError: any = null;
 
-  for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
-    const currentModel = modelsToTry[mIdx];
-    let attempt = 0;
-
-    while (attempt < maxRetries) {
-      attempt++;
+  for (let round = 1; round <= maxRounds; round++) {
+    for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+      const currentModel = modelsToTry[mIdx];
       try {
         const timeoutPromise = new Promise((_, reject) => {
           setTimeout(() => reject(new Error("Gemini API request timed out after 90 seconds. Please try again.")), 90000);
@@ -102,40 +100,34 @@ async function callGeminiWithRetry(params: { model?: string; input: any[]; confi
       } catch (error: any) {
         lastError = error;
         const errMsg = ((error as any).message || "") + ((error as any).body || "");
-        console.warn(`[Gemini] Model ${currentModel} failed (attempt ${attempt}/${maxRetries}): ${errMsg.slice(0, 160)}`);
+        console.warn(`[Gemini] Model ${currentModel} failed (round ${round}/${maxRounds}): ${errMsg.slice(0, 200)}`);
 
-        // If rate limit, daily limit, quota, or 503 unavailable, try next fallback model immediately
-        if (
-          errMsg.includes('PerDay') || 
-          errMsg.includes('503') || 
-          errMsg.includes('429') || 
-          errMsg.includes('Quota exceeded') || 
-          errMsg.includes('too_many_requests') ||
-          errMsg.includes('not found') ||
-          errMsg.includes('404')
-        ) {
-          if (mIdx < modelsToTry.length - 1) {
-            console.log(`[Gemini] Switching to fallback model: ${modelsToTry[mIdx + 1]}`);
-            break; // Break inner while loop to move to next model in for loop
-          }
+        if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
+          throw new Error("Gemini API key is invalid or unauthorized. Please check your key in Settings > Secrets.");
         }
 
-        if (attempt >= maxRetries) {
-          break;
-        }
-
-        await sleep(1500 * attempt);
+        // Wait briefly before switching model or starting next retry round
+        await sleep(mIdx < modelsToTry.length - 1 ? 800 : 2000 * round);
       }
     }
   }
 
   const finalErrMsg = ((lastError as any)?.message || "") + ((lastError as any)?.body || "");
-  if (finalErrMsg.includes('PerDay')) {
+  if (
+    finalErrMsg.includes('PerDay') ||
+    finalErrMsg.includes('RESOURCE_EXHAUSTED') ||
+    finalErrMsg.includes('429') ||
+    finalErrMsg.includes('Quota exceeded')
+  ) {
     throw new Error(JSON.stringify({
       isRateLimit: true,
-      message: "Daily request limit reached for this session. You can continue filling details manually, or retry shortly.",
+      message: "AI extraction quota limit reached. Please retry in a moment, check your API key in Settings > Secrets, or continue entering details manually.",
       retryAfter: 0
     }));
+  }
+
+  if (finalErrMsg.includes('503') || finalErrMsg.includes('UNAVAILABLE') || finalErrMsg.includes('high demand')) {
+    throw new Error("AI quotation reader is temporarily busy. Please tap Retry Analysis in a few seconds, or fill in the order details manually.");
   }
 
   throw lastError || new Error("Failed to process request with AI.");
@@ -213,7 +205,7 @@ async function startServer() {
       `;
 
       const response = await callGeminiWithRetry({
-        model: 'gemini-3.8-flash',
+        model: PRIMARY_MODEL,
         config: {
           responseMimeType: "application/json"
         },
@@ -318,7 +310,7 @@ async function startServer() {
       `;
 
       const response = await callGeminiWithRetry({
-        model: 'gemini-3.8-flash',
+        model: PRIMARY_MODEL,
         config: {
           responseMimeType: "application/json"
         },
@@ -407,7 +399,7 @@ async function startServer() {
       `;
 
       const response = await callGeminiWithRetry({
-        model: 'gemini-3.8-flash',
+        model: PRIMARY_MODEL,
         config: {
           responseMimeType: "application/json"
         },
@@ -651,26 +643,14 @@ async function startServer() {
         return res.status(400).json({ error: "Product name is required" });
       }
       
-      const ai = getAI();
       const prompt = `Generate a short, compelling, and professional one-paragraph product description (maximum 3 sentences) for a product named "${productName}". Focus on its potential features and benefits. Do not use any markdown formatting.`;
-      
-      let response;
-      let retries = 3;
-      while (retries > 0) {
-        try {
-          response = await ai.models.generateContent({
-            model: "gemini-3.8-flash",
-            contents: prompt,
-          });
-          break;
-        } catch (e: any) {
-          retries--;
-          if (retries === 0) throw e;
-          await new Promise(resolve => setTimeout(resolve, 1000));
-        }
-      }
-      
-      res.json({ description: response.text });
+
+      const response = await callGeminiWithRetry({
+        model: PRIMARY_MODEL,
+        input: [{ type: 'text', text: prompt }]
+      });
+
+      res.json({ description: response.output_text });
     } catch (error) {
       console.error("Error generating description:", error);
       const errorMessage = error.message || "Failed to generate description";

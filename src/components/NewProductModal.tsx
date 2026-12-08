@@ -431,7 +431,7 @@ export function NewProductModal({
         );
         if (foundMain) {
           setSelectedMainCategory(foundMain[0]);
-          setFormData(prev => ({ ...prev, category: catToMatch }));
+          setFormData(prev => ({ ...prev, category: foundMain[1].length === 0 ? foundMain[0] : catToMatch }));
         } else {
           setSelectedMainCategory('Workstation');
           setFormData(prev => ({ ...prev, category: catToMatch }));
@@ -622,9 +622,12 @@ export function NewProductModal({
     
     try {
       const selectedVendor = vendors.find(v => v.id === formData.vendorId);
+      const hasSubCategories = (CATALOG_CATEGORIES[selectedMainCategory]?.length || 0) > 0;
       const finalCategory = customCategoryMode && customCategoryVal.trim() 
         ? customCategoryVal.trim() 
-        : (formData.category || selectedMainCategory || (isSittingSeries ? "Seating Series" : "Workstations"));
+        : (!hasSubCategories
+            ? selectedMainCategory
+            : (formData.category || selectedMainCategory || (isSittingSeries ? "Seating Series" : "Workstations")));
       
       const validImages = productImages.filter(img => typeof img === 'string' && img.trim().length > 0);
       const primaryImage = validImages[0] || undefined;
@@ -1132,7 +1135,7 @@ export function NewProductModal({
                     </div>
                   ) : (
                     <>
-                      <div className="space-y-1.5 md:col-span-1">
+                      <div className={`space-y-1.5 ${(CATALOG_CATEGORIES[selectedMainCategory]?.length || 0) > 0 ? 'md:col-span-1' : 'md:col-span-2'}`}>
                         <div className="flex items-center justify-between">
                           <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Main Category</label>
                           <button
@@ -1164,20 +1167,22 @@ export function NewProductModal({
                         </select>
                       </div>
 
-                      <div className="space-y-1.5 md:col-span-1">
-                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Sub Category / Type</label>
-                        <select 
-                          name="category"
-                          value={formData.category}
-                          onChange={handleChange}
-                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium"
-                          required
-                        >
-                          {selectedMainCategory && CATALOG_CATEGORIES[selectedMainCategory]?.map(sub => (
-                            <option key={sub} value={sub}>{sub}</option>
-                          ))}
-                        </select>
-                      </div>
+                      {(CATALOG_CATEGORIES[selectedMainCategory]?.length || 0) > 0 && (
+                        <div className="space-y-1.5 md:col-span-1">
+                          <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Sub Category / Type</label>
+                          <select 
+                            name="category"
+                            value={formData.category}
+                            onChange={handleChange}
+                            className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium"
+                            required
+                          >
+                            {CATALOG_CATEGORIES[selectedMainCategory].map(sub => (
+                              <option key={sub} value={sub}>{sub}</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </>
                   )}
 

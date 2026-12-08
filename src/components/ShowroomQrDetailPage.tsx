@@ -48,6 +48,7 @@ interface ShowroomQrDetailPageProps {
   auditWeek?: string;
   autoVerifyOnOpen?: boolean;
   isOverlay?: boolean;
+  backLabel?: string;
   stockItems?: ShowroomStockItem[];
   catalogProducts?: Product[];
   onClose?: () => void;
@@ -77,6 +78,7 @@ export function ShowroomQrDetailPage({
   auditWeek,
   autoVerifyOnOpen = false,
   isOverlay = false,
+  backLabel,
   stockItems,
   catalogProducts,
   onClose,
@@ -286,6 +288,12 @@ export function ShowroomQrDetailPage({
     };
   }, [qrCode, targetWeek, autoVerifyOnOpen]);
 
+  const productName =
+    String(catalogProduct?.name || catalogProduct?.productName || '').trim() ||
+    stockItem?.productName ||
+    unit?.productName ||
+    'Showroom Product';
+
   // Render scannable URL QR code for this unit
   useEffect(() => {
     const code = unit?.qrCode || displayQrCode;
@@ -293,7 +301,7 @@ export function ShowroomQrDetailPage({
     let cancelled = false;
     const scanUrl = buildShowroomQrScanUrl(code, {
       productId: unit?.productId || stockItem?.productId,
-      productName: stockItem?.productName || unit?.productName,
+      productName,
       unitPrice: Number(stockItem?.unitPrice ?? unit?.unitPrice) || 0,
       floorZone: stockItem?.floorZone || unit?.floorZone,
       category: stockItem?.category || unit?.category
@@ -313,14 +321,7 @@ export function ShowroomQrDetailPage({
     return () => {
       cancelled = true;
     };
-  }, [unit?.qrCode, unit?.productId, unit?.productName, unit?.unitPrice, unit?.floorZone, unit?.category, stockItem?.productId, stockItem?.productName, stockItem?.unitPrice, stockItem?.floorZone, stockItem?.category, qrCode]);
-
-  const productName =
-    stockItem?.productName ||
-    unit?.productName ||
-    catalogProduct?.name ||
-    catalogProduct?.productName ||
-    'Showroom Product';
+  }, [unit?.qrCode, unit?.productId, productName, unit?.unitPrice, unit?.floorZone, unit?.category, stockItem?.productId, stockItem?.unitPrice, stockItem?.floorZone, stockItem?.category, qrCode]);
 
   const productCategory =
     stockItem?.category ||
@@ -685,7 +686,7 @@ export function ShowroomQrDetailPage({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
-                Back to Scans
+                {backLabel || 'Back to Scans'}
               </button>
             ) : (
               <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">

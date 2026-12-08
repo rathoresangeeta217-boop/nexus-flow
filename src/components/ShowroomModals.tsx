@@ -1254,6 +1254,7 @@ export function ShowroomTagModal({
   currentWeekKey,
   canManage,
   onGenerateNextQr,
+  onDeleteQrUnit,
   onScanVerifyUnit,
   onClose
 }: {
@@ -1263,12 +1264,15 @@ export function ShowroomTagModal({
   currentWeekKey: string;
   canManage: boolean;
   onGenerateNextQr: (item: ShowroomStockItem) => Promise<ShowroomQrUnit | null>;
+  onDeleteQrUnit?: (unit: ShowroomQrUnit, item: ShowroomStockItem) => Promise<void>;
   onScanVerifyUnit?: (qrCode: string) => void;
   onClose: () => void;
 }) {
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(activeUnitId || null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [generating, setGenerating] = useState(false);
+  const [deletingUnitId, setDeletingUnitId] = useState<string | null>(null);
+  const [confirmDeleteUnitId, setConfirmDeleteUnitId] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -1348,6 +1352,25 @@ export function ShowroomTagModal({
     }
   };
 
+  const handleConfirmDeleteUnit = async (unit: ShowroomQrUnit) => {
+    if (!canManage || !onDeleteQrUnit || deletingUnitId) return;
+    const uid = unit.docId || unit.id;
+    setDeletingUnitId(uid);
+    setGenerateError(null);
+    try {
+      await onDeleteQrUnit(unit, item);
+      setConfirmDeleteUnitId(null);
+      if (selectedUnitId === uid) {
+        const remaining = sortedUnits.filter((u) => (u.docId || u.id) !== uid);
+        setSelectedUnitId(remaining[0] ? remaining[0].docId || remaining[0].id : null);
+      }
+    } catch (err: any) {
+      setGenerateError(err?.message || 'Failed to delete QR code. Please try again.');
+    } finally {
+      setDeletingUnitId(null);
+    }
+  };
+
   const handleCopy = async () => {
     if (!activeUnit?.qrCode) return;
     try {
@@ -1363,7 +1386,7 @@ export function ShowroomTagModal({
     if (!activeUnit || !qrDataUrl) return;
     const canvas = document.createElement('canvas');
     canvas.width = 520;
-    canvas.height = 660;
+    canvas.height = 540;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -1375,64 +1398,75 @@ export function ShowroomTagModal({
     ctx.lineWidth = 3;
     ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
 
-    // Header band
+    // Product Name (wrapped up to 2 clean lines)
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(14, 14, canvas.width - 28, 64);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 20px sans-serif';
+    ctx.font = 'bold 24px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('SRK MODULAR FURNITURE CO.', canvas.width / 2, 46);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '13px sans-serif';
-    ctx.fillText(`SHOWROOM UNIT TAG · UNIT #${activeUnit.unitNumber}`, canvas.width / 2, 66);
+    const maxTitleWidth = canvas.width - 72;
+    const rawName = (item.productName || '').trim();
+    const words = rawName.split(/\s+/).filter(Boolean);
+    const titleLines: string[] = [];
+    let currentLine = '';
+    let truncated = false;
 
-    // Product name
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 22px sans-serif';
-    const title =
-      item.productName.length > 34
-        ? `${item.productName.slice(0, 33)}…`
-        : item.productName;
-    ctx.fillText(title, canvas.width / 2, 114);
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i];
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxTitleWidth) {
+        currentLine = candidate;
+      } else if (titleLines.length === 0) {
+        if (currentLine) {
+          titleLines.push(currentLine);
+          currentLine = word;
+        } else {
+          titleLines.push(word);
+          currentLine = '';
+        }
+      } else {
+        truncated = true;
+        break;
+      }
+    }
+    if (currentLine) {
+      titleLines.push(currentLine);
+    }
 
-    // Floor zone & category
-    ctx.fillStyle = '#475569';
-    ctx.font = '15px sans-serif';
-    ctx.fillText(`${item.category}  •  ${item.floorZone}`, canvas.width / 2, 140);
+    for (let i = 0; i < titleLines.length; i++) {
+      const needsEllipsis =
+        (i === titleLines.length - 1 && truncated) ||
+        ctx.measureText(titleLines[i]).width > maxTitleWidth;
+      if (needsEllipsis) {
+        let text = titleLines[i];
+        while (text.length > 1 && ctx.measureText(`${text}…`).width > maxTitleWidth) {
+          text = text.slice(0, -1);
+        }
+        titleLines[i] = `${text}…`;
+      }
+    }
 
-    // Price
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 28px monospace';
-    ctx.fillText(
-      `Rs. ${Number(item.unitPrice || 0).toLocaleString('en-IN')}`,
-      canvas.width / 2,
-      182
-    );
+    if (titleLines.length <= 1) {
+      ctx.fillText(titleLines[0] || rawName, canvas.width / 2, 68);
+    } else {
+      ctx.fillText(titleLines[0], canvas.width / 2, 56);
+      ctx.fillText(titleLines[1], canvas.width / 2, 86);
+    }
 
     const img = new Image();
     img.onload = () => {
-      const qrSize = 310;
+      const qrSize = 340;
       const qrX = (canvas.width - qrSize) / 2;
-      const qrY = 204;
+      const qrY = 106;
       ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
 
-      // QR Code string
+      // Code Number
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 22px monospace';
-      ctx.fillText(activeUnit.qrCode, canvas.width / 2, 550);
-
-      ctx.fillStyle = '#64748b';
-      ctx.font = '13px sans-serif';
-      ctx.fillText(
-        'Weekly Sales Scan = Verify Available (No Qty Added)',
-        canvas.width / 2,
-        584
-      );
-      ctx.fillText(
-        `SKU: ${item.sku}  |  Generated: ${new Date(activeUnit.generatedAt || Date.now()).toLocaleDateString('en-IN')}`,
-        canvas.width / 2,
-        610
-      );
+      let codeFontSize = 24;
+      ctx.font = `bold ${codeFontSize}px monospace`;
+      while (codeFontSize > 16 && ctx.measureText(activeUnit.qrCode).width > canvas.width - 64) {
+        codeFontSize -= 2;
+        ctx.font = `bold ${codeFontSize}px monospace`;
+      }
+      ctx.fillText(activeUnit.qrCode, canvas.width / 2, 492);
 
       const link = document.createElement('a');
       link.download = `QR-${activeUnit.qrCode}.png`;
@@ -1518,82 +1552,26 @@ export function ShowroomTagModal({
                 </div>
               ) : (
                 <>
-                  <div className="border border-slate-300 rounded-xl p-5 bg-white space-y-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold tracking-wide text-slate-500">
-                          SRK MODULAR FURNITURE CO.
-                        </div>
-                        <h4 className="text-base font-bold text-slate-900 mt-0.5 leading-snug">
-                          {item.productName}
-                        </h4>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Unit #{activeUnit.unitNumber} · {item.floorZone}
-                        </p>
-                      </div>
-                      {item.imageData ? (
-                        <img
-                          src={item.imageData}
-                          alt={item.productName}
-                          referrerPolicy="no-referrer"
-                          className="w-12 h-12 rounded-md border border-slate-200 object-contain p-0.5 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-12 h-12 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 shrink-0">
-                          <ImageIcon className="w-5 h-5" />
-                        </div>
-                      )}
-                    </div>
+                  <div className="border border-slate-300 rounded-xl p-6 bg-white flex flex-col items-center text-center space-y-4">
+                    <h4 className="text-base font-bold text-slate-900 leading-snug">
+                      {item.productName}
+                    </h4>
 
-                    <div className="pt-2.5 border-t border-slate-200 flex items-baseline justify-between">
-                      <div>
-                        <span className="text-xs text-slate-500 block">Showroom Price</span>
-                        <span className="text-xl font-mono font-bold text-slate-900 tabular-nums">
-                          {Number(item.unitPrice || 0) > 0
-                            ? `₹${Number(item.unitPrice).toLocaleString('en-IN')}`
-                            : 'Custom'}
-                        </span>
+                    {qrDataUrl ? (
+                      <img
+                        src={qrDataUrl}
+                        alt={`QR code for ${activeUnit.qrCode}`}
+                        className="w-56 h-56 object-contain bg-white"
+                      />
+                    ) : (
+                      <div className="w-56 h-56 bg-slate-50 rounded-lg flex items-center justify-center text-xs text-slate-400">
+                        Rendering QR...
                       </div>
-                      <div className="text-right">
-                        <span className="text-xs text-slate-500 block">Weekly Status</span>
-                        {activeUnit.status === 'sold' ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700">
-                            <Tag className="w-3.5 h-3.5" />
-                            Confirmed Sold
-                          </span>
-                        ) : activeUnit.lastScannedWeek === currentWeekKey ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Verified Available ({currentWeekKey})
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700">
-                            <Clock className="w-3.5 h-3.5" />
-                            Not Scanned ({currentWeekKey})
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    )}
 
-                    <div className="pt-3 border-t border-slate-200 flex flex-col items-center">
-                      {qrDataUrl ? (
-                        <img
-                          src={qrDataUrl}
-                          alt={`QR code for ${activeUnit.qrCode}`}
-                          className="w-52 h-52 object-contain border border-slate-100 rounded-lg p-1 bg-white"
-                        />
-                      ) : (
-                        <div className="w-52 h-52 bg-slate-50 rounded-lg flex items-center justify-center text-xs text-slate-400">
-                          Rendering QR...
-                        </div>
-                      )}
-                      <span className="text-sm font-mono font-bold tracking-wider text-slate-900 mt-2">
-                        {activeUnit.qrCode}
-                      </span>
-                      <span className="text-[11px] text-slate-500 mt-0.5 text-center">
-                        Scan with phone camera to open full product details & verify availability
-                      </span>
-                    </div>
+                    <span className="text-base font-mono font-bold tracking-wider text-slate-900">
+                      {activeUnit.qrCode}
+                    </span>
                   </div>
 
                   {/* Action Buttons */}
@@ -1633,6 +1611,42 @@ export function ShowroomTagModal({
                       </button>
                     )}
                   </div>
+
+                  {canManage && onDeleteQrUnit && (
+                    confirmDeleteUnitId === (activeUnit.docId || activeUnit.id) ? (
+                      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-rose-200 bg-rose-50 text-xs">
+                        <span className="font-medium text-rose-800 truncate">
+                          Delete Unit #{activeUnit.unitNumber} ({activeUnit.qrCode})?
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={deletingUnitId === (activeUnit.docId || activeUnit.id)}
+                            onClick={() => handleConfirmDeleteUnit(activeUnit)}
+                            className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            {deletingUnitId === (activeUnit.docId || activeUnit.id) ? 'Deleting...' : 'Confirm Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUnitId(null)}
+                            className="px-2.5 py-1 rounded-md bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteUnitId(activeUnit.docId || activeUnit.id)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete QR Code (Unit #{activeUnit.unitNumber})
+                      </button>
+                    )
+                  )}
                 </>
               )}
             </div>
@@ -1683,16 +1697,23 @@ export function ShowroomTagModal({
                       const isSelected = activeUnit && (activeUnit.docId || activeUnit.id) === uid;
                       const isVerifiedThisWeek =
                         u.status === 'available' && u.lastScannedWeek === currentWeekKey;
+                      const isConfirming = confirmDeleteUnitId === uid;
+                      const isDeleting = deletingUnitId === uid;
                       return (
-                        <button
+                        <div
                           key={uid}
-                          type="button"
-                          onClick={() => setSelectedUnitId(uid)}
-                          className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors ${
                             isSelected ? 'bg-indigo-50/80' : 'hover:bg-slate-50'
                           }`}
                         >
-                          <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedUnitId(uid);
+                              setConfirmDeleteUnitId(null);
+                            }}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
                             <div className="text-xs font-mono font-bold text-slate-900 truncate">
                               Unit #{u.unitNumber} · {u.qrCode}
                             </div>
@@ -1703,23 +1724,57 @@ export function ShowroomTagModal({
                                 ? `Scanned by ${u.lastScannedBy || 'Staff'}`
                                 : 'Not scanned this week'}
                             </div>
-                          </div>
-                          <span
-                            className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                              u.status === 'sold'
-                                ? 'text-rose-700'
-                                : isVerifiedThisWeek
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                            }`}
-                          >
-                            {u.status === 'sold'
-                              ? 'Sold'
-                              : isVerifiedThisWeek
-                              ? 'Available'
-                              : 'Unscanned'}
-                          </span>
-                        </button>
+                          </button>
+
+                          {isConfirming && canManage && onDeleteQrUnit ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => handleConfirmDeleteUnit(u)}
+                                className="px-2 py-1 text-[11px] font-semibold rounded bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white cursor-pointer whitespace-nowrap"
+                              >
+                                {isDeleting ? '...' : 'Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUnitId(null)}
+                                className="px-2 py-1 text-[11px] font-semibold rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer whitespace-nowrap"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`text-[11px] font-semibold whitespace-nowrap ${
+                                  u.status === 'sold'
+                                    ? 'text-rose-700'
+                                    : isVerifiedThisWeek
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                {u.status === 'sold'
+                                  ? 'Sold'
+                                  : isVerifiedThisWeek
+                                  ? 'Available'
+                                  : 'Unscanned'}
+                              </span>
+                              {canManage && onDeleteQrUnit && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUnitId(uid)}
+                                  title={`Delete QR ${u.qrCode}`}
+                                  aria-label={`Delete QR ${u.qrCode}`}
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

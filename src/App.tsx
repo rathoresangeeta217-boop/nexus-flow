@@ -20,6 +20,7 @@ import { InventoryTab } from './tabs/InventoryTab';
 import { TabName, ShowroomSubTab } from './types';
 import { AdminApprovalView } from './components/AdminApprovalView';
 import { ShowroomQrDetailPage } from './components/ShowroomQrDetailPage';
+import { ScannerOnlyApp } from './components/ScannerOnlyApp';
 import { useAuth } from './contexts/AuthContext';
 import { AuthView } from './components/AuthView';
 import { UsersTab } from './tabs/UsersTab';
@@ -27,6 +28,7 @@ import { subscribeToOrders, Order } from './lib/orders';
 
 const isAdminLoginUrl = (pathname: string) => /^\/adminlogin\/?$/i.test(pathname);
 const isAdminPanelUrl = (pathname: string) => /^\/admin(\/|$)/i.test(pathname) && !isAdminLoginUrl(pathname);
+const isScannerOnlyUrl = (pathname: string) => /^\/(scan|scanner)\/?$/i.test(pathname);
 
 export default function App() {
   const { user, profile, loading, isAdminSession, markAdminLoginSession } = useAuth();
@@ -100,9 +102,10 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
 
   useEffect(() => {
+    if (isScannerOnlyUrl(currentPath)) return;
     const unsubscribe = subscribeToOrders(setOrders);
     return () => unsubscribe();
-  }, []);
+  }, [currentPath]);
   
 
   useEffect(() => {
@@ -147,6 +150,10 @@ export default function App() {
         <span className="text-xs text-slate-400 mt-1">Starting showroom visualizer...</span>
       </div>
     );
+  }
+
+  if (isScannerOnlyUrl(currentPath)) {
+    return <ScannerOnlyApp />;
   }
 
   if (scannedQrCode) {

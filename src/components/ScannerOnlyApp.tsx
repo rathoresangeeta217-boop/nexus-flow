@@ -1,0 +1,1376 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import jsQR from 'jsqr';
+import {
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  Clock,
+  Download,
+  Flashlight,
+  FlashlightOff,
+  ImagePlus,
+  Loader2,
+  MapPin,
+  Package,
+  RefreshCw,
+  ScanLine,
+  Volume2,
+  VolumeX,
+  WifiOff,
+  X,
+  AlertCircle,
+  ExternalLink,
+  User,
+} from 'lucide-react';
+import {
+  SHOWROOM_FLOOR_ZONES,
+  ShowroomQrUnit,
+  ShowroomStockItem,
+  buildReadyToShipSku,
+  buildUnitQrCode,
+  createShowroomQrUnit,
+  extractQrCodeFromScan,
+  fetchShowroomQrFullDetails,
+  findMatchingStockOrCatalogForQr,
+  getIsoWeekKey,
+  getWeekDateRangeLabel,
+  parseUnitQrCode,
+  recordShowroomScan,
+  subscribeToShowroomQrUnits,
+  subscribeToShowroomStock,
+  updateShowroomQrUnit,
+  upsertShowroomStockItem,
+} from '../lib/showroom';
+import { Product, isReadyToShipProduct, parsePriceNumber, subscribeToProducts } from '../lib/products';
+import { useAuth } from '../contexts/AuthContext';
+import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { ShowroomQrDetailPage } from './ShowroomQrDetailPage';
+
+interface SessionScanEntry {
+  id: string;
+  qrCode: string;
+  productName: string;
+  floorZone: string;
+  unitNumber: number;
+  status: 'verified' | 'found' | 'not_found' | 'sold';
+  timestamp: string;
+}
+
+interface ScannedMatchState {
+  status: 'found' | 'not_found';
+  rawCode: string;
+  normalizedCode: string;
+  unit: ShowroomQrUnit | null;
+  stockItem: ShowroomStockItem | null;
+  catalogProduct: Product | null;
+  errorMessage?: string;
+}
+
+const SESSION_SCANS_KEY = 'srk_scanner_only_session_v1';
+const SCANNER_ACTOR_KEY = 'srk_scanner_only_actor_v1';
+
+function playScanBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1180, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.13);
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 200);
+  } catch {
+    // ignore audio errors
+  }
+}
+
+export function ScannerOnlyApp() {
+  const { profile } = useAuth();
+  const isOnline = useOnlineStatus();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  const currentWeekKey = useMemo(() => getIsoWeekKey(), []);
+  const currentWeekRange = useMemo(() => getWeekDateRangeLabel(currentWeekKey), [currentWeekKey]);
+
+  const [stockItems, setStockItems] = useState<ShowroomStockItem[]>([]);
+  const [qrUnits, setQrUnits] = useState<ShowroomQrUnit[]>([]);
+  const [catalogProducts, setCatalogProducts] = useState<Product[]>([]);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [cameraError, setCameraError] = useState<string>('');
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  const [manualCode, setManualCode] = useState('');
+  const [isLookingUp, setIsLookingUp] = useState(false);
+  const [scanResult, setScanResult] = useState<ScannedMatchState | null>(null);
+  const [selectedFloorZone, setSelectedFloorZone] = useState<string>(SHOWROOM_FLOOR_ZONES[0]);
+  const [completingStocking, setCompletingStocking] = useState(false);
+  const [stockingDoneMessage, setStockingDoneMessage] = useState<string>('');
+  const [stockingError, setStockingError] = useState<string>('');
+  const [fullDetailCode, setFullDetailCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qr = params.get('qr');
+      return qr ? window.location.href : null;
+    } catch {
+      return null;
+    }
+  });
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  const [scannerActor, setScannerActor] = useState<string>(() => {
+    try {
+      return localStorage.getItem(SCANNER_ACTOR_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const [sessionScans, setSessionScans] = useState<SessionScanEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(SESSION_SCANS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const lastDecodedRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
+  const handleScanRef = useRef<(raw: string) => Promise<void>>(async () => {});
+
+  // Set page title for Scanner App
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = 'SRK QR Scanner';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
+  // Subscribe to showroom stock, QR units, and catalog products (fast local + live sync)
+  useEffect(() => {
+    const unsubStock = subscribeToShowroomStock(setStockItems);
+    const unsubUnits = subscribeToShowroomQrUnits(setQrUnits);
+    const unsubProducts = subscribeToProducts(setCatalogProducts);
+    return () => {
+      unsubStock();
+      unsubUnits();
+      unsubProducts();
+    };
+  }, []);
+
+  // Persist session scans & actor name
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION_SCANS_KEY, JSON.stringify(sessionScans.slice(0, 30)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sessionScans]);
+
+  useEffect(() => {
+    try {
+      if (scannerActor.trim()) {
+        localStorage.setItem(SCANNER_ACTOR_KEY, scannerActor.trim());
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [scannerActor]);
+
+  const effectiveActor = useMemo(() => {
+    if (scannerActor.trim()) return scannerActor.trim();
+    if (profile?.displayName) return profile.displayName;
+    if (profile?.email) return profile.email;
+    return 'Showroom Staff';
+  }, [scannerActor, profile]);
+
+  const mergedStockItems = useMemo(() => {
+    const catalogById = new Map<string, Product>();
+    const catalogBySku = new Map<string, Product>();
+    for (const p of catalogProducts) {
+      if (!p) continue;
+      if (p.docId) {
+        catalogById.set(p.docId.toUpperCase(), p);
+        catalogBySku.set(buildReadyToShipSku(p.docId).toUpperCase(), p);
+      }
+      if (p.id) {
+        catalogById.set(p.id.toUpperCase(), p);
+        catalogBySku.set(buildReadyToShipSku(p.id).toUpperCase(), p);
+      }
+    }
+
+    const byKey = new Map<string, ShowroomStockItem>();
+    for (const s of stockItems) {
+      const linked =
+        (s.productId ? catalogById.get(s.productId.toUpperCase()) : undefined) ||
+        (s.sku ? catalogBySku.get(s.sku.toUpperCase()) : undefined);
+      const liveTitle = String(linked?.name || linked?.productName || '').trim();
+      const synced = liveTitle ? { ...s, productName: liveTitle } : s;
+      byKey.set((synced.productId || synced.sku || synced.docId || synced.id).toUpperCase(), synced);
+    }
+    const rtsCatalog = catalogProducts.filter((p) => p && !p.customizedProjectId && isReadyToShipProduct(p));
+    for (const prod of rtsCatalog) {
+      const pid = prod.docId || prod.id;
+      const sku = buildReadyToShipSku(pid);
+      if (byKey.has(pid.toUpperCase()) || byKey.has(sku.toUpperCase())) continue;
+      byKey.set(pid.toUpperCase(), {
+        id: `rts_${pid}`,
+        docId: `rts_${pid}`,
+        productId: pid,
+        productName: prod.name || prod.productName || 'Untitled Product',
+        sku,
+        category: prod.category || prod.details?.category || 'Ready to Ship',
+        floorZone: SHOWROOM_FLOOR_ZONES[0],
+        dimensions: prod.specification || '',
+        finishColor: '',
+        unitPrice:
+          prod.salesRate ||
+          parsePriceNumber(prod.price || prod.details?.perUnitPrice || prod.details?.totalUnitPrice) ||
+          0,
+        quantity: 0,
+        minStockLevel: 2,
+        status: 'out_of_stock',
+        imageData: prod.productImageData || prod.thumbnailData || prod.images?.[0] || '',
+        notes: prod.description || '',
+      });
+    }
+    return Array.from(byKey.values());
+  }, [stockItems, catalogProducts]);
+
+  const stopCamera = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+    setCameraStarting(false);
+    setTorchOn(false);
+    setTorchSupported(false);
+  }, []);
+
+  const pushSessionLog = useCallback((entry: Omit<SessionScanEntry, 'id' | 'timestamp'>) => {
+    setSessionScans((prev) => [
+      {
+        ...entry,
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+      },
+      ...prev.slice(0, 29),
+    ]);
+  }, []);
+
+  const handleDecodedQr = useCallback(
+    async (rawInput: string) => {
+      const trimmed = String(rawInput || '').trim();
+      if (!trimmed) return;
+
+      const normalized = extractQrCodeFromScan(trimmed);
+
+      stopCamera();
+      setStockingDoneMessage('');
+      setStockingError('');
+
+      if (soundEnabled) playScanBeep();
+      try {
+        if (navigator.vibrate) navigator.vibrate(60);
+      } catch {
+        // ignore vibration errors
+      }
+
+      // If scanned QR is a direct product/web URL without a showroom ?qr= code, redirect directly to it
+      if (/^https?:\/\//i.test(trimmed)) {
+        try {
+          const parsedUrl = new URL(trimmed);
+          const hasQrParam = Boolean(parsedUrl.searchParams.get('qr'));
+          if (!hasQrParam && !/^SRK-/i.test(normalized)) {
+            window.location.assign(trimmed);
+            return;
+          }
+        } catch {
+          // fall through to showroom QR handling
+        }
+      }
+
+      if (!normalized) return;
+
+      // Resolve any instant local match for the Recent Scans log without delaying redirect
+      const parsed = parseUnitQrCode(trimmed);
+      const matchedUnit =
+        qrUnits.find((u) => u.qrCode.toUpperCase() === normalized) ||
+        (parsed ? qrUnits.find((u) => u.qrCode.toUpperCase() === parsed.qrCode) : undefined) ||
+        null;
+
+      const catalogMatch = matchedUnit
+        ? null
+        : findMatchingStockOrCatalogForQr(trimmed, mergedStockItems, catalogProducts);
+
+      const matchedStock = matchedUnit
+        ? mergedStockItems.find(
+            (s) =>
+              (s.docId || s.id) === matchedUnit.stockDocId ||
+              s.sku.toUpperCase() === matchedUnit.productSku.toUpperCase() ||
+              (matchedUnit.productId && s.productId === matchedUnit.productId)
+          ) || null
+        : catalogMatch?.stockItem || null;
+
+      const matchedCatalog = matchedUnit
+        ? catalogProducts.find(
+            (p) =>
+              (matchedUnit.productId &&
+                (p.docId === matchedUnit.productId || p.id === matchedUnit.productId)) ||
+              (p.docId && buildReadyToShipSku(p.docId).toUpperCase() === matchedUnit.productSku.toUpperCase())
+          ) || null
+        : catalogMatch?.catalogProduct || null;
+
+      const resolvedProductName =
+        String(matchedCatalog?.name || matchedCatalog?.productName || '').trim() ||
+        matchedStock?.productName ||
+        matchedUnit?.productName ||
+        catalogMatch?.meta?.productName ||
+        normalized;
+      const resolvedZone =
+        matchedStock?.floorZone ||
+        matchedUnit?.floorZone ||
+        catalogMatch?.meta?.floorZone ||
+        SHOWROOM_FLOOR_ZONES[0];
+
+      pushSessionLog({
+        qrCode: matchedUnit?.qrCode || normalized,
+        productName: resolvedProductName,
+        floorZone: resolvedZone,
+        unitNumber: matchedUnit?.unitNumber || parsed?.unitNumber || 1,
+        status:
+          matchedUnit?.status === 'sold'
+            ? 'sold'
+            : matchedUnit?.lastScannedWeek === currentWeekKey
+            ? 'verified'
+            : 'found',
+      });
+
+      setManualCode('');
+      setScanResult(null);
+
+      // Push /scan?qr=... so hardware/browser Back returns directly to the live camera
+      if (typeof window !== 'undefined') {
+        try {
+          const nextUrl = `/scan?qr=${encodeURIComponent(normalized)}`;
+          if (window.location.pathname + window.location.search !== nextUrl) {
+            window.history.pushState({ qr: trimmed }, '', nextUrl);
+          }
+        } catch {
+          // ignore history errors
+        }
+      }
+
+      // Immediately redirect straight to the Product Page
+      setFullDetailCode(trimmed);
+    },
+    [
+      stopCamera,
+      soundEnabled,
+      qrUnits,
+      mergedStockItems,
+      catalogProducts,
+      currentWeekKey,
+      pushSessionLog,
+    ]
+  );
+
+  handleScanRef.current = handleDecodedQr;
+
+  const startCamera = useCallback(
+    async (requestedFacing?: 'environment' | 'user') => {
+      const targetFacing = requestedFacing || facingMode;
+      stopCamera();
+      setCameraError('');
+      setCameraStarting(true);
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraStarting(false);
+        setCameraError('Camera is unavailable in this browser. Use "Scan Photo" or type the QR code below.');
+        return;
+      }
+
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+
+        streamRef.current = stream;
+        setCameraActive(true);
+        setCameraStarting(false);
+
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
+          setTorchSupported(Boolean(caps?.torch));
+        } else {
+          setTorchSupported(false);
+        }
+
+        let attachAttempts = 0;
+        const attachAndDecode = () => {
+          if (!streamRef.current) return;
+          const video = videoRef.current;
+          if (!video) {
+            if (attachAttempts < 20) {
+              attachAttempts += 1;
+              requestAnimationFrame(attachAndDecode);
+            }
+            return;
+          }
+          video.setAttribute('playsinline', 'true');
+          video.muted = true;
+          video.srcObject = stream;
+          video.play().catch(() => {});
+
+          const BarcodeDetectorCtor = (window as unknown as { BarcodeDetector?: any }).BarcodeDetector;
+          let nativeDetector: any = null;
+          if (BarcodeDetectorCtor) {
+            try {
+              nativeDetector = new BarcodeDetectorCtor({
+                formats: ['qr_code', 'code_128', 'code_39'],
+              });
+            } catch {
+              nativeDetector = null;
+            }
+          }
+
+          let lastFrameTime = 0;
+
+          const tick = async (timestamp: number) => {
+            if (!streamRef.current) return;
+            const v = videoRef.current;
+
+            if (v && v.readyState >= 2 && v.videoWidth > 0 && timestamp - lastFrameTime >= 120) {
+              lastFrameTime = timestamp;
+              let decodedText = '';
+
+              // 1. Try native BarcodeDetector first when supported
+              if (nativeDetector) {
+                try {
+                  const found = await nativeDetector.detect(v);
+                  if (found && found.length > 0 && found[0].rawValue) {
+                    decodedText = String(found[0].rawValue).trim();
+                  }
+                } catch {
+                  // fall through to jsQR
+                }
+              }
+
+              // 2. Universal jsQR fallback (iOS Safari, Firefox, WebViews, desktop)
+              if (!decodedText) {
+                try {
+                  const canvas = canvasRef.current || document.createElement('canvas');
+                  canvasRef.current = canvas;
+                  const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+                  const w = Math.max(1, Math.round(v.videoWidth * scale));
+                  const h = Math.max(1, Math.round(v.videoHeight * scale));
+                  if (canvas.width !== w || canvas.height !== h) {
+                    canvas.width = w;
+                    canvas.height = h;
+                  }
+                  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                  if (ctx) {
+                    ctx.drawImage(v, 0, 0, w, h);
+                    const imgData = ctx.getImageData(0, 0, w, h);
+                    const result = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+                    if (result?.data) {
+                      decodedText = result.data.trim();
+                    }
+                  }
+                } catch {
+                  // ignore frame decode error
+                }
+              }
+
+              if (decodedText) {
+                const now = Date.now();
+                if (
+                  decodedText !== lastDecodedRef.current.code ||
+                  now - lastDecodedRef.current.time > 2500
+                ) {
+                  lastDecodedRef.current = { code: decodedText, time: now };
+                  await handleScanRef.current(decodedText);
+                  return;
+                }
+              }
+            }
+
+            if (streamRef.current) {
+              rafRef.current = requestAnimationFrame(tick);
+            }
+          };
+
+          rafRef.current = requestAnimationFrame(tick);
+        };
+
+        requestAnimationFrame(attachAndDecode);
+      } catch (err: any) {
+        setCameraStarting(false);
+        setCameraActive(false);
+        setCameraError(
+          err?.name === 'NotAllowedError'
+            ? 'Camera permission was blocked. Allow camera access or tap "Scan Photo" below.'
+            : 'Unable to open camera. You can still use "Scan Photo" or type the QR code below.'
+        );
+      }
+    },
+    [facingMode, stopCamera]
+  );
+
+  // Keep camera automatically ON and ready to scan whenever on the scanner screen
+  useEffect(() => {
+    if (fullDetailCode) {
+      stopCamera();
+      return;
+    }
+    void startCamera(facingMode);
+    return () => {
+      stopCamera();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullDetailCode]);
+
+  // Resume camera automatically when returning to the app tab/window on mobile
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && !fullDetailCode && !streamRef.current) {
+        void startCamera(facingMode);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [fullDetailCode, facingMode, startCamera]);
+
+  // Sync hardware/browser Back button between Product Page and live Scanner
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const qr = params.get('qr');
+      if (qr) {
+        setFullDetailCode(window.location.href);
+      } else {
+        lastDecodedRef.current = { code: '', time: 0 };
+        setFullDetailCode(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleToggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track) return;
+    try {
+      const next = !torchOn;
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+    }
+  };
+
+  const handleFlipCamera = () => {
+    const next = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(next);
+    if (cameraActive) {
+      void startCamera(next);
+    }
+  };
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setCameraError('');
+    setIsLookingUp(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read photo'));
+        reader.readAsDataURL(file);
+      });
+
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Invalid image file'));
+        el.src = dataUrl;
+      });
+
+      const canvas = document.createElement('canvas');
+      const maxDim = 1200;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const decoded = jsQR(imageData.data, canvas.width, canvas.height, {
+        inversionAttempts: 'attemptBoth',
+      });
+
+      if (!decoded?.data) {
+        setIsLookingUp(false);
+        setCameraError('No QR code found in that photo. Please hold the QR label steady and try again.');
+        return;
+      }
+
+      await handleDecodedQr(decoded.data);
+    } catch {
+      setIsLookingUp(false);
+      setCameraError('Could not decode QR code from that image. Please try another photo.');
+    }
+  };
+
+  const handleCompleteStocking = async () => {
+    if (!scanResult?.unit || completingStocking) return;
+    setCompletingStocking(true);
+    setStockingError('');
+    try {
+      const unit = scanResult.unit;
+      const stock = scanResult.stockItem;
+      const nowIso = new Date().toISOString();
+      const targetZone = selectedFloorZone || unit.floorZone || SHOWROOM_FLOOR_ZONES[0];
+
+      if (unit.docId) {
+        await updateShowroomQrUnit(unit.docId, {
+          lastScannedWeek: currentWeekKey,
+          lastScannedAt: nowIso,
+          lastScannedBy: effectiveActor,
+          floorZone: targetZone,
+        });
+      }
+
+      const resolvedStockingName =
+        String(scanResult?.catalogProduct?.name || scanResult?.catalogProduct?.productName || '').trim() ||
+        stock?.productName ||
+        unit.productName;
+
+      if (stock && (stock.floorZone !== targetZone || !stock.docId || stock.docId.startsWith('rts_'))) {
+        try {
+          const targetStockDocId =
+            (stock.docId && !stock.docId.startsWith('rts_') ? stock.docId : '') ||
+            (stock.productId ? `rts_${stock.productId}` : stock.id || unit.stockDocId);
+          await upsertShowroomStockItem(targetStockDocId, {
+            productId: stock.productId || unit.productId,
+            productName: resolvedStockingName,
+            sku: stock.sku || unit.productSku,
+            category: stock.category || unit.category || 'Ready to Ship',
+            floorZone: targetZone,
+            dimensions: stock.dimensions || '',
+            finishColor: stock.finishColor || '',
+            unitPrice: Number(stock.unitPrice ?? unit.unitPrice) || 0,
+            quantity: Number(stock.quantity) || 1,
+            minStockLevel: Number(stock.minStockLevel) || 2,
+            imageData: stock.imageData || unit.imageData || '',
+            notes: stock.notes || '',
+          });
+        } catch {
+          // keep stocking completion working even if optional stock zone sync skips
+        }
+      }
+
+      await recordShowroomScan({
+        code: unit.qrCode,
+        stockItemId: stock ? stock.docId || stock.id : unit.stockDocId,
+        qrUnitId: unit.docId || unit.id,
+        productName: resolvedStockingName,
+        category: unit.category || 'Ready to Ship',
+        floorZone: targetZone,
+        action: 'weekly_verify',
+        quantityDelta: 0,
+        previousQty: stock ? stock.quantity : undefined,
+        resultingQty: stock ? stock.quantity : undefined,
+        auditWeek: currentWeekKey,
+        scannedBy: effectiveActor,
+        notes: `Stocking verified via SRK Scanner App (${targetZone}) — 0 qty added`,
+      });
+
+      const updatedUnit: ShowroomQrUnit = {
+        ...unit,
+        floorZone: targetZone,
+        lastScannedWeek: currentWeekKey,
+        lastScannedAt: nowIso,
+        lastScannedBy: effectiveActor,
+      };
+      setScanResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              unit: updatedUnit,
+              stockItem: prev.stockItem ? { ...prev.stockItem, floorZone: targetZone } : null,
+            }
+          : null
+      );
+      setStockingDoneMessage(`Stocking completed for ${currentWeekKey} in ${targetZone} (+0 qty).`);
+
+      setSessionScans((prev) =>
+        prev.map((entry, idx) =>
+          idx === 0 && entry.qrCode === unit.qrCode
+            ? { ...entry, status: 'verified', floorZone: targetZone }
+            : entry
+        )
+      );
+    } catch (err: any) {
+      setStockingError(err?.message || 'Unable to save stocking right now. Please try again.');
+    } finally {
+      setCompletingStocking(false);
+    }
+  };
+
+  const handleScanNext = () => {
+    setScanResult(null);
+    setStockingDoneMessage('');
+    setStockingError('');
+    setManualCode('');
+    lastDecodedRef.current = { code: '', time: 0 };
+    void startCamera(facingMode);
+  };
+
+  // Directly show the full Product Page when a QR code is scanned
+  if (fullDetailCode) {
+    const normalizedDetailCode = extractQrCodeFromScan(fullDetailCode) || fullDetailCode;
+    return (
+      <ShowroomQrDetailPage
+        qrCode={fullDetailCode}
+        autoVerifyOnOpen={false}
+        isOverlay={true}
+        backLabel="Scan Next QR"
+        stockItems={mergedStockItems}
+        catalogProducts={catalogProducts}
+        onUnitMutated={() => {
+          setSessionScans((prev) =>
+            prev.map((entry, idx) =>
+              idx === 0 && entry.qrCode.toUpperCase() === normalizedDetailCode.toUpperCase()
+                ? { ...entry, status: 'verified' }
+                : entry
+            )
+          );
+        }}
+        onClose={() => {
+          lastDecodedRef.current = { code: '', time: 0 };
+          setFullDetailCode(null);
+          setScanResult(null);
+          setManualCode('');
+          if (typeof window !== 'undefined' && window.location.search) {
+            try {
+              window.history.replaceState({}, '', '/scan');
+            } catch {
+              // ignore history errors
+            }
+          }
+        }}
+      />
+    );
+  }
+
+  const activeUnit = scanResult?.unit;
+  const activeStock = scanResult?.stockItem;
+  const activeCatalog = scanResult?.catalogProduct;
+  const activeProductName =
+    String(activeCatalog?.name || activeCatalog?.productName || '').trim() ||
+    activeStock?.productName ||
+    activeUnit?.productName ||
+    'Showroom Product';
+  const activeImage =
+    activeStock?.imageData ||
+    activeUnit?.imageData ||
+    activeCatalog?.productImageData ||
+    activeCatalog?.thumbnailData ||
+    activeCatalog?.images?.[0] ||
+    '';
+  const activePrice = Number(activeStock?.unitPrice ?? activeUnit?.unitPrice ?? 0);
+  const isVerifiedThisWeek = Boolean(activeUnit && activeUnit.lastScannedWeek === currentWeekKey);
+  const isSoldUnit = activeUnit?.status === 'sold';
+
+  const verifiedTodayCount = useMemo(() => {
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    return sessionScans.filter(
+      (s) => s.status === 'verified' && s.timestamp.startsWith(todayPrefix)
+    ).length;
+  }, [sessionScans]);
+
+  return (
+    <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col font-sans">
+      {/* Compact Top App Bar (56px, clean single-row) */}
+      <header className="sticky top-0 z-30 h-14 bg-slate-950/95 backdrop-blur-md border-b border-slate-800/90 px-4 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <ScanLine className="w-4 h-4 text-emerald-400" />
+          </div>
+          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
+            SRK Scanner
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((v) => !v)}
+            aria-label={soundEnabled ? 'Mute scan beep' : 'Enable scan beep'}
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer"
+          >
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
+          </button>
+
+          {!isInstalled && isInstallable && (
+            <button
+              type="button"
+              onClick={() => void install()}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Install App
+            </button>
+          )}
+
+          {!isInstalled && !isInstallable && isIOS && (
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Install App
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Offline Banner */}
+      {!isOnline && (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 flex items-center justify-center gap-2 text-xs font-medium text-amber-200">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>Offline Mode — Scans will use cached data and sync when back online.</span>
+        </div>
+      )}
+
+      {/* Main Responsive Content */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-4 lg:py-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Primary Column: Live Scanner OR Scanned Product Sheet */}
+          <section className="lg:col-span-7 space-y-4">
+            {!scanResult ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                {/* Live Camera Viewfinder */}
+                <div className="relative aspect-[4/3] sm:aspect-video bg-black flex items-center justify-center overflow-hidden">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    autoPlay
+                    className={`w-full h-full object-cover ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
+                  />
+
+                  {cameraActive && (
+                    <>
+                      {/* Subtle dark vignette around viewfinder frame */}
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="relative w-56 h-56 sm:w-64 sm:h-64">
+                          <span className="absolute top-0 left-0 w-9 h-9 border-t-4 border-l-4 border-emerald-400 rounded-tl-xl" />
+                          <span className="absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 border-emerald-400 rounded-tr-xl" />
+                          <span className="absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 border-emerald-400 rounded-bl-xl" />
+                          <span className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-emerald-400 rounded-br-xl" />
+                          <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-0.5 bg-emerald-400/80 shadow-[0_0_12px_rgba(16,185,129,0.9)]" />
+                        </div>
+                      </div>
+                      <div className="pointer-events-none absolute bottom-3 inset-x-4 text-center">
+                        <span className="inline-block bg-slate-950/75 backdrop-blur-xs text-slate-100 text-xs font-medium px-3 py-1.5 rounded-lg">
+                          Point camera at product QR label
+                        </span>
+                      </div>
+                    </>
+                  )}
+
+                  {!cameraActive && !cameraStarting && !isLookingUp && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-4">
+                      <div className="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center text-emerald-400">
+                        <Camera className="w-7 h-7" />
+                      </div>
+                      <div className="space-y-1 max-w-xs">
+                        <h2 className="text-base font-bold text-white">Ready to Scan</h2>
+                        <p className="text-xs text-slate-400">
+                          Tap Start Camera to scan any showroom QR label, or upload a QR photo.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void startCamera(facingMode)}
+                        className="min-h-[48px] px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4" />
+                        Start Camera
+                      </button>
+                    </div>
+                  )}
+
+                  {(cameraStarting || isLookingUp) && (
+                    <div className="absolute inset-0 bg-slate-950/80 flex flex-col items-center justify-center gap-2.5">
+                      <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
+                      <span className="text-xs font-semibold text-slate-200">
+                        {isLookingUp ? 'Finding product details...' : 'Opening camera...'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Camera Action Controls (44px+ touch targets) */}
+                <div className="p-3 sm:p-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (cameraActive ? stopCamera() : void startCamera(facingMode))}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        cameraActive
+                          ? 'bg-slate-800 text-rose-300 hover:bg-slate-700'
+                          : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 font-bold'
+                      }`}
+                    >
+                      {cameraActive ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+                      {cameraActive ? 'Stop Camera' : 'Start Camera'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleFlipCamera}
+                      className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      Flip
+                    </button>
+
+                    {torchSupported && cameraActive && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleTorch()}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                          torchOn
+                            ? 'bg-amber-400 text-slate-950 font-bold'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                        }`}
+                      >
+                        {torchOn ? <FlashlightOff className="w-4 h-4" /> : <Flashlight className="w-4 h-4" />}
+                        {torchOn ? 'Flash On' : 'Flash'}
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <ImagePlus className="w-4 h-4 text-emerald-400" />
+                    Scan Photo
+                  </button>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handlePhotoFileChange}
+                    className="hidden"
+                  />
+                </div>
+
+                {cameraError && (
+                  <div className="mx-4 mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                    <span>{cameraError}</span>
+                  </div>
+                )}
+
+                {/* Manual / USB Scanner Code Entry */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (manualCode.trim()) {
+                      void handleDecodedQr(manualCode);
+                    }
+                  }}
+                  className="p-4 pt-3 border-t border-slate-800/90 space-y-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={manualCode}
+                      onChange={(e) => setManualCode(e.target.value)}
+                      placeholder="Enter or scan QR code (e.g. SRK-RTS-XXXXXX-U001)"
+                      className="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono uppercase text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!manualCode.trim() || isLookingUp}
+                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-sm whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                    >
+                      Scan
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : scanResult.status === 'not_found' ? (
+              /* Simplified Error State */
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-5">
+                <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto text-rose-400">
+                  <AlertCircle className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-bold text-white">QR Code Not Found</h2>
+                  <p className="text-sm font-mono font-semibold text-rose-300 break-all">
+                    {scanResult.normalizedCode}
+                  </p>
+                  <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                    {scanResult.errorMessage || 'Please scan a valid product QR code.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleScanNext}
+                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  Scan Next QR
+                </button>
+              </div>
+            ) : (
+              /* Scanned Product Details & Complete Stocking Card */
+              <div className="bg-white text-slate-900 rounded-2xl border border-slate-200 overflow-hidden shadow-xl">
+                <div className="p-5 space-y-5">
+                  {/* Product Header */}
+                  <div className="flex items-start gap-4">
+                    <div className="w-20 h-20 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+                      {activeImage ? (
+                        <img
+                          src={activeImage}
+                          alt={activeProductName}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-contain p-1"
+                        />
+                      ) : (
+                        <Package className="w-7 h-7 text-slate-400" />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h2 className="text-lg font-bold text-slate-900 leading-snug">
+                        {activeProductName}
+                      </h2>
+                      <div className="text-xs font-mono font-bold text-slate-700">
+                        {activeUnit?.qrCode}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                        <span>Unit #{activeUnit?.unitNumber || 1}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{activeUnit?.category || 'Ready to Ship'}</span>
+                        {activePrice > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                              ₹{activePrice.toLocaleString('en-IN')}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Weekly Availability Status Row */}
+                  <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3 text-xs">
+                    <span className="text-slate-500 font-medium">Weekly Audit ({currentWeekKey})</span>
+                    {isSoldUnit ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700">
+                        <AlertCircle className="w-4 h-4" />
+                        Marked Sold
+                      </span>
+                    ) : isVerifiedThisWeek ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Verified Available
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700">
+                        <Clock className="w-4 h-4" />
+                        Pending Stocking
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Floor Zone Selector */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                      Floor Display Zone
+                    </label>
+                    <select
+                      value={selectedFloorZone}
+                      onChange={(e) => setSelectedFloorZone(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 py-2.5 text-sm font-medium bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      {SHOWROOM_FLOOR_ZONES.map((zone) => (
+                        <option key={zone} value={zone}>
+                          {zone}
+                        </option>
+                      ))}
+                      {!SHOWROOM_FLOOR_ZONES.includes(selectedFloorZone as any) && selectedFloorZone && (
+                        <option value={selectedFloorZone}>{selectedFloorZone}</option>
+                      )}
+                    </select>
+                  </div>
+
+                  {stockingDoneMessage && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>{stockingDoneMessage}</span>
+                    </div>
+                  )}
+
+                  {stockingError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{stockingError}</span>
+                    </div>
+                  )}
+
+                  {/* Thumb-Friendly Primary & Secondary Actions */}
+                  <div className="space-y-2.5 pt-1">
+                    {!isSoldUnit && (
+                      <button
+                        type="button"
+                        disabled={completingStocking}
+                        onClick={() => void handleCompleteStocking()}
+                        className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      >
+                        {completingStocking ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-5 h-5" />
+                        )}
+                        {completingStocking
+                          ? 'Saving Stocking...'
+                          : isVerifiedThisWeek
+                          ? 'Update Zone & Re-Verify (+0 Qty)'
+                          : 'Complete Stocking (+0 Qty)'}
+                      </button>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleScanNext}
+                        className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Camera className="w-4 h-4" />
+                        Scan Next QR
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFullDetailCode(scanResult.rawCode)}
+                        className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        Full Details
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Secondary Column: Staff Name, Weekly Counter & Recent Session Scans */}
+          <aside className="lg:col-span-5 space-y-4">
+            {/* Compact Audit Summary */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <div className="text-xs text-slate-400">Verified Today</div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-white mt-1">
+                  {verifiedTodayCount}
+                </div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <div className="text-xs text-slate-400">Audit Week</div>
+                <div className="text-sm font-bold font-mono tabular-nums text-emerald-400 mt-1.5">
+                  {currentWeekKey}
+                </div>
+                <div className="text-[11px] text-slate-400 truncate mt-0.5">{currentWeekRange}</div>
+              </div>
+            </div>
+
+            {/* Salesperson Name (saved locally on phone) */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
+              <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-slate-400" />
+                Salesperson Name
+              </label>
+              <input
+                type="text"
+                value={scannerActor}
+                onChange={(e) => setScannerActor(e.target.value)}
+                placeholder={profile?.displayName || 'Enter your name (saved on this phone)'}
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            {/* Recent Scans List */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-200">
+                  Recent Scans ({sessionScans.length})
+                </h3>
+                {sessionScans.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSessionScans([])}
+                    className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {sessionScans.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  Scanned QR tags will appear here.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800/80 max-h-72 overflow-y-auto">
+                  {sessionScans.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => void handleDecodedQr(entry.qrCode)}
+                      className="w-full px-4 py-3 text-left hover:bg-slate-800/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white truncate">
+                          {entry.productName}
+                        </div>
+                        <div className="text-xs text-slate-400 font-mono truncate mt-0.5">
+                          {entry.qrCode} · {entry.floorZone}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`text-xs font-semibold ${
+                            entry.status === 'verified'
+                              ? 'text-emerald-400'
+                              : entry.status === 'not_found' || entry.status === 'sold'
+                              ? 'text-rose-400'
+                              : 'text-amber-300'
+                          }`}
+                        >
+                          {entry.status === 'verified'
+                            ? 'Verified'
+                            : entry.status === 'sold'
+                            ? 'Sold'
+                            : entry.status === 'not_found'
+                            ? 'Not Found'
+                            : 'Scanned'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          {new Date(entry.timestamp).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      </main>
+
+      {/* iOS Add to Home Screen Modal */}
+      {showIOSGuide && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          onClick={() => setShowIOSGuide(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-4 text-slate-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">Install SRK Scanner</h3>
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close install instructions"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <ol className="space-y-2 text-sm text-slate-300 list-decimal list-inside">
+              <li>
+                Tap the <strong className="text-white">Share</strong> button in Safari.
+              </li>
+              <li>
+                Scroll down and tap <strong className="text-white">Add to Home Screen</strong>.
+              </li>
+              <li>
+                Tap <strong className="text-white">Add</strong> to open SRK Scanner like a native app.
+              </li>
+            </ol>
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(false)}
+              className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm cursor-pointer"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
