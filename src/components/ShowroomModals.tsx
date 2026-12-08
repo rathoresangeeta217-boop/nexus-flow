@@ -31,7 +31,8 @@ import {
   generateShowroomBillNo,
   getWeekDateRangeLabel,
   buildShowroomQrScanUrl,
-  extractQrCodeFromScan
+  extractQrCodeFromScan,
+  renderQrLabelPngDataUrl
 } from '../lib/showroom';
 import { Product, parsePriceNumber } from '../lib/products';
 
@@ -1382,100 +1383,26 @@ export function ShowroomTagModal({
     }
   };
 
-  const handleDownloadTagPng = () => {
+  const displayProductName =
+    String(item.productName || activeUnit?.productName || '').trim() || 'Showroom Product';
+
+  const handleDownloadTagPng = async () => {
     if (!activeUnit || !qrDataUrl) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = 520;
-    canvas.height = 540;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Outer hairline border
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
-
-    // Product Name (wrapped up to 2 clean lines)
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.textAlign = 'center';
-    const maxTitleWidth = canvas.width - 72;
-    const rawName = (item.productName || '').trim();
-    const words = rawName.split(/\s+/).filter(Boolean);
-    const titleLines: string[] = [];
-    let currentLine = '';
-    let truncated = false;
-
-    for (let i = 0; i < words.length; i++) {
-      const word = words[i];
-      const candidate = currentLine ? `${currentLine} ${word}` : word;
-      if (ctx.measureText(candidate).width <= maxTitleWidth) {
-        currentLine = candidate;
-      } else if (titleLines.length === 0) {
-        if (currentLine) {
-          titleLines.push(currentLine);
-          currentLine = word;
-        } else {
-          titleLines.push(word);
-          currentLine = '';
-        }
-      } else {
-        truncated = true;
-        break;
-      }
-    }
-    if (currentLine) {
-      titleLines.push(currentLine);
-    }
-
-    for (let i = 0; i < titleLines.length; i++) {
-      const needsEllipsis =
-        (i === titleLines.length - 1 && truncated) ||
-        ctx.measureText(titleLines[i]).width > maxTitleWidth;
-      if (needsEllipsis) {
-        let text = titleLines[i];
-        while (text.length > 1 && ctx.measureText(`${text}…`).width > maxTitleWidth) {
-          text = text.slice(0, -1);
-        }
-        titleLines[i] = `${text}…`;
-      }
-    }
-
-    if (titleLines.length <= 1) {
-      ctx.fillText(titleLines[0] || rawName, canvas.width / 2, 68);
-    } else {
-      ctx.fillText(titleLines[0], canvas.width / 2, 56);
-      ctx.fillText(titleLines[1], canvas.width / 2, 86);
-    }
-
-    const img = new Image();
-    img.onload = () => {
-      const qrSize = 340;
-      const qrX = (canvas.width - qrSize) / 2;
-      const qrY = 106;
-      ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
-
-      // Code Number
-      ctx.fillStyle = '#0f172a';
-      let codeFontSize = 24;
-      ctx.font = `bold ${codeFontSize}px monospace`;
-      while (codeFontSize > 16 && ctx.measureText(activeUnit.qrCode).width > canvas.width - 64) {
-        codeFontSize -= 2;
-        ctx.font = `bold ${codeFontSize}px monospace`;
-      }
-      ctx.fillText(activeUnit.qrCode, canvas.width / 2, 492);
-
+    try {
+      const labeledPng = await renderQrLabelPngDataUrl(
+        qrDataUrl,
+        displayProductName,
+        activeUnit.qrCode
+      );
       const link = document.createElement('a');
       link.download = `QR-${activeUnit.qrCode}.png`;
-      link.href = canvas.toDataURL('image/png');
+      link.href = labeledPng;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-    };
-    img.src = qrDataUrl;
+    } catch {
+      // ignore download errors
+    }
   };
 
   return (
@@ -1553,8 +1480,8 @@ export function ShowroomTagModal({
               ) : (
                 <>
                   <div className="border border-slate-300 rounded-xl p-6 bg-white flex flex-col items-center text-center space-y-4">
-                    <h4 className="text-base font-bold text-slate-900 leading-snug">
-                      {item.productName}
+                    <h4 className="text-base font-bold text-slate-900 leading-snug break-words max-w-full">
+                      {displayProductName}
                     </h4>
 
                     {qrDataUrl ? (

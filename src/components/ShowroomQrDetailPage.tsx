@@ -34,7 +34,8 @@ import {
   updateShowroomQrUnit,
   upsertShowroomStockItem,
   recordShowroomScan,
-  SHOWROOM_FLOOR_ZONES
+  SHOWROOM_FLOOR_ZONES,
+  renderQrLabelPngDataUrl
 } from '../lib/showroom';
 import {
   Product,
@@ -635,14 +636,19 @@ export function ShowroomQrDetailPage({
     }
   };
 
-  const handleDownloadQrPng = () => {
+  const handleDownloadQrPng = async () => {
     if (!qrDataUrl || !unit) return;
-    const link = document.createElement('a');
-    link.download = `QR-${unit.qrCode}.png`;
-    link.href = qrDataUrl;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    try {
+      const labeledPng = await renderQrLabelPngDataUrl(qrDataUrl, productName, unit.qrCode);
+      const link = document.createElement('a');
+      link.download = `QR-${unit.qrCode}.png`;
+      link.href = labeledPng;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      // ignore download errors
+    }
   };
 
   const handleExitExternal = () => {
@@ -702,6 +708,26 @@ export function ShowroomQrDetailPage({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {(catalogProduct?.docId || catalogProduct?.id || stockItem?.productId || unit?.productId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const pid =
+                    catalogProduct?.docId ||
+                    catalogProduct?.id ||
+                    stockItem?.productId ||
+                    unit?.productId ||
+                    '';
+                  if (pid) {
+                    window.location.assign(`/product/${encodeURIComponent(pid)}`);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                <Package className="w-3.5 h-3.5" />
+                Product Page
+              </button>
+            )}
             {!isOverlay && (
               <>
                 <button
@@ -1117,17 +1143,17 @@ export function ShowroomQrDetailPage({
               <div className="lg:col-span-4 space-y-6">
                 {unit && (
                   <div className="bg-white border border-slate-200 rounded-xl p-5 text-center space-y-3">
-                    <div className="text-xs font-bold text-slate-800">
-                      Unit #{unit.unitNumber} Scannable QR
+                    <div className="text-sm font-bold text-slate-900 leading-snug break-words">
+                      {productName}
                     </div>
                     {qrDataUrl && (
                       <img
                         src={qrDataUrl}
                         alt={`QR tag for ${unit.qrCode}`}
-                        className="w-40 h-40 mx-auto object-contain border border-slate-100 rounded-lg p-1"
+                        className="w-44 h-44 mx-auto object-contain bg-white p-1"
                       />
                     )}
-                    <div className="font-mono text-xs font-bold text-slate-900">
+                    <div className="font-mono text-sm font-bold tracking-wider text-slate-900">
                       {unit.qrCode}
                     </div>
                     <div className="flex items-center justify-center gap-2 pt-1">

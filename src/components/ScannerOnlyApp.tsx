@@ -305,7 +305,7 @@ export function ScannerOnlyApp() {
         // ignore vibration errors
       }
 
-      // If scanned QR is a direct product/web URL without a showroom ?qr= code, redirect directly to it
+      // 1. If scanned QR is already a direct product/web URL without a showroom ?qr= code, open it directly
       if (/^https?:\/\//i.test(trimmed)) {
         try {
           const parsedUrl = new URL(trimmed);
@@ -321,34 +321,76 @@ export function ScannerOnlyApp() {
 
       if (!normalized) return;
 
-      // Resolve any instant local match for the Recent Scans log without delaying redirect
+      // 2. Resolve matching unit, stock item, and catalog product locally first (instant)
       const parsed = parseUnitQrCode(trimmed);
-      const matchedUnit =
+      let matchedUnit =
         qrUnits.find((u) => u.qrCode.toUpperCase() === normalized) ||
         (parsed ? qrUnits.find((u) => u.qrCode.toUpperCase() === parsed.qrCode) : undefined) ||
         null;
 
-      const catalogMatch = matchedUnit
-        ? null
-        : findMatchingStockOrCatalogForQr(trimmed, mergedStockItems, catalogProducts);
+      const catalogMatch = findMatchingStockOrCatalogForQr(
+        trimmed,
+        mergedStockItems,
+        catalogProducts
+      );
 
-      const matchedStock = matchedUnit
-        ? mergedStockItems.find(
-            (s) =>
-              (s.docId || s.id) === matchedUnit.stockDocId ||
-              s.sku.toUpperCase() === matchedUnit.productSku.toUpperCase() ||
-              (matchedUnit.productId && s.productId === matchedUnit.productId)
-          ) || null
-        : catalogMatch?.stockItem || null;
+      let matchedStock =
+        (matchedUnit
+          ? mergedStockItems.find(
+              (s) =>
+                (s.docId || s.id) === matchedUnit!.stockDocId ||
+                s.sku.toUpperCase() === matchedUnit!.productSku.toUpperCase() ||
+                (matchedUnit!.productId && s.productId === matchedUnit!.productId)
+            ) || null
+          : null) ||
+        catalogMatch?.stockItem ||
+        null;
 
-      const matchedCatalog = matchedUnit
-        ? catalogProducts.find(
-            (p) =>
-              (matchedUnit.productId &&
-                (p.docId === matchedUnit.productId || p.id === matchedUnit.productId)) ||
-              (p.docId && buildReadyToShipSku(p.docId).toUpperCase() === matchedUnit.productSku.toUpperCase())
-          ) || null
-        : catalogMatch?.catalogProduct || null;
+      let matchedCatalog =
+        (matchedUnit
+          ? catalogProducts.find(
+              (p) =>
+                (matchedUnit!.productId &&
+                  (p.docId === matchedUnit!.productId || p.id === matchedUnit!.productId)) ||
+                (p.docId &&
+                  buildReadyToShipSku(p.docId).toUpperCase() === matchedUnit!.productSku.toUpperCase())
+            ) || null
+          : null) ||
+        catalogMatch?.catalogProduct ||
+        null;
+
+      let targetProductToken =
+        matchedCatalog?.docId ||
+        matchedCatalog?.id ||
+        matchedUnit?.productId ||
+        matchedStock?.productId ||
+        catalogMatch?.meta?.productId ||
+        '';
+
+      // 3. If not cached locally yet (e.g. cold load), look up full details from Firestore
+      if (!targetProductToken) {
+        setIsLookingUp(true);
+        try {
+          const remote = await fetchShowroomQrFullDetails(trimmed, {
+            stockItems: mergedStockItems,
+            catalogProducts,
+          });
+          if (remote.unit) matchedUnit = remote.unit;
+          if (remote.stockItem) matchedStock = remote.stockItem;
+          if (remote.catalogProduct) matchedCatalog = remote.catalogProduct;
+          targetProductToken =
+            remote.catalogProduct?.docId ||
+            remote.catalogProduct?.id ||
+            remote.stockItem?.productId ||
+            remote.unit?.productId ||
+            remote.catalogProduct?.name ||
+            '';
+        } catch {
+          // fallback below if offline/unmatched
+        } finally {
+          setIsLookingUp(false);
+        }
+      }
 
       const resolvedProductName =
         String(matchedCatalog?.name || matchedCatalog?.productName || '').trim() ||
@@ -378,7 +420,13 @@ export function ScannerOnlyApp() {
       setManualCode('');
       setScanResult(null);
 
-      // Push /scan?qr=... so hardware/browser Back returns directly to the live camera
+      // 4. Directly open the actual Product Page of that product
+      if (targetProductToken) {
+        window.location.assign(`/product/${encodeURIComponent(targetProductToken)}`);
+        return;
+      }
+
+      // 5. Fallback for non-catalog manual showroom stock items -> Showroom QR Detail Page
       if (typeof window !== 'undefined') {
         try {
           const nextUrl = `/scan?qr=${encodeURIComponent(normalized)}`;
@@ -389,8 +437,6 @@ export function ScannerOnlyApp() {
           // ignore history errors
         }
       }
-
-      // Immediately redirect straight to the Product Page
       setFullDetailCode(trimmed);
     },
     [

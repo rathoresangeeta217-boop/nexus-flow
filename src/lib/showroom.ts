@@ -1640,3 +1640,132 @@ export const generateShowroomBillPDF = (bill: ShowroomBill) => {
     doc.save(fileName);
   }
 };
+
+/**
+ * Renders a crisp printable QR tag PNG containing ONLY:
+ * 1. Product Name (auto-wrapped up to 3 lines, never clipped or overlapped)
+ * 2. Scannable QR Code
+ * 3. Code Number
+ */
+export const renderQrLabelPngDataUrl = (
+  qrDataUrl: string,
+  productName: string,
+  qrCode: string
+): Promise<string> => {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const width = 560;
+      const horizontalPad = 40;
+      const maxTitleWidth = width - horizontalPad * 2;
+      const cleanName = String(productName || '').trim() || 'Showroom Product';
+      const cleanCode = String(qrCode || '').trim();
+
+      // Measure & wrap product title cleanly (up to 3 lines)
+      const measureCanvas = document.createElement('canvas');
+      const mCtx = measureCanvas.getContext('2d');
+      if (!mCtx) {
+        resolve(qrDataUrl);
+        return;
+      }
+
+      let titleFontSize = 26;
+      const wrapTitle = (fontSize: number): string[] => {
+        mCtx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        const words = cleanName.split(/\s+/).filter(Boolean);
+        const lines: string[] = [];
+        let current = '';
+
+        for (const word of words) {
+          const candidate = current ? `${current} ${word}` : word;
+          if (mCtx.measureText(candidate).width <= maxTitleWidth) {
+            current = candidate;
+          } else {
+            if (current) {
+              lines.push(current);
+              current = word;
+            } else {
+              lines.push(word);
+              current = '';
+            }
+          }
+        }
+        if (current) lines.push(current);
+        return lines;
+      };
+
+      let titleLines = wrapTitle(titleFontSize);
+      if (titleLines.length > 2) {
+        titleFontSize = 22;
+        titleLines = wrapTitle(titleFontSize);
+      }
+      if (titleLines.length > 3) {
+        titleLines = titleLines.slice(0, 3);
+        mCtx.font = `700 ${titleFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        let last = titleLines[2];
+        while (last.length > 1 && mCtx.measureText(`${last}…`).width > maxTitleWidth) {
+          last = last.slice(0, -1);
+        }
+        titleLines[2] = `${last}…`;
+      }
+
+      const lineHeight = Math.round(titleFontSize * 1.32);
+      const topPad = 40;
+      const titleBlockHeight = Math.max(1, titleLines.length) * lineHeight;
+      const qrSize = 360;
+      const gapAfterTitle = 22;
+      const qrY = topPad + titleBlockHeight + gapAfterTitle;
+      const codeY = qrY + qrSize + 36;
+      const height = codeY + 40;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(qrDataUrl);
+        return;
+      }
+
+      // Solid white background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+
+      // Subtle hairline outer border
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(14, 14, width - 28, height - 28);
+
+      // 1. Product Name
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `700 ${titleFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      titleLines.forEach((line, idx) => {
+        const y = topPad + lineHeight * idx + lineHeight / 2;
+        ctx.fillText(line, width / 2, y);
+      });
+
+      // 2. Scannable QR Code
+      const qrX = (width - qrSize) / 2;
+      ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
+
+      // 3. Code Number
+      ctx.fillStyle = '#0f172a';
+      let codeFontSize = 26;
+      ctx.font = `700 ${codeFontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+      while (codeFontSize > 16 && ctx.measureText(cleanCode).width > width - 64) {
+        codeFontSize -= 2;
+        ctx.font = `700 ${codeFontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+      }
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cleanCode, width / 2, codeY);
+
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => reject(new Error('Could not render QR image'));
+    img.src = qrDataUrl;
+  });
+};
+
