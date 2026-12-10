@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice } from '../lib/products';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Truck, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet } from 'lucide-react';
+import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
+import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Truck, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
@@ -145,6 +146,9 @@ export function StorefrontTab({
   const [isEnhancingPhoto, setIsEnhancingPhoto] = useState(false);
   const [isQualityModalOpen, setIsQualityModalOpen] = useState(false);
   const [qualityModalTab, setQualityModalTab] = useState<'enhance' | 'duplicates'>('enhance');
+  const [productPriceOverrides, setProductPriceOverrides] = useState<ProductPriceMatrixMap>(() => getLocalProductPriceMatrixMap());
+  const [isExecPriceMatrixOpen, setIsExecPriceMatrixOpen] = useState(false);
+  const [priceMatrixTargetDocId, setPriceMatrixTargetDocId] = useState<string | null>(null);
   const [copiedShareToast, setCopiedShareToast] = useState(false);
   const [deliveryPincode, setDeliveryPincode] = useState('122008');
   const [checkedPincode, setCheckedPincode] = useState('122008');
@@ -245,9 +249,11 @@ export function StorefrontTab({
   useEffect(() => {
     const unsub = subscribeToProducts(setProducts);
     const unsubVendors = subscribeToVendors(setVendors);
+    const unsubExecPrices = subscribeToProductPriceMatrixOverrides(setProductPriceOverrides);
     return () => {
       unsub();
       unsubVendors();
+      unsubExecPrices();
     };
   }, []);
 
@@ -409,6 +415,14 @@ export function StorefrontTab({
           : {})
       };
       if (editingStorefrontProduct?.docId) {
+        if (normalizedData.sizeMaterialPrices && isExecutiveTableCategory(normalizedData.category)) {
+          setLocalProductPriceMatrix(editingStorefrontProduct.docId, normalizedData.sizeMaterialPrices);
+          const low = computeLowestMatrixPrice(normalizedData.sizeMaterialPrices);
+          if (low > 0) {
+            normalizedData.price = String(low);
+            normalizedData.salesRate = low;
+          }
+        }
         await updateProductData(editingStorefrontProduct.docId, normalizedData);
         const refreshedCloud = await loadProductMediaFromFirestore(editingStorefrontProduct.docId, true);
         setSelectedProductCloudMedia(refreshedCloud);
@@ -1332,6 +1346,20 @@ export function StorefrontTab({
 
                 const workstationCalculatedPrice = isWorkstation && currentWorkstationSetup?.calculatedPrice ? currentWorkstationSetup.calculatedPrice : null;
 
+                const isSelectedExecutiveTable = isExecutiveTableCategory(
+                  selectedProduct.category || selectedProduct.details?.category
+                );
+                const activeMaterialEntry = selectedCustomEntries.find((e) => /material/i.test(e.gName));
+                const activeMaterialLabel = activeMaterialEntry?.variant?.name || 'PLPB';
+                const activeExecMatrixPrice = isSelectedExecutiveTable
+                  ? resolveExecutiveTableMatrixPrice(
+                      selectedProduct,
+                      activeSizeVar?.size || activeSizeVar?.name,
+                      activeMaterialLabel,
+                      productPriceOverrides
+                    )
+                  : 0;
+
                 let currentPrice = 0;
                 if (isWorkstation && workstationCalculatedPrice) {
                   currentPrice = workstationCalculatedPrice;
@@ -1392,7 +1420,12 @@ export function StorefrontTab({
                     totalCandidates.find(c => c.key.startsWith('custom:')) ||
                     totalCandidates[0];
 
-                  const resolvedBase = pickedTotalCandidate ? pickedTotalCandidate.price : baseProductPrice;
+                  const resolvedBase =
+                    isSelectedExecutiveTable && activeExecMatrixPrice > 0
+                      ? activeExecMatrixPrice
+                      : pickedTotalCandidate
+                      ? pickedTotalCandidate.price
+                      : baseProductPrice;
                   currentPrice = resolvedBase + addonTotal;
                 }
 
@@ -1880,18 +1913,34 @@ export function StorefrontTab({
                         </h1>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {canManageStorefront && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingStorefrontProduct(selectedProduct);
-                                setIsNewProductModalOpen(true);
-                              }}
-                              title="Edit product details & upload photos"
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                            >
-                              <Edit className="w-3.5 h-3.5" />
-                              <span className="hidden sm:inline">Edit / Photos</span>
-                            </button>
+                            <>
+                              {isSelectedExecutiveTable && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPriceMatrixTargetDocId(selectedProduct.docId || selectedProduct.id);
+                                    setIsExecPriceMatrixOpen(true);
+                                  }}
+                                  title="Set Size × Material prices for this Executive Table"
+                                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <IndianRupee className="w-3.5 h-3.5" />
+                                  <span className="hidden sm:inline">Set Prices</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingStorefrontProduct(selectedProduct);
+                                  setIsNewProductModalOpen(true);
+                                }}
+                                title="Edit product details & upload photos"
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Edit / Photos</span>
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -1946,20 +1995,42 @@ export function StorefrontTab({
 
                       {/* Pricing Block */}
                       <div className="mb-4">
-                        <div className="flex items-baseline gap-3">
-                          <span className="text-3xl lg:text-[34px] font-bold text-slate-900 tracking-tight tabular-nums">
-                            ₹{Number(currentPrice).toLocaleString()}
-                          </span>
-                          <span className="text-base text-slate-400 line-through font-normal tabular-nums">
-                            ₹{Math.floor(Number(currentPrice) * 1.25).toLocaleString()}.00
-                          </span>
-                          <span className="text-sm sm:text-base font-semibold text-emerald-600">
-                            20% Off
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-1">
-                          MRP(Inclusive of all taxes)
-                        </p>
+                        {Number(currentPrice) > 0 ? (
+                          <>
+                            <div className="flex items-baseline gap-3">
+                              <span className="text-3xl lg:text-[34px] font-bold text-slate-900 tracking-tight tabular-nums">
+                                ₹{Number(currentPrice).toLocaleString()}
+                              </span>
+                              <span className="text-base text-slate-400 line-through font-normal tabular-nums">
+                                ₹{Math.floor(Number(currentPrice) * 1.25).toLocaleString()}.00
+                              </span>
+                              <span className="text-sm sm:text-base font-semibold text-emerald-600">
+                                20% Off
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-500 mt-1">
+                              MRP(Inclusive of all taxes)
+                            </p>
+                          </>
+                        ) : (
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span className="text-xl font-bold text-slate-800 tracking-tight">
+                              Price on Request
+                            </span>
+                            {canManageStorefront && isSelectedExecutiveTable && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPriceMatrixTargetDocId(selectedProduct.docId || selectedProduct.id);
+                                  setIsExecPriceMatrixOpen(true);
+                                }}
+                                className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 underline cursor-pointer"
+                              >
+                                Set prices for this table
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Slim Commercial GST Quote Bar */}
@@ -2150,9 +2221,20 @@ export function StorefrontTab({
                                   <div className="flex flex-wrap gap-2">
                                     {vList.map(v => {
                                       const isSel = selId === v.id || (!selId && v.id === vList[0]?.id);
+                                      const isMaterialGroup = /material/i.test(gName);
+                                      const matrixMatPrice =
+                                        isSelectedExecutiveTable && isMaterialGroup
+                                          ? resolveExecutiveTableMatrixPrice(
+                                              selectedProduct,
+                                              activeSizeVar?.size || activeSizeVar?.name,
+                                              v.name,
+                                              productPriceOverrides
+                                            )
+                                          : 0;
                                       const vPrice = parsePriceNumber(v.price);
                                       const vMode = resolveVariantPriceMode(v, baseProductPrice);
-                                      const pricePrefix = vMode === 'addon' ? '+₹' : '₹';
+                                      const pricePrefix = matrixMatPrice > 0 ? '₹' : vMode === 'addon' ? '+₹' : '₹';
+                                      const displayPrice = matrixMatPrice > 0 ? matrixMatPrice : vPrice;
                                       return (
                                         <button
                                           key={v.id}
@@ -2171,9 +2253,9 @@ export function StorefrontTab({
                                           }`}
                                         >
                                           <span className="capitalize">{v.name}</span>
-                                          {vPrice > 0 && (
+                                          {displayPrice > 0 && (
                                             <span className={`font-bold text-xs tabular-nums ${isSel ? 'text-slate-300' : 'text-slate-900'}`}>
-                                              {pricePrefix}{vPrice.toLocaleString()}
+                                              {pricePrefix}{displayPrice.toLocaleString()}
                                             </span>
                                           )}
                                           {isSel && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
@@ -2202,7 +2284,15 @@ export function StorefrontTab({
                                       ? getExecutiveTableReturnStorageSize(sizeLabel)
                                       : null);
                                   const isSelected = selectedSizeVariantId === v.id || (!selectedSizeVariantId && activeSizeVar?.id === v.id);
-                                  const vPrice = parsePriceNumber(v.price);
+                                  const matrixSizePrice = isSelectedExecutiveTable
+                                    ? resolveExecutiveTableMatrixPrice(
+                                        selectedProduct,
+                                        sizeLabel,
+                                        activeMaterialLabel,
+                                        productPriceOverrides
+                                      )
+                                    : 0;
+                                  const vPrice = matrixSizePrice > 0 ? matrixSizePrice : parsePriceNumber(v.price);
                                   return (
                                     <button
                                       key={v.id}
@@ -2551,6 +2641,19 @@ export function StorefrontTab({
                       {filteredProducts.length} items
                     </div>
                   )}
+                  {(isExecutiveTableCategory(selectedCategory) || selectedCategory === 'Office Studio' || selectedCategory === 'All') && (
+                    <button
+                      onClick={() => {
+                        setPriceMatrixTargetDocId(null);
+                        setIsExecPriceMatrixOpen(true);
+                      }}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                      title="Set individual Size × Material prices for each Executive Table"
+                    >
+                      <IndianRupee className="w-4 h-4" />
+                      Executive Price Matrix
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setQualityModalTab('enhance');
@@ -2737,17 +2840,24 @@ export function StorefrontTab({
                       if (!product) return null;
                       const validVariants = (product.variants || []).filter(Boolean);
                       const hasVariants = validVariants.length > 0;
+                      const isCardExecTable = isExecutiveTableCategory(product.category || product.details?.category);
                       const baseCardPrice =
                         product.salesRate ||
                         parsePriceNumber(product.price || product.details?.perUnitPrice || product.details?.totalUnitPrice) ||
-                        14500;
+                        (isCardExecTable ? 0 : 14500);
                       const totalVariantPrices = validVariants
                         .filter(v => resolveVariantPriceMode(v, baseCardPrice) === 'total')
                         .map(v => parsePriceNumber(v?.price))
                         .filter(p => p > 0);
-                      const lowestPrice = totalVariantPrices.length > 0
-                        ? Math.min(...totalVariantPrices)
-                        : baseCardPrice;
+                      const execMatrixMinPrice = isCardExecTable
+                        ? getExecutiveTableLowestMatrixPrice(product, productPriceOverrides)
+                        : 0;
+                      const lowestPrice =
+                        execMatrixMinPrice > 0
+                          ? execMatrixMinPrice
+                          : totalVariantPrices.length > 0
+                          ? Math.min(...totalVariantPrices)
+                          : baseCardPrice;
 
                       return (
                         <div 
@@ -2818,9 +2928,15 @@ export function StorefrontTab({
                             
                              <div className="mt-auto pt-2">
                               <div className="text-2xl font-semibold text-slate-900 mb-3 flex items-start">
-                                <span className="text-sm font-normal mt-1 mr-0.5">₹</span>
-                                <span className="text-xs font-normal text-slate-500 mt-2 mr-1">{hasVariants ? 'From ' : ''}</span>
-                                {lowestPrice.toLocaleString()}
+                                {lowestPrice > 0 ? (
+                                  <>
+                                    <span className="text-sm font-normal mt-1 mr-0.5">₹</span>
+                                    <span className="text-xs font-normal text-slate-500 mt-2 mr-1">{hasVariants ? 'From ' : ''}</span>
+                                    {lowestPrice.toLocaleString()}
+                                  </>
+                                ) : (
+                                  <span className="text-sm font-semibold text-slate-500 py-1">Price on Request</span>
+                                )}
                               </div>
                               <div className="space-y-2">
                                 <button 
@@ -3084,6 +3200,40 @@ export function StorefrontTab({
                 ? { ...p, productImageData: enhancedDataUrl, images: [enhancedDataUrl, ...(p.images || []).slice(1)] }
                 : p
             )
+          );
+        }}
+      />
+
+      <ExecutiveTablePriceMatrixModal
+        isOpen={isExecPriceMatrixOpen}
+        onClose={() => {
+          setIsExecPriceMatrixOpen(false);
+          setPriceMatrixTargetDocId(null);
+        }}
+        executiveTables={products.filter(p => isExecutiveTableCategory(p.category || p.details?.category))}
+        initialProductDocId={priceMatrixTargetDocId}
+        priceOverrides={productPriceOverrides}
+        onTablePricesSaved={(docId, matrix, lowestPrice) => {
+          setProductPriceOverrides(prev => ({ ...prev, [docId]: matrix }));
+          setProducts(prev =>
+            prev.map(p =>
+              (p.docId || p.id) === docId
+                ? {
+                    ...p,
+                    sizeMaterialPrices: matrix,
+                    ...(lowestPrice > 0 ? { price: String(lowestPrice), salesRate: lowestPrice } : {}),
+                  }
+                : p
+            )
+          );
+          setSelectedProduct(prev =>
+            prev && (prev.docId || prev.id) === docId
+              ? {
+                  ...prev,
+                  sizeMaterialPrices: matrix,
+                  ...(lowestPrice > 0 ? { price: String(lowestPrice), salesRate: lowestPrice } : {}),
+                }
+              : prev
           );
         }}
       />

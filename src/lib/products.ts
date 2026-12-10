@@ -89,6 +89,332 @@ export const EXECUTIVE_TABLE_STANDARD_COLORS = [
   { name: 'Teak', colorCode: '#9A6B42' },
 ] as const;
 
+export const EXECUTIVE_TABLE_STANDARD_MATERIALS = [
+  'PLPB',
+  'MDF',
+  'HDHMR',
+  'PLY LAMINATE',
+  'PVC',
+] as const;
+
+export type ExecutiveTablePriceMatrix = Record<string, Record<string, number>>;
+export type ProductPriceMatrixMap = Record<string, ExecutiveTablePriceMatrix>;
+
+const PRODUCT_PRICE_MATRIX_STORAGE_KEY = 'srk_exec_table_prices_by_id_v1';
+const PRODUCT_PRICE_MATRIX_EVENT = 'srk-product-price-matrix-updated';
+
+export const normalizeExecutiveSizeKey = (val?: string): string =>
+  String(val || '')
+    .toLowerCase()
+    .replace(/mm/g, '')
+    .replace(/×/g, 'x')
+    .replace(/[^0-9x]/g, '');
+
+export const normalizeExecutiveMaterialKey = (val?: string): string =>
+  String(val || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+
+export const createEmptyExecutivePriceMatrix = (): ExecutiveTablePriceMatrix => {
+  const out: ExecutiveTablePriceMatrix = {};
+  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
+    const sKey = normalizeExecutiveSizeKey(sizeLabel);
+    out[sKey] = {};
+    for (const mat of EXECUTIVE_TABLE_STANDARD_MATERIALS) {
+      const mKey = normalizeExecutiveMaterialKey(mat);
+      out[sKey][mKey] = 0;
+    }
+  }
+  return out;
+};
+
+export const cloneExecutivePriceMatrix = (
+  source?: ExecutiveTablePriceMatrix | null
+): ExecutiveTablePriceMatrix => {
+  const out: ExecutiveTablePriceMatrix = {};
+  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
+    const sKey = normalizeExecutiveSizeKey(sizeLabel);
+    out[sKey] = {};
+    for (const mat of EXECUTIVE_TABLE_STANDARD_MATERIALS) {
+      const mKey = normalizeExecutiveMaterialKey(mat);
+      const customVal = source?.[sKey]?.[mKey];
+      out[sKey][mKey] =
+        typeof customVal === 'number' && Number.isFinite(customVal) && customVal > 0
+          ? Math.round(customVal)
+          : 0;
+    }
+  }
+  return out;
+};
+
+export const countPricedExecutiveCells = (
+  matrix?: ExecutiveTablePriceMatrix | null
+): number => {
+  if (!matrix) return 0;
+  let count = 0;
+  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
+    const sKey = normalizeExecutiveSizeKey(sizeLabel);
+    for (const mat of EXECUTIVE_TABLE_STANDARD_MATERIALS) {
+      const mKey = normalizeExecutiveMaterialKey(mat);
+      const val = matrix?.[sKey]?.[mKey];
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        count++;
+      }
+    }
+  }
+  return count;
+};
+
+export const getLocalProductPriceMatrixMap = (): ProductPriceMatrixMap => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRODUCT_PRICE_MATRIX_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const out: ProductPriceMatrixMap = {};
+          for (const [docId, mat] of Object.entries(parsed)) {
+            if (docId && mat && typeof mat === 'object') {
+              out[docId] = cloneExecutivePriceMatrix(mat as ExecutiveTablePriceMatrix);
+            }
+          }
+          return out;
+        }
+      }
+    }
+  } catch {}
+  return {};
+};
+
+export const setLocalProductPriceMatrix = (
+  docId: string,
+  matrix: ExecutiveTablePriceMatrix
+): ProductPriceMatrixMap => {
+  const clean = cloneExecutivePriceMatrix(matrix);
+  const current = getLocalProductPriceMatrixMap();
+  const next: ProductPriceMatrixMap = { ...current, [docId]: clean };
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRODUCT_PRICE_MATRIX_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent(PRODUCT_PRICE_MATRIX_EVENT, { detail: next }));
+    }
+  } catch {}
+  return next;
+};
+
+const createSeededRng = (seedStr: string): (() => number) => {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let state = (h >>> 0) || 0x9e3779b9;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+export const generateRandomExecutivePriceMatrix = (
+  seedKey?: string
+): ExecutiveTablePriceMatrix => {
+  const rand = seedKey ? createSeededRng(`exec-table-price-v1:${seedKey}`) : Math.random;
+
+  // Distinct base price per table between ₹18,500 and ₹38,500 (₹100 increments)
+  const basePrice = Math.round((18500 + rand() * 20000) / 100) * 100;
+
+  // Realistic size multipliers with slight per-table variation
+  const sizeMultipliers = [
+    1.0,
+    1.22 + rand() * 0.1,
+    1.42 + rand() * 0.14,
+    1.68 + rand() * 0.2,
+  ];
+
+  // Realistic material multipliers (strictly increasing: PLPB < MDF < HDHMR < PLY LAMINATE < PVC)
+  const matMultipliers = [
+    1.0,
+    1.12 + rand() * 0.08,
+    1.26 + rand() * 0.1,
+    1.44 + rand() * 0.12,
+    1.6 + rand() * 0.14,
+  ];
+
+  const out: ExecutiveTablePriceMatrix = {};
+  EXECUTIVE_TABLE_STANDARD_SIZES.forEach((sizeLabel, si) => {
+    const sKey = normalizeExecutiveSizeKey(sizeLabel);
+    out[sKey] = {};
+    EXECUTIVE_TABLE_STANDARD_MATERIALS.forEach((mat, mi) => {
+      const mKey = normalizeExecutiveMaterialKey(mat);
+      const cellJitter = (rand() - 0.5) * 600; // ±₹300 per cell uniqueness
+      const raw = basePrice * sizeMultipliers[si] * matMultipliers[mi] + cellJitter;
+      out[sKey][mKey] = Math.max(1000, Math.round(raw / 100) * 100);
+    });
+  });
+
+  return out;
+};
+
+export const getProductEffectivePriceMatrix = (
+  product: Product | null | undefined,
+  localMap?: ProductPriceMatrixMap | null
+): ExecutiveTablePriceMatrix => {
+  if (!product) return createEmptyExecutivePriceMatrix();
+  const targetId = product.docId || product.id;
+  const map = localMap ?? getLocalProductPriceMatrixMap();
+  const localEntry = targetId ? map?.[targetId] : undefined;
+  if (localEntry && countPricedExecutiveCells(localEntry) > 0) {
+    return cloneExecutivePriceMatrix(localEntry);
+  }
+  if (product.sizeMaterialPrices && countPricedExecutiveCells(product.sizeMaterialPrices) > 0) {
+    return cloneExecutivePriceMatrix(product.sizeMaterialPrices);
+  }
+  if (isExecutiveTableCategory(product.category || product.details?.category)) {
+    return generateRandomExecutivePriceMatrix(targetId || product.name || 'exec-table');
+  }
+  return createEmptyExecutivePriceMatrix();
+};
+
+export const computeLowestMatrixPrice = (
+  matrix?: ExecutiveTablePriceMatrix | null
+): number => {
+  if (!matrix) return 0;
+  let minPrice = Infinity;
+  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
+    const sKey = normalizeExecutiveSizeKey(sizeLabel);
+    for (const mat of EXECUTIVE_TABLE_STANDARD_MATERIALS) {
+      const mKey = normalizeExecutiveMaterialKey(mat);
+      const val = matrix?.[sKey]?.[mKey];
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0 && val < minPrice) {
+        minPrice = val;
+      }
+    }
+  }
+  return Number.isFinite(minPrice) ? minPrice : 0;
+};
+
+export const saveProductSizeMaterialPrices = async (
+  docId: string,
+  matrix: ExecutiveTablePriceMatrix
+): Promise<{ cloudSynced: boolean; matrix: ExecutiveTablePriceMatrix; lowestPrice: number }> => {
+  const clean = cloneExecutivePriceMatrix(matrix);
+  const lowestPrice = computeLowestMatrixPrice(clean);
+  setLocalProductPriceMatrix(docId, clean);
+
+  try {
+    await updateDoc(doc(db, 'products', docId), {
+      sizeMaterialPrices: clean,
+      ...(lowestPrice > 0 ? { price: String(lowestPrice), salesRate: lowestPrice } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    return { cloudSynced: true, matrix: clean, lowestPrice };
+  } catch (err) {
+    console.warn('Could not sync per-table price matrix to Firestore (saved locally):', err);
+    return { cloudSynced: false, matrix: clean, lowestPrice };
+  }
+};
+
+export const randomizeAllExecutiveTablePrices = async (
+  tables: Product[]
+): Promise<{ updatedMap: ProductPriceMatrixMap; cloudSyncedCount: number; totalCount: number }> => {
+  const current = getLocalProductPriceMatrixMap();
+  const next: ProductPriceMatrixMap = { ...current };
+  const entries: { docId: string; matrix: ExecutiveTablePriceMatrix; lowestPrice: number }[] = [];
+
+  for (const table of tables) {
+    const docId = table.docId || table.id;
+    if (!docId) continue;
+    const matrix = generateRandomExecutivePriceMatrix();
+    const lowestPrice = computeLowestMatrixPrice(matrix);
+    next[docId] = matrix;
+    entries.push({ docId, matrix, lowestPrice });
+  }
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRODUCT_PRICE_MATRIX_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent(PRODUCT_PRICE_MATRIX_EVENT, { detail: next }));
+    }
+  } catch {}
+
+  let cloudSyncedCount = 0;
+  for (const entry of entries) {
+    try {
+      await updateDoc(doc(db, 'products', entry.docId), {
+        sizeMaterialPrices: entry.matrix,
+        ...(entry.lowestPrice > 0
+          ? { price: String(entry.lowestPrice), salesRate: entry.lowestPrice }
+          : {}),
+        updatedAt: new Date().toISOString(),
+      });
+      cloudSyncedCount++;
+    } catch (err) {
+      console.warn('Stopping Firestore sync after quota/network error (all prices saved locally):', err);
+      break;
+    }
+  }
+
+  return { updatedMap: next, cloudSyncedCount, totalCount: entries.length };
+};
+
+export const subscribeToProductPriceMatrixOverrides = (
+  callback: (map: ProductPriceMatrixMap) => void
+) => {
+  callback(getLocalProductPriceMatrixMap());
+
+  const handleLocalEvent = (e: Event) => {
+    const detail = (e as CustomEvent<ProductPriceMatrixMap>).detail;
+    callback(detail || getLocalProductPriceMatrixMap());
+  };
+  const handleStorageEvent = (e: StorageEvent) => {
+    if (e.key === PRODUCT_PRICE_MATRIX_STORAGE_KEY) {
+      callback(getLocalProductPriceMatrixMap());
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PRODUCT_PRICE_MATRIX_EVENT, handleLocalEvent);
+    window.addEventListener('storage', handleStorageEvent);
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PRODUCT_PRICE_MATRIX_EVENT, handleLocalEvent);
+      window.removeEventListener('storage', handleStorageEvent);
+    }
+  };
+};
+
+export const resolveExecutiveTableMatrixPrice = (
+  product: Product | null | undefined,
+  sizeLabel?: string,
+  materialLabel?: string,
+  localMap?: ProductPriceMatrixMap | null
+): number => {
+  if (!product || !isExecutiveTableCategory(product.category || product.details?.category)) {
+    return 0;
+  }
+  const sKey = normalizeExecutiveSizeKey(sizeLabel || EXECUTIVE_TABLE_STANDARD_SIZES[0]);
+  const mKey = normalizeExecutiveMaterialKey(materialLabel || EXECUTIVE_TABLE_STANDARD_MATERIALS[0]);
+
+  const effectiveMatrix = getProductEffectivePriceMatrix(product, localMap);
+  const val = effectiveMatrix?.[sKey]?.[mKey];
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
+};
+
+export const getExecutiveTableLowestMatrixPrice = (
+  product: Product | null | undefined,
+  localMap?: ProductPriceMatrixMap | null
+): number => {
+  if (!product || !isExecutiveTableCategory(product.category || product.details?.category)) {
+    return 0;
+  }
+  const effectiveMatrix = getProductEffectivePriceMatrix(product, localMap);
+  return computeLowestMatrixPrice(effectiveMatrix);
+};
+
 export const isExecutiveTableCategory = (category?: string): boolean => {
   if (!category) return false;
   const norm = category.trim().toLowerCase().replace(/['’]/g, '');
@@ -120,6 +446,12 @@ const normalizeColorKey = (val?: string): string =>
     .trim()
     .toLowerCase()
     .replace(/\bgrey\b/g, 'gray');
+
+const normalizeMaterialKey = (val?: string): string =>
+  String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
 
 export const ensureExecutiveTableStandardVariants = (
   existingVariants: ProductVariant[] | undefined | null,
@@ -188,6 +520,29 @@ export const ensureExecutiveTableStandardVariants = (
     }
   }
 
+  const existingMaterialKeys = new Set(
+    result
+      .filter((v) => v.variantType === 'custom' && /material/i.test(v.groupName || ''))
+      .map((v) => normalizeMaterialKey(v.name))
+      .filter(Boolean)
+  );
+
+  for (const mat of EXECUTIVE_TABLE_STANDARD_MATERIALS) {
+    const key = normalizeMaterialKey(mat);
+    if (!existingMaterialKeys.has(key)) {
+      const slug = key.replace(/[^a-z0-9]+/g, '_');
+      result.push({
+        id: `exec_mat_${prefix}_${slug}`,
+        variantType: 'custom',
+        groupName: 'Material',
+        name: mat,
+        price: '0',
+        priceMode: 'addon',
+      });
+      existingMaterialKeys.add(key);
+    }
+  }
+
   return result;
 };
 
@@ -231,6 +586,7 @@ export interface Product {
   category?: string;
   variants?: ProductVariant[];
   hasVariants?: boolean;
+  sizeMaterialPrices?: ExecutiveTablePriceMatrix;
   productImageData?: string;
   thumbnailData?: string;
   imageHash?: string;

@@ -30,6 +30,12 @@ import {
   isExecutiveTableCategory,
   ensureExecutiveTableStandardVariants,
   EXECUTIVE_TABLE_STANDARD_SIZES,
+  EXECUTIVE_TABLE_STANDARD_MATERIALS,
+  ExecutiveTablePriceMatrix,
+  getProductEffectivePriceMatrix,
+  countPricedExecutiveCells,
+  normalizeExecutiveSizeKey,
+  normalizeExecutiveMaterialKey,
   getExecutiveTableReturnStorageSize
 } from '../lib/products';
 import { getVariantFile, compressImageFile, getProductImages, getProductFile } from '../lib/fileStorage';
@@ -140,6 +146,7 @@ export function NewProductModal({
 
   const [selectedMainCategory, setSelectedMainCategory] = useState('Workstation');
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [sizeMaterialPrices, setSizeMaterialPrices] = useState<ExecutiveTablePriceMatrix>({});
   const [specifications, setSpecifications] = useState<ProductSpecification[]>([
     { label: '', value: '' }
   ]);
@@ -379,6 +386,11 @@ export function NewProductModal({
       const targetId = initialData.docId || initialData.id;
 
       const catForVariants = initialData.category || initialData.details?.category || defaultCategory;
+      setSizeMaterialPrices(
+        isExecutiveTableCategory(catForVariants)
+          ? getProductEffectivePriceMatrix(initialData)
+          : {}
+      );
 
       // Load variants
       if (initialData.variants && initialData.variants.length > 0) {
@@ -432,6 +444,7 @@ export function NewProductModal({
       }
     } else if (isOpen && !initialData) {
       setVariants(ensureExecutiveTableStandardVariants([], defaultCategory));
+      setSizeMaterialPrices({});
       setProductImages([]);
     }
   }, [isOpen, initialData, defaultCategory]);
@@ -678,6 +691,9 @@ export function NewProductModal({
           specifications: cleanSpecs,
           variants: variants,
           hasVariants: variants.length > 0,
+          ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(sizeMaterialPrices) > 0
+            ? { sizeMaterialPrices }
+            : {}),
           details: {
             details: typedDescription,
             description: typedDescription,
@@ -840,6 +856,19 @@ export function NewProductModal({
                 + {p.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => handleAddCustomVariantGroup('Material', [
+                { name: 'PLPB', price: '0', priceMode: 'addon' },
+                { name: 'MDF', price: '0', priceMode: 'addon' },
+                { name: 'HDHMR', price: '0', priceMode: 'addon' },
+                { name: 'PLY LAMINATE', price: '0', priceMode: 'addon' },
+                { name: 'PVC', price: '0', priceMode: 'addon' }
+              ])}
+              className="px-2 py-1 bg-white hover:bg-indigo-50 hover:border-indigo-300 border border-slate-200 rounded-md text-[10px] font-semibold text-slate-700 transition-colors cursor-pointer"
+            >
+              + Material
+            </button>
             <button
               type="button"
               onClick={() => handleAddCustomVariantGroup('Side Storage Options', [
@@ -1751,6 +1780,74 @@ export function NewProductModal({
                             </button>
                           </div>
                         ))}
+
+                        {/* Size × Material Price Matrix (Individual prices for this Executive Table) */}
+                        {isExecutiveTableCategory(formData.category) && (
+                          <div className="mt-4 pt-4 border-t border-slate-200">
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <div>
+                                <h6 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                                  Size × Material Price Matrix (₹) — This Table Only
+                                </h6>
+                                <p className="text-[11px] text-slate-500">
+                                  Enter the specific ₹ price for every Size &amp; Material combination of this Executive Table.
+                                </p>
+                              </div>
+                            </div>
+                            <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                              <table className="w-full text-left border-collapse min-w-[640px]">
+                                <thead>
+                                  <tr className="bg-slate-100 text-[10px] font-bold text-slate-600 uppercase">
+                                    <th className="py-2 px-3">Size &amp; Return</th>
+                                    {EXECUTIVE_TABLE_STANDARD_MATERIALS.map(mat => (
+                                      <th key={mat} className="py-2 px-2 text-center">{mat}</th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {EXECUTIVE_TABLE_STANDARD_SIZES.map(sizeLabel => {
+                                    const sKey = normalizeExecutiveSizeKey(sizeLabel);
+                                    const retSize = getExecutiveTableReturnStorageSize(sizeLabel);
+                                    return (
+                                      <tr key={sizeLabel}>
+                                        <td className="py-2 px-3">
+                                          <div className="text-[11px] font-bold text-slate-800">{sizeLabel}</div>
+                                          {retSize && <div className="text-[10px] text-slate-400">Ret: {retSize}</div>}
+                                        </td>
+                                        {EXECUTIVE_TABLE_STANDARD_MATERIALS.map(mat => {
+                                          const mKey = normalizeExecutiveMaterialKey(mat);
+                                          const customVal = sizeMaterialPrices?.[sKey]?.[mKey];
+                                          return (
+                                            <td key={mat} className="py-1.5 px-1.5">
+                                              <input
+                                                type="number"
+                                                min={0}
+                                                value={customVal && customVal > 0 ? customVal : ''}
+                                                onChange={(e) => {
+                                                  const raw = e.target.value;
+                                                  const num = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
+                                                  setSizeMaterialPrices(prev => ({
+                                                    ...prev,
+                                                    [sKey]: {
+                                                      ...(prev[sKey] || {}),
+                                                      [mKey]: num,
+                                                    },
+                                                  }));
+                                                }}
+                                                placeholder="₹0"
+                                                className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs font-semibold text-slate-900 text-right tabular-nums focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                                              />
+                                            </td>
+                                          );
+                                        })}
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* 3. SIDE STORAGE OPTION */}
