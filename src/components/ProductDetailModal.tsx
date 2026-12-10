@@ -240,12 +240,12 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
             {/* Left: Product Images View */}
             <div className="w-full md:w-5/12 bg-slate-50/70 p-4 sm:p-6 flex flex-col items-center justify-center relative border-b md:border-b-0 md:border-r border-slate-100 min-h-[300px] md:min-h-[460px]">
               {/* Main Image Display */}
-              <div className="w-full flex-1 flex items-center justify-center relative min-h-[220px] sm:min-h-[280px]">
+              <div className="w-full max-w-[380px] aspect-square flex items-center justify-center relative bg-white rounded-2xl overflow-hidden border border-slate-100">
                 {imageSrc ? (
                   <img 
                     src={imageSrc} 
                     alt={product.name} 
-                    className="max-w-full max-h-[260px] sm:max-h-[320px] object-contain mix-blend-multiply transition-all duration-200 drop-shadow-sm" 
+                    className="w-full h-full object-contain mix-blend-multiply transition-all duration-200 drop-shadow-sm" 
                   />
                 ) : (
                   <div className="text-slate-300 flex flex-col items-center py-10">

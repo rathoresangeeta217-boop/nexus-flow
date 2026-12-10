@@ -1,4 +1,4 @@
-import { collection, addDoc, updateDoc, getDocs, orderBy, query, serverTimestamp, doc, onSnapshot, deleteDoc, setDoc } from 'firebase/firestore';
+import { collection, addDoc, updateDoc, getDoc, getDocs, orderBy, query, serverTimestamp, doc, onSnapshot, deleteDoc, setDoc } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 import { 
@@ -23,6 +23,7 @@ export interface ProductVariant {
   groupName?: string;
   name: string;
   size?: string;
+  returnStorageSize?: string;
   color?: string;
   colorCode?: string;
   sideStorage?: string;
@@ -68,6 +69,128 @@ export const resolveVariantPriceMode = (
   return 'addon';
 };
 
+export const EXECUTIVE_TABLE_STANDARD_SIZES = [
+  '1500 x 600 x 750',
+  '1800 x 750 x 750',
+  '2100 x 750 x 750',
+  '2400 x 900 x 750',
+] as const;
+
+export const EXECUTIVE_TABLE_RETURN_STORAGE_BY_SIZE: Record<string, string> = {
+  '1500x600x750': '1500 x 450 x 650',
+  '1800x750x750': '1800 x 450 x 650',
+  '2100x750x750': '1800 x 450 x 650',
+  '2400x900x750': '1800 x 450 x 650',
+};
+
+export const EXECUTIVE_TABLE_STANDARD_COLORS = [
+  { name: 'Frosty White', colorCode: '#F8FAFC' },
+  { name: 'Gray', colorCode: '#94A3B8' },
+  { name: 'Teak', colorCode: '#9A6B42' },
+] as const;
+
+export const isExecutiveTableCategory = (category?: string): boolean => {
+  if (!category) return false;
+  const norm = category.trim().toLowerCase().replace(/['’]/g, '');
+  return norm === 'executive table' || norm === 'executive tables' || norm.includes('executive table');
+};
+
+const normalizeSizeKey = (val?: string): string =>
+  String(val || '')
+    .toLowerCase()
+    .replace(/mm/g, '')
+    .replace(/×/g, 'x')
+    .replace(/[^0-9x]/g, '');
+
+export const getExecutiveTableReturnStorageSize = (sizeLabel?: string): string | null => {
+  const key = normalizeSizeKey(sizeLabel);
+  if (!key) return null;
+  if (EXECUTIVE_TABLE_RETURN_STORAGE_BY_SIZE[key]) {
+    return EXECUTIVE_TABLE_RETURN_STORAGE_BY_SIZE[key];
+  }
+  if (key.startsWith('1500x')) return '1500 x 450 x 650';
+  if (key.startsWith('1800x') || key.startsWith('2100x') || key.startsWith('2400x')) {
+    return '1800 x 450 x 650';
+  }
+  return null;
+};
+
+const normalizeColorKey = (val?: string): string =>
+  String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\bgrey\b/g, 'gray');
+
+export const ensureExecutiveTableStandardVariants = (
+  existingVariants: ProductVariant[] | undefined | null,
+  category?: string,
+  productKey?: string
+): ProductVariant[] => {
+  const base = Array.isArray(existingVariants) ? existingVariants.filter(Boolean) : [];
+  if (!isExecutiveTableCategory(category)) {
+    return base;
+  }
+
+  const prefix = (productKey || 'exec').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'exec';
+  const result: ProductVariant[] = base.map((v) => {
+    if (v.variantType === 'size' || Boolean(v.size)) {
+      const mappedReturn = v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name);
+      return mappedReturn ? { ...v, returnStorageSize: mappedReturn } : v;
+    }
+    return v;
+  });
+
+  const existingColorKeys = new Set(
+    result
+      .filter((v) => v.variantType === 'color' || Boolean((v.color || v.colorCode) && !v.size && !v.sideStorage && !v.electricOption))
+      .map((v) => normalizeColorKey(v.color || v.name))
+      .filter(Boolean)
+  );
+
+  for (const col of EXECUTIVE_TABLE_STANDARD_COLORS) {
+    const key = normalizeColorKey(col.name);
+    if (!existingColorKeys.has(key)) {
+      const slug = key.replace(/[^a-z0-9]+/g, '_');
+      result.push({
+        id: `exec_col_${prefix}_${slug}`,
+        variantType: 'color',
+        name: col.name,
+        color: col.name,
+        colorCode: col.colorCode,
+        price: '0',
+        priceMode: 'addon',
+      });
+      existingColorKeys.add(key);
+    }
+  }
+
+  const existingSizeKeys = new Set(
+    result
+      .filter((v) => v.variantType === 'size' || Boolean(v.size))
+      .map((v) => normalizeSizeKey(v.size || v.name))
+      .filter(Boolean)
+  );
+
+  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
+    const key = normalizeSizeKey(sizeLabel);
+    if (!existingSizeKeys.has(key)) {
+      const returnStorageSize = getExecutiveTableReturnStorageSize(sizeLabel) || undefined;
+      result.push({
+        id: `exec_sz_${prefix}_${key}`,
+        variantType: 'size',
+        name: sizeLabel,
+        size: sizeLabel,
+        ...(returnStorageSize ? { returnStorageSize } : {}),
+        price: '',
+        priceMode: 'total',
+      });
+      existingSizeKeys.add(key);
+    }
+  }
+
+  return result;
+};
+
 export interface ProductSpecification {
   label: string;
   value: string;
@@ -110,6 +233,7 @@ export interface Product {
   hasVariants?: boolean;
   productImageData?: string;
   thumbnailData?: string;
+  imageHash?: string;
   mediaSyncedAt?: string;
   images?: string[];
   spin360Images?: string[];
@@ -130,24 +254,81 @@ export interface LoadedProductMedia {
 const productMediaCache = new Map<string, LoadedProductMedia>();
 const productMediaInflight = new Map<string, Promise<LoadedProductMedia>>();
 const syncedProductMediaIds = new Set<string>();
+let latestProductsCache: Product[] = [];
+
+const mapProductDocSnap = (docSnap: { id: string; data: () => any }): Product => {
+  const data = docSnap.data() || {};
+  const resolvedName = data.name || data.productName || 'Untitled Product';
+  const resolvedCategory = data.category || data.details?.category || '';
+  const resolvedDescription = data.description || data.details?.details || data.details?.description || '';
+  const baseImages = Array.isArray(data.images) ? [...data.images] : [];
+  const baseSpin360 = Array.isArray(data.spin360Images) ? [...data.spin360Images] : [];
+  const primaryImg = data.productImageData || data.thumbnailData || baseImages[0] || undefined;
+  const images = baseImages.length === 0 && primaryImg ? [primaryImg] : baseImages;
+  const cachedMedia = productMediaCache.get(docSnap.id);
+  const rawVariants = (data.variants || []).map((v: any) => {
+    if (v && v.id && !v.imageData && cachedMedia?.variantImages?.[v.id]) {
+      return { ...v, imageData: cachedMedia.variantImages[v.id] };
+    }
+    return v;
+  });
+  const variants = ensureExecutiveTableStandardVariants(rawVariants, resolvedCategory, docSnap.id);
+
+  return {
+    ...data,
+    id: data.id || docSnap.id,
+    docId: docSnap.id,
+    name: resolvedName,
+    category: resolvedCategory,
+    description: resolvedDescription,
+    price: data.price || data.details?.price || data.totalUnitPrice || '0',
+    vendorId: data.vendorId || '',
+    vendorName: data.vendorName || '',
+    createdAt: data.createdAt || null,
+    productImageData: primaryImg,
+    variants,
+    hasVariants: Boolean(variants && variants.length > 0),
+    images,
+    spin360Images: baseSpin360
+  } as Product;
+};
+
+export const fetchProductById = async (productId: string): Promise<Product | null> => {
+  const cleanId = String(productId || '').trim();
+  if (!cleanId) return null;
+  const cached = latestProductsCache.find(
+    (p) => p && (p.docId === cleanId || p.id === cleanId)
+  );
+  if (cached) return cached;
+  try {
+    const snap = await getDoc(doc(db, 'products', cleanId));
+    if (!snap.exists()) return null;
+    return mapProductDocSnap(snap);
+  } catch {
+    return null;
+  }
+};
 
 async function ensureFirestoreSafeDataUrl(
   dataUrl: string,
-  maxWidth = 800,
-  quality = 0.74
+  maxWidth = 1400,
+  quality = 0.9
 ): Promise<string | undefined> {
   if (!dataUrl || typeof dataUrl !== 'string') return undefined;
   let current = dataUrl;
-  if (current.length > 520_000 && current.startsWith('data:image')) {
+  if (current.length > 760_000 && current.startsWith('data:image')) {
     current = await compressDataUrl(current, maxWidth, quality);
   }
-  if (current.length > 720_000 && current.startsWith('data:image')) {
-    current = await compressDataUrl(current, Math.min(540, maxWidth), 0.62);
+  if (current.length > 840_000 && current.startsWith('data:image')) {
+    current = await compressDataUrl(current, Math.min(1100, maxWidth), 0.82);
   }
-  if (current.length > 850_000 && current.startsWith('data:image')) {
-    current = await compressDataUrl(current, 420, 0.52);
+  if (current.length > 880_000 && current.startsWith('data:image')) {
+    current = await compressDataUrl(current, 880, 0.74);
   }
-  return current.length <= 900_000 ? current : undefined;
+  if (current.length > 900_000 && current.startsWith('data:image')) {
+    current = await compressDataUrl(current, 680, 0.65);
+  }
+  return current.length <= 920_000 ? current : undefined;
 }
 
 async function buildCompactThumbnail(source?: string): Promise<string | undefined> {
@@ -155,11 +336,14 @@ async function buildCompactThumbnail(source?: string): Promise<string | undefine
   if (!source.startsWith('data:image')) {
     return source.length <= 2000 ? source : undefined;
   }
-  let thumb = await compressDataUrl(source, 480, 0.68);
-  if (thumb.length > 260_000) {
-    thumb = await compressDataUrl(thumb, 340, 0.56);
+  let thumb = await compressDataUrl(source, 640, 0.8);
+  if (thumb.length > 180_000) {
+    thumb = await compressDataUrl(thumb, 540, 0.72);
   }
-  return thumb.length <= 320_000 ? thumb : undefined;
+  if (thumb.length > 220_000) {
+    thumb = await compressDataUrl(thumb, 440, 0.64);
+  }
+  return thumb.length <= 240_000 ? thumb : undefined;
 }
 
 async function syncProductMediaToFirestore(
@@ -180,7 +364,7 @@ async function syncProductMediaToFirestore(
   const primaryCandidate = payload.primaryImage || payload.images?.[0] || firstVariantImg;
 
   if (primaryCandidate) {
-    const safePrimary = await ensureFirestoreSafeDataUrl(primaryCandidate, 880, 0.76);
+    const safePrimary = await ensureFirestoreSafeDataUrl(primaryCandidate, 1400, 0.9);
     if (safePrimary) {
       writes.push(
         setDoc(doc(mediaCol, 'primary'), {
@@ -194,7 +378,7 @@ async function syncProductMediaToFirestore(
 
   const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
   for (let idx = 0; idx < gallery.length; idx++) {
-    const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 880, 0.75);
+    const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 1400, 0.88);
     if (safeImg) {
       writes.push(
         setDoc(doc(mediaCol, `gallery_${idx}`), {
@@ -209,7 +393,7 @@ async function syncProductMediaToFirestore(
 
   for (const v of payload.variants || []) {
     if (v?.id && v.imageData) {
-      const safeVarImg = await ensureFirestoreSafeDataUrl(v.imageData, 800, 0.75);
+      const safeVarImg = await ensureFirestoreSafeDataUrl(v.imageData, 1200, 0.88);
       if (safeVarImg) {
         writes.push(
           setDoc(doc(mediaCol, `variant_${v.id}`), {
@@ -225,7 +409,7 @@ async function syncProductMediaToFirestore(
 
   const spin = (payload.spin360Images || []).filter(Boolean).slice(0, 24);
   for (let idx = 0; idx < spin.length; idx++) {
-    const safeSpin = await ensureFirestoreSafeDataUrl(spin[idx], 640, 0.65);
+    const safeSpin = await ensureFirestoreSafeDataUrl(spin[idx], 800, 0.75);
     if (safeSpin) {
       writes.push(
         setDoc(doc(mediaCol, `spin_${idx}`), {
@@ -406,8 +590,13 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
   const resolvedCategory = finalData.category || finalData.details?.category || '';
   const resolvedDescription = finalData.description || finalData.details?.details || finalData.details?.description || '';
 
+  const enrichedVariants = ensureExecutiveTableStandardVariants(
+    finalData.variants || [],
+    resolvedCategory
+  );
+
   // 1. Save variant images to IndexedDB and create lightweight variants for Firestore
-  const cleanVariants = await Promise.all((finalData.variants || []).map(async (v: any) => {
+  const cleanVariants = await Promise.all(enrichedVariants.map(async (v: any) => {
     if (v.id && v.imageData) {
       try {
         await saveVariantFile(v.id, v.imageData);
@@ -581,43 +770,17 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
   let active = true;
   let unsubscribeSnapshot: (() => void) | undefined;
 
+  // Immediately emit cached products if available (0ms SPA route switch)
+  if (latestProductsCache.length > 0) {
+    callback(latestProductsCache);
+  }
+
   const processSnapshot = async (snapshot: any) => {
     // 1. Emit Firestore products immediately so mobile/WebView visitors never stall waiting on IndexedDB
-    const immediateProducts: Product[] = snapshot.docs.map((docSnap: any) => {
-      const data = docSnap.data();
-      const resolvedName = data.name || data.productName || 'Untitled Product';
-      const resolvedCategory = data.category || data.details?.category || '';
-      const resolvedDescription = data.description || data.details?.details || data.details?.description || '';
-      const baseImages = Array.isArray(data.images) ? [...data.images] : [];
-      const baseSpin360 = Array.isArray(data.spin360Images) ? [...data.spin360Images] : [];
-      const primaryImg = data.productImageData || data.thumbnailData || baseImages[0] || undefined;
-      const images = baseImages.length === 0 && primaryImg ? [primaryImg] : baseImages;
-      const cachedMedia = productMediaCache.get(docSnap.id);
-      const variants = (data.variants || []).map((v: any) => {
-        if (v && v.id && !v.imageData && cachedMedia?.variantImages?.[v.id]) {
-          return { ...v, imageData: cachedMedia.variantImages[v.id] };
-        }
-        return v;
-      });
-
-      return {
-        ...data,
-        id: data.id || docSnap.id,
-        docId: docSnap.id,
-        name: resolvedName,
-        category: resolvedCategory,
-        description: resolvedDescription,
-        price: data.price || data.details?.price || data.totalUnitPrice || '0',
-        vendorId: data.vendorId || '',
-        vendorName: data.vendorName || '',
-        createdAt: data.createdAt || null,
-        productImageData: primaryImg,
-        variants,
-        hasVariants: Boolean(variants && variants.length > 0),
-        images,
-        spin360Images: baseSpin360
-      } as Product;
-    });
+    const immediateProducts: Product[] = snapshot.docs.map((docSnap: any) =>
+      mapProductDocSnap(docSnap)
+    );
+    latestProductsCache = immediateProducts;
 
     if (active) {
       callback(immediateProducts);
@@ -718,6 +881,7 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
     }));
 
     if (active && foundLocalHydration) {
+      latestProductsCache = hydratedProducts;
       callback(hydratedProducts);
     }
   };

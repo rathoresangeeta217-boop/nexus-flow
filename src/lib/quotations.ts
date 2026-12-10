@@ -28,6 +28,7 @@ export interface SavedQuotationItem {
   variantId?: string;
   variantIds?: string[];
   variantLabel?: string;
+  hsnCode?: string;
   defaultSpecs: string;
   optionalSpecs?: Record<string, string>;
   remarks?: string;
@@ -38,6 +39,40 @@ export interface SavedQuotationItem {
 }
 
 export type QuotationStatus = 'draft' | 'sent' | 'approved' | 'converted' | 'customized';
+
+export type GstTaxType = 'cgst_sgst' | 'igst';
+
+export interface QuotationInvoiceMeta {
+  taxType?: GstTaxType;
+  placeOfSupply?: string;
+  buyerStateCode?: string;
+  buyerStateName?: string;
+  consigneeSameAsBuyer?: boolean;
+  consigneeName?: string;
+  consigneeCompany?: string;
+  consigneeAddress?: string;
+  consigneeGstin?: string;
+  consigneeStateCode?: string;
+  consigneeStateName?: string;
+  buyerOrderNo?: string;
+  buyerOrderDate?: string;
+  deliveryNote?: string;
+  deliveryNoteDate?: string;
+  dispatchDocNo?: string;
+  dispatchedThrough?: string;
+  destination?: string;
+  otherReferences?: string;
+  termsOfDelivery?: string;
+  paymentMode?: string;
+  invoiceCopyLabel?: string;
+  roundOffEnabled?: boolean;
+  itemHsnMap?: Record<string, string>;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+}
 
 export interface SavedQuotation {
   id: string;
@@ -66,8 +101,34 @@ export interface SavedQuotation {
   signedByEmail?: string;
   signedByRole?: string;
   signedAt?: string;
+  piNo?: string;
+  piDate?: string;
+  piGeneratedAt?: string;
+  taxInvoiceNo?: string;
+  taxInvoiceDate?: string;
+  taxInvoiceGeneratedAt?: string;
+  invoiceMeta?: QuotationInvoiceMeta;
   createdAt: any;
   updatedAt?: any;
+}
+
+export function generateDefaultPiNo(quotationNo?: string): string {
+  const digits = (quotationNo || '').replace(/\D+/g, '').slice(-6);
+  const suffix = digits || Math.floor(100000 + Math.random() * 900000).toString();
+  return `PI-SRK-${suffix}`;
+}
+
+export function generateDefaultTaxInvoiceNo(quotationNo?: string, dateStr?: string): string {
+  const d = dateStr ? new Date(dateStr) : new Date();
+  const validDate = Number.isNaN(d.getTime()) ? new Date() : d;
+  const year = validDate.getFullYear();
+  const month = validDate.getMonth() + 1;
+  const fyStart = month >= 4 ? year % 100 : (year - 1) % 100;
+  const fyEnd = (fyStart + 1) % 100;
+  const fyLabel = `${String(fyStart).padStart(2, '0')}-${String(fyEnd).padStart(2, '0')}`;
+  const digits = (quotationNo || '').replace(/\D+/g, '').slice(-4);
+  const suffix = digits || Math.floor(1000 + Math.random() * 9000).toString();
+  return `SRK/${fyLabel}/${suffix}`;
 }
 
 export function isQuotationCustomized(q: Pick<SavedQuotation, 'isCustomized' | 'status'>): boolean {

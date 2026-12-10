@@ -1,12 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Package, Plus, Edit, Eye, FileSpreadsheet } from 'lucide-react';
-import { subscribeToProducts, isReadyToShipProduct, saveProduct, updateProductData, Product, parsePriceNumber, resolveVariantPriceMode } from '../lib/products';
+import { Package, Plus, Edit, Eye, FileSpreadsheet, Trash2, Loader2 } from 'lucide-react';
+import { subscribeToProducts, isReadyToShipProduct, saveProduct, updateProductData, deleteProduct, Product, parsePriceNumber, resolveVariantPriceMode } from '../lib/products';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
+import { useAuth } from '../contexts/AuthContext';
+import { isAdminOrSuperAdmin } from '../lib/orders';
 
 export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
+  const { user, profile } = useAuth();
+  const canDeleteProducts = isAdminOrSuperAdmin(profile, user);
   const [products, setProducts] = useState<Product[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -14,6 +18,8 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedProductForDetail, setSelectedProductForDetail] = useState<Product | null>(null);
+  const [productPendingDelete, setProductPendingDelete] = useState<Product | null>(null);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
 
   useEffect(() => {
     const unsubProducts = subscribeToProducts(setProducts);
@@ -41,6 +47,19 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
     } catch (error) {
       console.error("Error saving product:", error);
       throw error;
+    }
+  };
+
+  const handleConfirmDeleteProduct = async () => {
+    if (!productPendingDelete?.docId) return;
+    setIsDeletingProduct(true);
+    try {
+      await deleteProduct(productPendingDelete.docId, productPendingDelete.variants);
+      setProductPendingDelete(null);
+    } catch (error) {
+      console.error("Error deleting product:", error);
+    } finally {
+      setIsDeletingProduct(false);
     }
   };
 
@@ -246,20 +265,34 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
                     {product.vendorName || '-'}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                    <button 
-                      onClick={() => setSelectedProductForDetail(product)}
-                      title="View Product Page & Description"
-                      className="text-slate-500 hover:text-indigo-600 mr-3.5 p-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
-                    <button 
-                      onClick={() => { setSelectedProduct(product); setIsModalOpen(true); }}
-                      title="Edit Product"
-                      className="text-indigo-600 hover:text-indigo-900 p-1 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
-                    >
-                      <Edit className="w-4 h-4" />
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      <button 
+                        type="button"
+                        onClick={() => setSelectedProductForDetail(product)}
+                        title="View Product Page & Description"
+                        className="text-slate-500 hover:text-indigo-600 p-1.5 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
+                      <button 
+                        type="button"
+                        onClick={() => { setSelectedProduct(product); setIsModalOpen(true); }}
+                        title="Edit Product"
+                        className="text-indigo-600 hover:text-indigo-900 p-1.5 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
+                      >
+                        <Edit className="w-4 h-4" />
+                      </button>
+                      {canDeleteProducts && product.docId && (
+                        <button
+                          type="button"
+                          onClick={() => setProductPendingDelete(product)}
+                          title="Delete Product"
+                          className="text-rose-600 hover:text-rose-800 p-1.5 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </td>
 
                 </tr>
@@ -298,6 +331,43 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
         product={selectedProductForDetail}
         vendor={selectedProductForDetail?.vendorId ? vendors.find(v => v.id === selectedProductForDetail.vendorId) || null : null}
       />
+
+      {productPendingDelete && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Delete Product?</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Are you sure you want to permanently delete <strong>{productPendingDelete.name || (productPendingDelete as any).productName || 'this product'}</strong> from the catalog?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingProduct}
+                onClick={() => setProductPendingDelete(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingProduct}
+                onClick={handleConfirmDeleteProduct}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+              >
+                {isDeletingProduct ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                <span>{isDeletingProduct ? 'Deleting...' : 'Yes, Delete Product'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

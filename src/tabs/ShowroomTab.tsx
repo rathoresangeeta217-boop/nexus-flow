@@ -27,7 +27,8 @@ import {
   ShieldAlert,
   RotateCcw,
   Tag,
-  Clock
+  Clock,
+  UserPlus
 } from 'lucide-react';
 import { ShowroomSubTab, TabName } from '../types';
 import { useAuth } from '../contexts/AuthContext';
@@ -37,10 +38,15 @@ import {
   ShowroomScanLog,
   ShowroomScanAction,
   ShowroomQrUnit,
+  ShowroomFootfallEntry,
+  ShowroomFootfallVisit,
+  ShowroomMovementEntry,
+  ShowroomWeeklyStockingStatus,
   SHOWROOM_FLOOR_ZONES,
   computeStockStatus,
   buildReadyToShipSku,
   buildUnitQrCode,
+  buildShowroomQrScanUrl,
   extractQrCodeFromScan,
   parseUnitQrCode,
   findMatchingStockOrCatalogForQr,
@@ -63,9 +69,24 @@ import {
   createShowroomQrUnit,
   updateShowroomQrUnit,
   deleteShowroomQrUnit,
+  subscribeToShowroomFootfall,
+  saveShowroomFootfall,
+  subscribeToShowroomFootfallVisits,
+  createShowroomFootfallVisit,
+  updateShowroomFootfallVisit,
+  deleteShowroomFootfallVisit,
+  subscribeToShowroomMovements,
+  createShowroomMovement,
+  deleteShowroomMovement,
+  subscribeToShowroomWeeklyStockingStatus,
+  saveShowroomWeeklyStockingStatus,
   generateShowroomBillPDF,
-  generateUnscannedSoldReportPDF
+  generateUnscannedSoldReportPDF,
+  downloadBulkQrLabelsPdf,
+  downloadBulkQrLabelsZip,
+  BulkQrDownloadEntry
 } from '../lib/showroom';
+import { subscribeToOrders, Order } from '../lib/orders';
 import {
   Product,
   subscribeToProducts,
@@ -82,6 +103,7 @@ import {
   ShowroomTagModal
 } from '../components/ShowroomModals';
 import { ShowroomQrDetailPage } from '../components/ShowroomQrDetailPage';
+import { ShowroomOverviewDashboard } from '../components/ShowroomOverviewDashboard';
 
 interface ShowroomTabProps {
   searchQuery?: string;
@@ -98,7 +120,6 @@ type MergedShowroomStockItem = ShowroomStockItem & {
 const SUB_TABS: Array<{ id: ShowroomSubTab; label: string; icon: React.ComponentType<any> }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'stock', label: 'Stock', icon: Boxes },
-  { id: 'billing', label: 'Billing', icon: Receipt },
   { id: 'scans', label: 'Scans', icon: QrCode }
 ];
 
@@ -106,11 +127,12 @@ function resolveCatalogPrice(p: Product): number {
   const direct =
     (typeof p.salesRate === 'number' && p.salesRate > 0 ? p.salesRate : 0) ||
     parsePriceNumber(p.price) ||
+    parsePriceNumber(p.details?.price) ||
     parsePriceNumber(p.details?.totalUnitPrice) ||
     parsePriceNumber(p.details?.perUnitPrice);
   if (direct > 0) return direct;
   const variantPrices = (p.variants || [])
-    .map((v) => Number(v?.price) || 0)
+    .map((v) => parsePriceNumber(v?.price))
     .filter((n) => n > 0);
   return variantPrices.length > 0 ? Math.min(...variantPrices) : 0;
 }
@@ -295,6 +317,14 @@ export function ShowroomTab({
 
   const [savedStockDocs, setSavedStockDocs] = useState<ShowroomStockItem[]>([]);
   const [bills, setBills] = useState<ShowroomBill[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [footfall, setFootfall] = useState<ShowroomFootfallEntry[]>([]);
+  const [footfallVisits, setFootfallVisits] = useState<ShowroomFootfallVisit[]>([]);
+  const [footfallTriggerCount, setFootfallTriggerCount] = useState(0);
+  const [movements, setMovements] = useState<ShowroomMovementEntry[]>([]);
+  const [weeklyStockingMap, setWeeklyStockingMap] = useState<
+    Record<string, ShowroomWeeklyStockingStatus>
+  >({});
   const [copiedScannerLink, setCopiedScannerLink] = useState(false);
   const [scans, setScans] = useState<ShowroomScanLog[]>([]);
   const [rawQrUnits, setRawQrUnits] = useState<ShowroomQrUnit[]>([]);
@@ -321,6 +351,9 @@ export function ShowroomTab({
   const [tagPreviewDocId, setTagPreviewDocId] = useState<string | null>(null);
   const [tagActiveUnitId, setTagActiveUnitId] = useState<string | null>(null);
   const [openedQrDetailCode, setOpenedQrDetailCode] = useState<string | null>(null);
+  const [bulkQrDownloading, setBulkQrDownloading] = useState<'pdf' | 'zip' | null>(null);
+  const [bulkQrProgress, setBulkQrProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkQrError, setBulkQrError] = useState<string | null>(null);
 
   // Billing filters & modal
   const [localBillSearch, setLocalBillSearch] = useState('');
@@ -385,6 +418,21 @@ export function ShowroomTab({
       productsReady = true;
       markReady();
     });
+    const unsubOrders = subscribeToOrders((list) => {
+      setOrders(list);
+    });
+    const unsubFootfall = subscribeToShowroomFootfall((list) => {
+      setFootfall(list);
+    });
+    const unsubFootfallVisits = subscribeToShowroomFootfallVisits((list) => {
+      setFootfallVisits(list);
+    });
+    const unsubMovements = subscribeToShowroomMovements((list) => {
+      setMovements(list);
+    });
+    const unsubWeeklyStatus = subscribeToShowroomWeeklyStockingStatus((map) => {
+      setWeeklyStockingMap(map);
+    });
 
     return () => {
       unsubStock();
@@ -392,6 +440,11 @@ export function ShowroomTab({
       unsubScans();
       unsubQrUnits();
       unsubCatalog();
+      unsubOrders();
+      unsubFootfall();
+      unsubFootfallVisits();
+      unsubMovements();
+      unsubWeeklyStatus();
     };
   }, []);
 
@@ -427,6 +480,11 @@ export function ShowroomTab({
     });
   }, [rawQrUnits, catalogById, catalogBySku]);
 
+  const readyToShipProducts = useMemo(
+    () => catalogProducts.filter((p) => Boolean(p.docId || p.id) && isReadyToShipProduct(p)),
+    [catalogProducts]
+  );
+
   // Merge all Ready to Ship products automatically with saved showroom_stock docs
   const stockItems: MergedShowroomStockItem[] = useMemo(() => {
     const savedByProductId = new Map<string, ShowroomStockItem>();
@@ -438,9 +496,6 @@ export function ShowroomTab({
     });
 
     const consumedDocIds = new Set<string>();
-    const readyToShipProducts = catalogProducts.filter(
-      (p) => Boolean(p.docId || p.id) && isReadyToShipProduct(p)
-    );
 
     const mergedRts: MergedShowroomStockItem[] = readyToShipProducts.map((prod) => {
       const prodId = prod.docId || prod.id;
@@ -513,7 +568,7 @@ export function ShowroomTab({
       if (a.quantity === 0 && b.quantity > 0) return 1;
       return (a.productName || '').localeCompare(b.productName || '');
     });
-  }, [catalogProducts, savedStockDocs, catalogById]);
+  }, [readyToShipProducts, savedStockDocs, catalogById]);
 
   const readyToShipTotalCount = useMemo(
     () => stockItems.filter((i) => i.isReadyToShipCatalog).length,
@@ -1002,7 +1057,87 @@ export function ShowroomTab({
           createdBy: item.createdBy || actor,
           hasExistingDoc: Boolean((item as MergedShowroomStockItem).hasSavedStockDoc)
         });
+        await recordShowroomScan({
+          code: unit.qrCode,
+          stockItemId: targetDocId,
+          qrUnitId: unitDocId,
+          productName: item.productName,
+          category: item.category,
+          floorZone: item.floorZone,
+          action: 'stock_out',
+          quantityDelta: -1,
+          previousQty: prevQty,
+          resultingQty: nextQty,
+          scannedBy: actor,
+          notes: `Deleted QR unit ${unit.qrCode} (-1 qty: ${prevQty} → ${nextQty})`
+        });
       }
+    }
+  };
+
+  // Build Unit #1 QR list for all Ready to Ship products and download in 1 click (PDF sheet or ZIP of PNGs)
+  const handleDownloadAllReadyToShipUnit1Qrs = async (format: 'pdf' | 'zip') => {
+    if (bulkQrDownloading) return;
+    const readyToShipItems = stockItems
+      .filter((item) => item.isReadyToShipCatalog)
+      .slice()
+      .sort((a, b) => (a.productName || '').localeCompare(b.productName || ''));
+
+    if (readyToShipItems.length === 0) {
+      setBulkQrError('No Ready to Ship products found to download.');
+      return;
+    }
+
+    setBulkQrError(null);
+    setBulkQrDownloading(format);
+    setBulkQrProgress({ done: 0, total: readyToShipItems.length });
+
+    try {
+      const seenCodes = new Set<string>();
+      const entries: BulkQrDownloadEntry[] = [];
+
+      for (const item of readyToShipItems) {
+        const itemUnits = getUnitsForStockItem(item);
+        const existingUnit1 =
+          itemUnits.find((u) => Number(u.unitNumber) === 1 && u.status === 'available') ||
+          itemUnits.find((u) => Number(u.unitNumber) === 1);
+
+        const qrCode = (existingUnit1?.qrCode || buildUnitQrCode(item.sku, 1)).trim().toUpperCase();
+        if (!qrCode || seenCodes.has(qrCode)) continue;
+        seenCodes.add(qrCode);
+
+        const scanUrl = buildShowroomQrScanUrl(qrCode, {
+          productId: item.productId || existingUnit1?.productId,
+          productName: item.productName,
+          unitPrice: item.unitPrice,
+          floorZone: item.floorZone,
+          category: item.category
+        });
+
+        entries.push({
+          qrCode,
+          scanUrl,
+          productName: item.productName
+        });
+      }
+
+      const dateTag = new Date().toISOString().slice(0, 10);
+      if (format === 'pdf') {
+        await downloadBulkQrLabelsPdf(entries, {
+          fileName: `Ready-to-Ship-Unit1-QRs-${dateTag}.pdf`,
+          onProgress: (done, total) => setBulkQrProgress({ done, total })
+        });
+      } else {
+        await downloadBulkQrLabelsZip(entries, {
+          fileName: `Ready-to-Ship-Unit1-QRs-${dateTag}.zip`,
+          onProgress: (done, total) => setBulkQrProgress({ done, total })
+        });
+      }
+    } catch (err: any) {
+      setBulkQrError(err?.message || 'Could not generate Ready to Ship QR download.');
+    } finally {
+      setBulkQrDownloading(null);
+      setBulkQrProgress(null);
     }
   };
 
@@ -1555,25 +1690,28 @@ export function ShowroomTab({
           <div className="min-w-0">
             <h2 className="text-2xl font-bold text-slate-900 tracking-tight truncate">Showroom</h2>
             <p className="text-sm text-slate-500">
-              QR-based stock unit tracking (+1 qty per QR), showroom billing, and weekly availability scans
+              QR-based stock unit tracking (+1 qty per QR) and weekly availability scans
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          {canManage && activeSubTab === 'billing' ? (
+          {(activeSubTab === 'overview' || activeSubTab === 'stock') && (
             <button
               type="button"
               onClick={() => {
-                setBillPreselectedItem(null);
-                setIsBillModalOpen(true);
+                if (activeSubTab !== 'overview') {
+                  onSubTabChange('overview');
+                }
+                setFootfallTriggerCount((c) => c + 1);
               }}
               className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              New Showroom Bill
+              <UserPlus className="w-4 h-4" />
+              <span>Add Customer Footfall</span>
             </button>
-          ) : canManage && activeSubTab === 'scans' ? (
+          )}
+          {canManage && activeSubTab === 'scans' && (
             <button
               type="button"
               onClick={() => (cameraActive ? stopCamera() : startCameraScanner())}
@@ -1582,38 +1720,11 @@ export function ShowroomTab({
               {cameraActive ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
               {cameraActive ? 'Stop Camera' : 'Start Camera Scanner'}
             </button>
-          ) : (
-            canManage && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBillPreselectedItem(null);
-                    setIsBillModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Receipt className="w-4 h-4 text-slate-500" />
-                  New Bill
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingStockItem(null);
-                    setIsStockModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Extra Stock
-                </button>
-              </>
-            )
           )}
         </div>
       </div>
 
-      {/* Sub-Tab Bar (Overview | Stock | Billing | Scans) */}
+      {/* Sub-Tab Bar (Overview | Stock | Scans) */}
       <div className="border-b border-slate-200 flex items-center justify-between gap-4 overflow-x-auto">
         <div className="flex items-center gap-1" role="tablist" aria-label="Showroom sub tabs">
           {SUB_TABS.map((tab) => {
@@ -1622,8 +1733,6 @@ export function ShowroomTab({
             const count =
               tab.id === 'stock'
                 ? stockItems.length
-                : tab.id === 'billing'
-                ? bills.length
                 : tab.id === 'scans'
                 ? weeklyAudit.unscannedPresumedSold.length > 0
                   ? `${weeklyAudit.unscannedPresumedSold.length} unscanned`
@@ -1672,369 +1781,78 @@ export function ShowroomTab({
 
       {/* ==================== 1. OVERVIEW SUB-TAB ==================== */}
       {!loading && activeSubTab === 'overview' && (
-        <div className="space-y-6">
-          {/* 4-Column Flat KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-            <div className="p-5">
-              <div className="text-xs font-medium text-slate-500">Showroom Stock Value</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                ₹{metrics.totalStockValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-              </div>
-              <div className="text-xs text-slate-500 mt-1 tabular-nums">
-                {metrics.stockedSkus} of {stockItems.length} SKUs in stock · {metrics.totalUnits} units
-              </div>
-            </div>
-
-            <div className="p-5">
-              <div className="text-xs font-medium text-slate-500">Showroom Revenue</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                ₹{metrics.totalRevenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-              </div>
-              <div className="text-xs text-slate-500 mt-1 tabular-nums">
-                {bills.length} bills · ₹{metrics.pendingDues.toLocaleString('en-IN', { maximumFractionDigits: 0 })} pending
-              </div>
-            </div>
-
-            <div className="p-5">
-              <div className="text-xs font-medium text-slate-500">Weekly QR Verified ({selectedAuditWeek})</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
-                {weeklyAudit.scannedThisWeek.length} / {weeklyAudit.activeUnits.length}
-              </div>
-              <div className="text-xs text-slate-500 mt-1 tabular-nums">
-                {weeklyAudit.progressPct}% active QR tags verified available
-              </div>
-            </div>
-
-            <div className="p-5">
-              <div className="text-xs font-medium text-slate-500">Not Scanned (Presumed Sold)</div>
-              <div
-                className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
-                  weeklyAudit.unscannedPresumedSold.length > 0 ? 'text-rose-700' : 'text-slate-900'
-                }`}
-              >
-                {weeklyAudit.unscannedPresumedSold.length}
-              </div>
-              <div className="text-xs text-slate-500 mt-1 tabular-nums">
-                ₹{weeklyAudit.unscannedValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })} est. value · {weeklyAudit.soldUnits.length} confirmed sold
-              </div>
-            </div>
-          </div>
-
-          {/* 2-Column Operational Split */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left: Recent Bills + Floor Zone Breakdown */}
-            <div className="lg:col-span-7 space-y-6">
-              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">Recent Showroom Bills</h3>
-                    <p className="text-xs text-slate-500">Latest walk-in invoices and payment status</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSubTabChange('billing')}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 whitespace-nowrap cursor-pointer"
-                  >
-                    View all billing
-                  </button>
-                </div>
-
-                {bills.length === 0 ? (
-                  <div className="p-8 text-center">
-                    <p className="text-sm font-semibold text-slate-800">No showroom bills yet</p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Generate a showroom bill to track walk-in sales and deduct floor stock automatically.
-                    </p>
-                    {canManage && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBillPreselectedItem(null);
-                          setIsBillModalOpen(true);
-                        }}
-                        className="mt-3 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
-                      >
-                        Create First Bill
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500">
-                          <th className="py-2.5 px-4">Invoice</th>
-                          <th className="py-2.5 px-4">Customer</th>
-                          <th className="py-2.5 px-4">Status</th>
-                          <th className="py-2.5 px-4 text-right">Amount</th>
-                          <th className="py-2.5 px-4 text-right">PDF</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 text-xs">
-                        {bills.slice(0, 6).map((b) => (
-                          <tr key={b.docId || b.id} className="hover:bg-slate-50/70">
-                            <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
-                              {b.billNo}
-                              <div className="text-[11px] font-normal text-slate-400">{b.billDate}</div>
-                            </td>
-                            <td className="py-3 px-4">
-                              <div className="font-semibold text-slate-900">{b.customerName}</div>
-                              <div className="text-[11px] text-slate-500">
-                                {b.paymentMode} · {b.items.length} item{b.items.length === 1 ? '' : 's'}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 whitespace-nowrap">
-                              <span
-                                className={`font-semibold ${
-                                  b.paymentStatus === 'paid'
-                                    ? 'text-emerald-700'
-                                    : b.paymentStatus === 'partial'
-                                    ? 'text-amber-700'
-                                    : 'text-rose-700'
-                                }`}
-                              >
-                                {b.paymentStatus === 'paid'
-                                  ? 'Paid'
-                                  : b.paymentStatus === 'partial'
-                                  ? 'Partial'
-                                  : 'Pending'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                              ₹{Number(b.grandTotal || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => generateShowroomBillPDF(b)}
-                                className="p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-md cursor-pointer"
-                                title="Download Invoice PDF"
-                              >
-                                <Download className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              {/* Floor Zone Allocation */}
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">Floor Zone Inventory Distribution</h3>
-                    <p className="text-xs text-slate-500">Live valuation across showroom zones (stocked items)</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSubTabChange('stock')}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 whitespace-nowrap cursor-pointer"
-                  >
-                    Update stock quantities
-                  </button>
-                </div>
-
-                {metrics.zonesBreakdown.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4 text-center">
-                    Update quantities in the Stock tab to view inventory valuation by floor zone.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {metrics.zonesBreakdown.map((z) => {
-                      const pct =
-                        metrics.totalStockValue > 0
-                          ? Math.max(4, Math.round((z.value / metrics.totalStockValue) * 100))
-                          : 0;
-                      return (
-                        <div key={z.zone} className="space-y-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-semibold text-slate-800">
-                              {z.zone}{' '}
-                              <span className="font-normal text-slate-400">
-                                · {z.units} units ({z.skus} SKUs)
-                              </span>
-                            </span>
-                            <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                              ₹{z.value.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                            </span>
-                          </div>
-                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-indigo-600 rounded-full"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Right: Stock Alerts + Recent Scans */}
-            <div className="lg:col-span-5 space-y-6">
-              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">Low & Zero Stock Alerts</h3>
-                    <p className="text-xs text-slate-500">Quick restock Ready to Ship showroom items</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSubTabChange('stock')}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 whitespace-nowrap cursor-pointer"
-                  >
-                    Open Stock
-                  </button>
-                </div>
-
-                {metrics.lowStockItems.length + metrics.outOfStockItems.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">
-                    All showroom items are above minimum stock levels.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-200">
-                    {[...metrics.lowStockItems, ...metrics.outOfStockItems].slice(0, 6).map((item) => (
-                      <div key={item.docId || item.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 truncate">{item.productName}</p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            <span className="font-mono">{item.sku}</span> · {item.floorZone} ·{' '}
-                            <span className={item.quantity <= 0 ? 'text-rose-600 font-semibold' : 'text-amber-600 font-semibold'}>
-                              {item.quantity} in stock
-                            </span>
-                          </p>
-                        </div>
-                        {canManage && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              persistStockQuantity(item, item.quantity + 1, {
-                                reason: 'Restocked from Overview alert'
-                              })
-                            }
-                            className="px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            +1 Restock
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Weekly Unscanned (Presumed Sold) Summary Card */}
-              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Unscanned This Week (Presumed Sold)
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      {getWeekDateRangeLabel(selectedAuditWeek)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setScansSubView('unscanned');
-                      onSubTabChange('scans');
-                    }}
-                    className="text-xs font-semibold text-rose-700 hover:text-rose-900 whitespace-nowrap cursor-pointer"
-                  >
-                    Open Unscanned List ({weeklyAudit.unscannedPresumedSold.length})
-                  </button>
-                </div>
-
-                {weeklyAudit.unscannedPresumedSold.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">
-                    {weeklyAudit.activeUnits.length === 0
-                      ? 'Generate QR tags in Stock to start weekly salesperson verification.'
-                      : 'All active showroom QR units have been scanned and verified available this week.'}
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-200">
-                    {weeklyAudit.unscannedPresumedSold.slice(0, 5).map((u) => (
-                      <div key={u.docId || u.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 truncate">
-                            {u.productName} <span className="text-slate-400">· Unit #{u.unitNumber}</span>
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            <span className="font-mono text-rose-700">{u.qrCode}</span> · {u.floorZone}
-                          </p>
-                        </div>
-                        <span className="font-mono text-xs font-bold text-slate-900 tabular-nums shrink-0">
-                          ₹{Number(u.unitPrice || 0).toLocaleString('en-IN')}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">Recent QR & Scan Activity</h3>
-                    <p className="text-xs text-slate-500">QR generation (+1 qty), weekly scans (0 qty), and sales</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setScansSubView('log');
-                      onSubTabChange('scans');
-                    }}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 whitespace-nowrap cursor-pointer"
-                  >
-                    Open scanner
-                  </button>
-                </div>
-
-                {scans.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">
-                    No QR generation or weekly scan activity logged yet.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-200">
-                    {scans.slice(0, 6).map((s) => {
-                      const info = renderScanActionLabel(s.action);
-                      const ActionIcon = info.icon;
-                      return (
-                        <div key={s.docId || s.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 truncate">{s.productName}</p>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              <span className="font-mono">{s.code}</span> · {formatDateTime(s.createdAt)}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <span className={`inline-flex items-center gap-1 text-xs font-semibold ${info.color}`}>
-                              <ActionIcon className="w-3.5 h-3.5" />
-                              {info.label}
-                            </span>
-                            <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                              {s.quantityDelta > 0
-                                ? `+${s.quantityDelta} qty`
-                                : s.quantityDelta < 0
-                                ? `${s.quantityDelta} qty`
-                                : '0 qty (verified)'}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <ShowroomOverviewDashboard
+          orders={orders}
+          bills={bills}
+          stockItems={stockItems}
+          readyToShipProducts={readyToShipProducts}
+          scans={scans}
+          qrUnits={qrUnits}
+          footfall={footfall}
+          footfallVisits={footfallVisits}
+          movements={movements}
+          weeklyStockingMap={weeklyStockingMap}
+          selectedAuditWeek={selectedAuditWeek}
+          weekOptions={weekOptions}
+          onAuditWeekChange={setSelectedAuditWeek}
+          weeklyAudit={weeklyAudit}
+          stockMetrics={{
+            totalStockValue: metrics.totalStockValue,
+            stockedSkus: metrics.stockedSkus,
+            totalUnits: metrics.totalUnits,
+            zonesBreakdown: metrics.zonesBreakdown,
+            lowStockItems: metrics.lowStockItems,
+            outOfStockItems: metrics.outOfStockItems
+          }}
+          canManage={canManage}
+          defaultAttendedBy={profile?.displayName || profile?.email || ''}
+          externalOpenFootfallSignal={footfallTriggerCount}
+          onExternalFootfallHandled={() => setFootfallTriggerCount(0)}
+          onSaveFootfall={async (data) => {
+            await saveShowroomFootfall({
+              ...data,
+              updatedBy: profile?.displayName || profile?.email || 'staff'
+            });
+          }}
+          onAddFootfallVisit={async (data) => {
+            await createShowroomFootfallVisit({
+              ...data,
+              attendedBy: data.attendedBy || profile?.displayName || profile?.email || 'staff'
+            });
+          }}
+          onUpdateFootfallVisit={async (docId, updates) => {
+            await updateShowroomFootfallVisit(docId, updates);
+          }}
+          onDeleteFootfallVisit={async (docId) => {
+            await deleteShowroomFootfallVisit(docId);
+          }}
+          onAddMovement={async (data) => {
+            await createShowroomMovement({
+              ...data,
+              loggedBy: profile?.displayName || profile?.email || 'staff'
+            });
+          }}
+          onDeleteMovement={async (docId) => {
+            await deleteShowroomMovement(docId);
+          }}
+          onToggleWeeklyStockingDone={async (weekKey, nextStatus) => {
+            await saveShowroomWeeklyStockingStatus({
+              weekKey,
+              status: nextStatus,
+              completedBy: profile?.displayName || profile?.email || 'staff'
+            });
+          }}
+          onQuickRestock={async (item) => {
+            await persistStockQuantity(item as MergedShowroomStockItem, item.quantity + 1, {
+              reason: 'Restocked from Overview alert'
+            });
+          }}
+          onSubTabChange={onSubTabChange}
+          onOpenUnscannedTab={() => {
+            setScansSubView('unscanned');
+            onSubTabChange('scans');
+          }}
+        />
       )}
 
       {/* ==================== 2. STOCK SUB-TAB ==================== */}
@@ -2049,14 +1867,58 @@ export function ShowroomTab({
                 {' · '}
                 Click <span className="font-semibold text-indigo-700">Generate QR (+1)</span> to add +1 unit (1st QR = Qty 1, 2nd QR = Qty 2). Weekly QR scans verify availability without adding quantity.
               </div>
-              <div className="font-mono tabular-nums text-slate-700">
-                Total Units: <span className="font-bold text-slate-900">{metrics.totalUnits}</span>
-                {' · '}
-                Active QRs: <span className="font-bold text-indigo-700">{weeklyAudit.activeUnits.length}</span>
-                {' · '}
-                Value: <span className="font-bold text-slate-900">₹{metrics.totalStockValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="font-mono tabular-nums text-slate-700">
+                  Total Units: <span className="font-bold text-slate-900">{metrics.totalUnits}</span>
+                  {' · '}
+                  Active QRs: <span className="font-bold text-indigo-700">{weeklyAudit.activeUnits.length}</span>
+                  {' · '}
+                  Value: <span className="font-bold text-slate-900">₹{metrics.totalStockValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                </div>
+                {readyToShipTotalCount > 0 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(bulkQrDownloading)}
+                      onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf')}
+                      title={`Download printable PDF sheet of Unit #1 QR codes for all ${readyToShipTotalCount} Ready to Ship products`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {bulkQrDownloading === 'pdf' && bulkQrProgress
+                        ? `Preparing PDF (${bulkQrProgress.done}/${bulkQrProgress.total})...`
+                        : `Download All Unit 1 QRs (${readyToShipTotalCount})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(bulkQrDownloading)}
+                      onClick={() => handleDownloadAllReadyToShipUnit1Qrs('zip')}
+                      title={`Download ZIP of individual Unit #1 PNG QR codes for all ${readyToShipTotalCount} Ready to Ship products`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {bulkQrDownloading === 'zip' && bulkQrProgress
+                        ? `ZIP (${bulkQrProgress.done}/${bulkQrProgress.total})...`
+                        : 'PNGs (ZIP)'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
+
+            {bulkQrError && (
+              <div className="px-3 py-2 rounded-md border border-rose-200 bg-rose-50 text-xs font-medium text-rose-700 flex items-center justify-between gap-2">
+                <span>{bulkQrError}</span>
+                <button
+                  type="button"
+                  onClick={() => setBulkQrError(null)}
+                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                  aria-label="Dismiss download error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-200">
               <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
@@ -2265,19 +2127,6 @@ export function ShowroomTab({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setBillPreselectedItem(item);
-                                      setIsBillModalOpen(true);
-                                    }}
-                                    className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md cursor-pointer"
-                                    title="Bill This Item"
-                                  >
-                                    <Receipt className="w-4 h-4" />
-                                  </button>
-                                )}
-                                {canManage && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
                                       setEditingStockItem(item);
                                       setIsStockModalOpen(true);
                                     }}
@@ -2335,213 +2184,7 @@ export function ShowroomTab({
         </div>
       )}
 
-      {/* ==================== 3. BILLING SUB-TAB ==================== */}
-      {!loading && activeSubTab === 'billing' && (
-        <div className="space-y-4">
-          {/* Flat Billing Summary Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">Total Billed</div>
-              <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                ₹{metrics.totalRevenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-              </div>
-            </div>
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">Collected</div>
-              <div className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
-                ₹{metrics.collectedRevenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-              </div>
-            </div>
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">Pending Dues</div>
-              <div className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-1">
-                ₹{metrics.pendingDues.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-              </div>
-            </div>
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">Bills Issued</div>
-              <div className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                {bills.length}
-              </div>
-            </div>
-          </div>
-
-          {/* Filter Toolbar */}
-          <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={localBillSearch}
-                onChange={(e) => setLocalBillSearch(e.target.value)}
-                placeholder="Search invoice no, customer, mobile, or SKU..."
-                className="w-full pl-9 pr-8 py-1.5 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              {localBillSearch && (
-                <button
-                  type="button"
-                  onClick={() => setLocalBillSearch('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
-              {(
-                [
-                  { id: 'ALL', label: 'All Bills' },
-                  { id: 'paid', label: 'Paid' },
-                  { id: 'partial', label: 'Partial' },
-                  { id: 'pending', label: 'Pending' }
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setBillStatusFilter(f.id)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    billStatusFilter === f.id
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Bills Ledger Table */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            {filteredBills.length === 0 ? (
-              <div className="p-12 text-center">
-                <div className="w-11 h-11 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center mx-auto mb-3">
-                  <Receipt className="w-5 h-5" />
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  {bills.length === 0 ? 'No Showroom Bills Created Yet' : 'No Bills Match Filter'}
-                </h3>
-                <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                  Create walk-in invoices with automatic GST calculation, PDF receipt export, and real-time Ready to Ship stock deduction.
-                </p>
-                {canManage && bills.length === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBillPreselectedItem(null);
-                      setIsBillModalOpen(true);
-                    }}
-                    className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    New Showroom Bill
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500">
-                      <th className="py-3 px-4">Invoice & Date</th>
-                      <th className="py-3 px-4">Customer</th>
-                      <th className="py-3 px-4">Items</th>
-                      <th className="py-3 px-4">Payment</th>
-                      <th className="py-3 px-4 text-right">Grand Total</th>
-                      <th className="py-3 px-4 text-right">Paid</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 text-xs">
-                    {filteredBills.map((bill) => (
-                      <tr key={bill.docId || bill.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <div className="font-mono font-bold text-slate-900">{bill.billNo}</div>
-                          <div className="text-slate-500 font-mono">{bill.billDate}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">{bill.customerName}</div>
-                          <div className="text-slate-500">
-                            {bill.customerMobile || 'No phone'}
-                            {bill.customerCompany ? ` · ${bill.customerCompany}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 max-w-[260px]">
-                          <div className="text-slate-800 truncate">
-                            {bill.items.map((i) => `${i.productName} ×${i.quantity}`).join(', ')}
-                          </div>
-                          <div className="text-slate-400">
-                            GST {bill.gstRate}% · {bill.items.length} line{bill.items.length === 1 ? '' : 's'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <div className="font-medium text-slate-800">{bill.paymentMode}</div>
-                          <div
-                            className={`font-semibold ${
-                              bill.paymentStatus === 'paid'
-                                ? 'text-emerald-700'
-                                : bill.paymentStatus === 'partial'
-                                ? 'text-amber-700'
-                                : 'text-rose-700'
-                            }`}
-                          >
-                            {bill.paymentStatus === 'paid'
-                              ? 'Paid in full'
-                              : bill.paymentStatus === 'partial'
-                              ? 'Partial paid'
-                              : 'Payment pending'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                          ₹{Number(bill.grandTotal || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                          ₹{Number(bill.paidAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {canManage && bill.paymentStatus !== 'paid' && (
-                              <button
-                                type="button"
-                                onClick={() => handleMarkBillPaid(bill)}
-                                className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
-                              >
-                                Mark Paid
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => generateShowroomBillPDF(bill)}
-                              className="p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-md cursor-pointer"
-                              title="Download Tax Invoice PDF"
-                            >
-                              <Download className="w-4 h-4" />
-                            </button>
-                            {canManage && (
-                              <button
-                                type="button"
-                                onClick={() => bill.docId && deleteShowroomBill(bill.docId)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
-                                title="Delete Bill"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ==================== 4. SCANS SUB-TAB (WEEKLY AUDIT & UNSCANNED PRESUMED SOLD) ==================== */}
+      {/* ==================== 3. SCANS SUB-TAB (WEEKLY AUDIT & UNSCANNED PRESUMED SOLD) ==================== */}
       {!loading && activeSubTab === 'scans' && (
         <div className="space-y-6">
           {/* Weekly Audit Control Bar + 4-Column Flat KPI Strip */}
@@ -3412,13 +3055,6 @@ export function ShowroomTab({
           stockItems={stockItems}
           catalogProducts={catalogProducts}
           onClose={() => setOpenedQrDetailCode(null)}
-          onBillProduct={(stock) => {
-            const merged = stockItems.find((s) => (s.docId || s.id) === (stock.docId || stock.id));
-            setOpenedQrDetailCode(null);
-            setBillPreselectedItem(merged || stock);
-            onSubTabChange('billing');
-            setIsBillModalOpen(true);
-          }}
         />
       )}
     </div>

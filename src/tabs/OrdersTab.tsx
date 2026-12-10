@@ -45,6 +45,8 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
   const canResetOrder = !isSalesExec;
   const [orderPendingReset, setOrderPendingReset] = useState<Order | null>(null);
   const [isResettingOrder, setIsResettingOrder] = useState(false);
+  const [orderPendingDelete, setOrderPendingDelete] = useState<Order | null>(null);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
   const [orders, setOrders] = useState<Order[]>(() => filterOrdersForUser(BASELINE_ORDERS, profile, user));
   const [isLoading, setIsLoading] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
@@ -55,12 +57,33 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
   const [endDate, setEndDate] = useState('');
   const [activeMenuOrderId, setActiveMenuOrderId] = useState<string | null>(null);
   
+  const SALESPEOPLE = [
+    'Khushboo Modi',
+    'Abhilasha verma',
+    'Anshuman Singh',
+    'Bhawna Khandelwal',
+  ];
+
   const [isEmployeeModalOpen, setIsEmployeeModalOpen] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState('');
+  const [orderActionError, setOrderActionError] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState<string | undefined>();
   const [uploadedFileData, setUploadedFileData] = useState<string | undefined>();
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const effectiveSelectedEmployee = isSalesExec
+    ? (selectedEmployee || canonicalSalesperson || profile?.displayName || '')
+    : selectedEmployee;
+
+  useEffect(() => {
+    if (isSalesExec) {
+      const resolved = canonicalSalesperson || profile?.displayName || '';
+      if (resolved && selectedEmployee !== resolved) {
+        setSelectedEmployee(resolved);
+      }
+    }
+  }, [isSalesExec, canonicalSalesperson, profile?.displayName]);
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
   const [isDocUploadModalOpen, setIsDocUploadModalOpen] = useState(false);
   const [orderForDocUpload, setOrderForDocUpload] = useState<Order | null>(null);
@@ -102,53 +125,72 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
   const visibleOrders = filterOrdersForUser(orders, profile, user);
 
   const handleNewOrderClick = () => {
-    if (isSalesExec && canonicalSalesperson) {
-      setSelectedEmployee(canonicalSalesperson);
+    setOrderActionError(null);
+    if (isSalesExec) {
+      setSelectedEmployee(canonicalSalesperson || profile?.displayName || '');
     }
     setIsEmployeeModalOpen(true);
   };
 
-  const handleProceedToUpload = () => {
+  const handleProceedWithoutFile = () => {
+    if (!effectiveSelectedEmployee) return;
+    setUploadedFileName(undefined);
+    setUploadedFileData(undefined);
     setIsEmployeeModalOpen(false);
-    fileInputRef.current?.click();
+    setIsModalOpen(true);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       const file = e.target.files[0];
       setUploadedFileName(file.name);
-      
-      const isImage = file.type.startsWith('image/');
-      
+      setIsEmployeeModalOpen(false);
+
+      const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(file.name);
+
       if (isImage) {
         const reader = new FileReader();
         reader.onload = (event) => {
+          const rawDataUrl = event.target?.result as string;
           const img = new Image();
           img.onload = () => {
-            const canvas = document.createElement('canvas');
-            let width = img.width;
-            let height = img.height;
-            const maxDimension = 1200;
-            
-            if (width > height && width > maxDimension) {
-              height = Math.round((height * maxDimension) / width);
-              width = maxDimension;
-            } else if (height > maxDimension) {
-              width = Math.round((width * maxDimension) / height);
-              height = maxDimension;
+            try {
+              const canvas = document.createElement('canvas');
+              let width = img.width;
+              let height = img.height;
+              const maxDimension = 1200;
+
+              if (width > height && width > maxDimension) {
+                height = Math.round((height * maxDimension) / width);
+                width = maxDimension;
+              } else if (height > maxDimension) {
+                width = Math.round((width * maxDimension) / height);
+                height = maxDimension;
+              }
+
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext('2d');
+              ctx?.drawImage(img, 0, 0, width, height);
+
+              const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+              setUploadedFileData(compressedDataUrl);
+            } catch {
+              setUploadedFileData(rawDataUrl);
             }
-            
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx?.drawImage(img, 0, 0, width, height);
-            
-            // Compress
-            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
-            setUploadedFileData(compressedDataUrl);
             setIsModalOpen(true);
           };
-          img.src = event.target?.result as string;
+          img.onerror = () => {
+            // Fallback to raw data URL if browser cannot decode image onto canvas (e.g. HEIC)
+            setUploadedFileData(rawDataUrl);
+            setIsModalOpen(true);
+          };
+          img.src = rawDataUrl;
+        };
+        reader.onerror = () => {
+          console.error('Failed to read image file');
+          setUploadedFileData(undefined);
+          setIsModalOpen(true);
         };
         reader.readAsDataURL(file);
       } else {
@@ -158,12 +200,13 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
           setIsModalOpen(true);
         };
         reader.onerror = () => {
-          console.error("Failed to read file");
+          console.error('Failed to read file');
+          setUploadedFileData(undefined);
           setIsModalOpen(true);
         };
         reader.readAsDataURL(file);
       }
-      
+
       e.target.value = '';
     }
   };
@@ -172,8 +215,8 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
     // Extract file data to avoid Firebase size limits
     const { poFileData, drawingFileData, checklistFileData, ...orderDetails } = newOrder;
     const assignedEmployee = isSalesExec
-      ? (canonicalSalesperson || profile?.displayName || orderDetails.employeeName || selectedEmployee || '')
-      : (orderDetails.employeeName || selectedEmployee || '');
+      ? (canonicalSalesperson || profile?.displayName || orderDetails.employeeName || effectiveSelectedEmployee || '')
+      : (orderDetails.employeeName || effectiveSelectedEmployee || '');
 
     const orderData: Order = {
       id: `ORD-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`,
@@ -191,6 +234,7 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
     };
     
     try {
+      setOrderActionError(null);
       await saveOrder(orderData);
       
       // Save files to IndexedDB
@@ -207,17 +251,18 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
 
     } catch (error: any) {
       console.error('Error saving order:', error);
-      alert(`Failed to save order: ${error.message}`);
+      setOrderActionError(`Failed to save order: ${error?.message || 'Unknown error'}`);
     }
   };
 
   const handleDeleteOrder = async (docId: string) => {
     try {
+      setOrderActionError(null);
       await deleteOrder(docId);
       setSelectedOrder(null);
     } catch (error: any) {
       console.error('Error deleting order:', error);
-      alert(`Failed to delete order: ${error.message}`);
+      setOrderActionError(`Failed to delete order: ${error?.message || 'Unknown error'}`);
     }
   };
 
@@ -250,6 +295,13 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
     }
   };
 
+  const normalizeFilterSalesperson = (name: string) => {
+    const cleaned = String(name || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleaned.includes('khushboo') || cleaned.includes('khushbu') || cleaned.includes('khuhboo')) return 'khushboo';
+    if (cleaned.includes('abhilasha')) return 'abhilasha';
+    return cleaned;
+  };
+
   const uniqueSalesPersons = Array.from(
     new Set(visibleOrders.map(o => o.details?.employeeName || o.employee).filter(Boolean))
   ).sort();
@@ -257,7 +309,7 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
   const filteredOrders = visibleOrders.filter(order => {
     if (!isSalesExec && salespersonFilter !== 'all') {
       const orderEmp = order.details?.employeeName || order.employee || '';
-      if (orderEmp !== salespersonFilter) {
+      if (orderEmp !== salespersonFilter && normalizeFilterSalesperson(orderEmp) !== normalizeFilterSalesperson(salespersonFilter)) {
         return false;
       }
     }
@@ -439,61 +491,118 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
 
   return (
     <div className="space-y-6 pb-8">
+      {orderActionError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-3 text-xs font-medium">
+          <span>{orderActionError}</span>
+          <button
+            type="button"
+            onClick={() => setOrderActionError(null)}
+            className="p-1 text-rose-500 hover:bg-rose-100 rounded-md cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {isEmployeeModalOpen && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-xl shadow-xl w-full max-w-md flex flex-col overflow-hidden"
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md flex flex-col overflow-hidden"
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
-              <h2 className="text-lg font-bold text-slate-800">Select Salesperson</h2>
-              <button onClick={() => setIsEmployeeModalOpen(false)} className="p-2 text-slate-400 hover:bg-slate-200 rounded-full transition-colors">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-800">Select Salesperson</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Choose who this order belongs to, then upload the quotation.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEmployeeModalOpen(false)}
+                className="p-2 text-slate-400 hover:bg-slate-200 rounded-full transition-colors cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-6 space-y-4">
-              <label className="block text-sm font-semibold text-slate-700">Employee Name</label>
+            <div className="p-5 sm:p-6 space-y-4">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">Salesperson</label>
               {isSalesExec ? (
                 <div className="space-y-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={selectedEmployee || canonicalSalesperson || profile?.displayName || ''}
-                    className="w-full px-4 py-2 border border-slate-200 bg-slate-50 text-slate-800 font-semibold rounded-lg outline-none cursor-not-allowed"
-                  />
+                  <div className="w-full px-4 py-3 border border-indigo-200 bg-indigo-50/70 text-indigo-900 font-bold rounded-xl flex items-center justify-between">
+                    <span>{effectiveSelectedEmployee || 'Sales Executive'}</span>
+                    <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
+                  </div>
                   <p className="text-xs text-slate-500">
                     Orders you upload are automatically assigned to your account.
                   </p>
                 </div>
               ) : (
-                <select 
-                  value={selectedEmployee}
-                  onChange={(e) => setSelectedEmployee(e.target.value)}
-                  className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
-                >
-                  <option value="" disabled>Select an employee</option>
-                  <option value="Khushboo Modi">Khushboo Modi</option>
-                  <option value="Abhilasha verma">Abhilasha verma</option>
-                  <option value="Anshuman Singh">Anshuman Singh</option>
-                  <option value="Bhawna Khandelwal">Bhawna Khandelwal</option>
-                </select>
+                <div className="grid grid-cols-1 gap-2">
+                  {SALESPEOPLE.map((person) => {
+                    const isSelected = effectiveSelectedEmployee === person;
+                    return (
+                      <button
+                        key={person}
+                        type="button"
+                        onClick={() => setSelectedEmployee(person)}
+                        className={`w-full px-4 py-3 rounded-xl border text-left flex items-center justify-between transition-all cursor-pointer ${
+                          isSelected
+                            ? 'border-indigo-600 bg-indigo-50 text-indigo-900 shadow-2xs ring-2 ring-indigo-500/20'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="text-sm font-semibold">{person}</span>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center border transition-colors ${
+                            isSelected
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
-            <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-3 bg-slate-50">
+            <div className="px-5 sm:px-6 py-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 bg-slate-50">
               <button
-                onClick={() => setIsEmployeeModalOpen(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-200 rounded-lg transition-colors"
+                type="button"
+                onClick={handleProceedWithoutFile}
+                disabled={!effectiveSelectedEmployee}
+                className="text-xs font-semibold text-slate-600 hover:text-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed py-1.5 text-left sm:text-center cursor-pointer transition-colors"
               >
-                Cancel
+                Enter manually without file
               </button>
-              <button
-                onClick={handleProceedToUpload}
-                disabled={!selectedEmployee}
-                className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors disabled:opacity-50 flex items-center"
-              >
-                Next <FileText className="w-4 h-4 ml-2" />
-              </button>
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsEmployeeModalOpen(false)}
+                  className="px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                {effectiveSelectedEmployee ? (
+                  <label
+                    htmlFor="order-quotation-file-input"
+                    className="px-4 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors flex items-center gap-2 cursor-pointer shadow-xs"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Upload Quotation</span>
+                  </label>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="px-4 py-2.5 text-sm font-semibold text-white bg-indigo-600 rounded-xl opacity-50 cursor-not-allowed flex items-center gap-2"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Upload Quotation</span>
+                  </button>
+                )}
+              </div>
             </div>
           </motion.div>
         </div>
@@ -509,7 +618,7 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
         fileName={uploadedFileName} 
         fileData={uploadedFileData}
         onAddOrder={handleAddOrder}
-        employeeName={selectedEmployee}
+        employeeName={effectiveSelectedEmployee}
       />
 
       <OrderDetailsModal 
@@ -605,9 +714,10 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
             <span>New Order</span>
           </button>
           <input 
+            id="order-quotation-file-input"
             type="file" 
             ref={fileInputRef}
-            className="hidden" 
+            className="sr-only" 
             accept=".pdf,.doc,.docx,.xls,.xlsx,image/*" 
             onChange={handleFileChange}
           />
@@ -911,6 +1021,16 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
                           <Upload className="w-3.5 h-3.5" />
                           <span>Docs</span>
                         </button>
+                        {!isSalesExec && (
+                          <button
+                            type="button"
+                            onClick={() => setOrderPendingDelete(order)}
+                            className="py-2 px-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Delete Order"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </motion.div>
                   );
@@ -1038,13 +1158,28 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
                     )}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium relative" onClick={(e) => e.stopPropagation()}>
-                    <button 
-                      onClick={() => setActiveMenuOrderId(activeMenuOrderId === (order.docId || order.id) ? null : (order.docId || order.id))}
-                      className="text-slate-500 hover:text-indigo-600 p-1.5 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
-                      title="Actions & Scheduled Reason"
-                    >
-                      <MoreHorizontal className="w-5 h-5" />
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      {!isSalesExec && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveMenuOrderId(null);
+                            setOrderPendingDelete(order);
+                          }}
+                          className="text-rose-500 hover:text-rose-700 p-1.5 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
+                          title="Delete Order"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button 
+                        onClick={() => setActiveMenuOrderId(activeMenuOrderId === (order.docId || order.id) ? null : (order.docId || order.id))}
+                        className="text-slate-500 hover:text-indigo-600 p-1.5 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
+                        title="Actions & Scheduled Reason"
+                      >
+                        <MoreHorizontal className="w-5 h-5" />
+                      </button>
+                    </div>
 
                     {activeMenuOrderId === (order.docId || order.id) && (
                       <div className="absolute right-6 top-12 z-50 w-56 bg-white rounded-xl shadow-2xl border border-slate-200 py-2 text-left text-xs space-y-1 animate-fadeIn">
@@ -1092,14 +1227,16 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
                           </button>
                         )}
 
-                        <div className="border-t border-slate-100 pt-1">
-                          <button 
-                            onClick={() => { setActiveMenuOrderId(null); handleDeleteOrder(order.docId || order.id); }}
-                            className="w-full px-3 py-1.5 hover:bg-rose-50 text-rose-600 font-semibold flex items-center gap-2 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600" /> Delete Order
-                          </button>
-                        </div>
+                        {!isSalesExec && (
+                          <div className="border-t border-slate-100 pt-1">
+                            <button 
+                              onClick={() => { setActiveMenuOrderId(null); setOrderPendingDelete(order); }}
+                              className="w-full px-3 py-1.5 hover:bg-rose-50 text-rose-600 font-semibold flex items-center gap-2 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-rose-600" /> Delete Order
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </td>
@@ -1201,6 +1338,50 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>{isResettingOrder ? 'Resetting...' : 'Yes, Reset to Pending'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {orderPendingDelete && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Delete Order?</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Are you sure you want to permanently delete <strong>#{orderPendingDelete.id}</strong> ({orderPendingDelete.customer})? This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingOrder}
+                onClick={() => setOrderPendingDelete(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingOrder}
+                onClick={async () => {
+                  setIsDeletingOrder(true);
+                  try {
+                    await handleDeleteOrder(orderPendingDelete.docId || orderPendingDelete.id);
+                    setOrderPendingDelete(null);
+                  } finally {
+                    setIsDeletingOrder(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeletingOrder ? 'Deleting...' : 'Yes, Delete Order'}</span>
               </button>
             </div>
           </div>

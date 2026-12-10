@@ -82,16 +82,16 @@ export async function deleteVariantFile(variantId: string) {
 
 export async function compressDataUrl(
   dataUrl: string,
-  maxWidth = 800,
-  quality = 0.74
+  maxWidth = 1400,
+  quality = 0.88
 ): Promise<string> {
   if (!dataUrl || typeof dataUrl !== 'string') return dataUrl;
   if (!dataUrl.startsWith('data:image')) return dataUrl;
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      let width = img.width;
-      let height = img.height;
+      let width = img.naturalWidth || img.width;
+      let height = img.naturalHeight || img.height;
       if (width > maxWidth || height > maxWidth) {
         if (width >= height) {
           height = Math.round((height * maxWidth) / width);
@@ -109,6 +109,8 @@ export async function compressDataUrl(
         resolve(dataUrl);
         return;
       }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(img, 0, 0, width, height);
@@ -119,17 +121,22 @@ export async function compressDataUrl(
   });
 }
 
-export async function compressImageFile(file: File, maxWidth = 1000, quality = 0.78): Promise<string> {
+export async function compressImageFile(file: File, maxWidth = 1600, quality = 0.92): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (event) => {
       const img = new Image();
       img.onload = () => {
-        let width = img.width;
-        let height = img.height;
-        if (width > maxWidth) {
-          height = Math.round((height * maxWidth) / width);
-          width = maxWidth;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (width > maxWidth || height > maxWidth) {
+          if (width >= height) {
+            height = Math.round((height * maxWidth) / width);
+            width = maxWidth;
+          } else {
+            width = Math.round((width * maxWidth) / height);
+            height = maxWidth;
+          }
         }
         const canvas = document.createElement('canvas');
         canvas.width = width;
@@ -139,6 +146,8 @@ export async function compressImageFile(file: File, maxWidth = 1000, quality = 0
           resolve(event.target?.result as string);
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);

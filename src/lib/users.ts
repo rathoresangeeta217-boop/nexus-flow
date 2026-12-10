@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, setDoc, updateDoc, serverTimestamp, getDocs, query } from 'firebase/firestore';
+import { collection, doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, getDocs, query } from 'firebase/firestore';
 import { db } from './firebase';
 
 export type UserRole = 'super_admin' | 'admin' | 'sales_executive' | 'employee' | 'viewer';
@@ -118,6 +118,11 @@ export const updateUserProfile = async (uid: string, data: Partial<UserProfile>)
     ...data,
     updatedAt: serverTimestamp()
   });
+};
+
+export const deleteUserProfile = async (uid: string) => {
+  const docRef = doc(db, 'users', uid);
+  await deleteDoc(docRef);
 };
 
 export const getAllUsers = async (): Promise<UserProfile[]> => {

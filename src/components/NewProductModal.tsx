@@ -20,7 +20,18 @@ import {
   Palette
 } from 'lucide-react';
 import React, { useState, useRef, useEffect } from 'react';
-import { isCategoryMatch, ProductVariant, ProductSpecification, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore } from '../lib/products';
+import {
+  isCategoryMatch,
+  ProductVariant,
+  ProductSpecification,
+  parsePriceNumber,
+  resolveVariantPriceMode,
+  loadProductMediaFromFirestore,
+  isExecutiveTableCategory,
+  ensureExecutiveTableStandardVariants,
+  EXECUTIVE_TABLE_STANDARD_SIZES,
+  getExecutiveTableReturnStorageSize
+} from '../lib/products';
 import { getVariantFile, compressImageFile, getProductImages, getProductFile } from '../lib/fileStorage';
 
 interface NewProductModalProps {
@@ -63,6 +74,8 @@ export const POPULAR_SIZE_SHORTCUTS = [
 
 export const WORKSTATION_COLORS = [
   { name: "Frosty White", hex: "#F8FAFC" },
+  { name: "Gray", hex: "#94A3B8" },
+  { name: "Teak", hex: "#9A6B42" },
   { name: "Classic Walnut", hex: "#4E342E" },
   { name: "Gothic Grey", hex: "#78909C" },
   { name: "Natural Teak", hex: "#8D6E63" },
@@ -365,6 +378,8 @@ export function NewProductModal({
     if (isOpen && initialData) {
       const targetId = initialData.docId || initialData.id;
 
+      const catForVariants = initialData.category || initialData.details?.category || defaultCategory;
+
       // Load variants
       if (initialData.variants && initialData.variants.length > 0) {
         const loadVariantImages = async () => {
@@ -378,11 +393,11 @@ export function NewProductModal({
             }
             return v;
           }));
-          setVariants(loaded);
+          setVariants(ensureExecutiveTableStandardVariants(loaded, catForVariants, targetId));
         };
         loadVariantImages();
       } else {
-        setVariants([]);
+        setVariants(ensureExecutiveTableStandardVariants([], catForVariants, targetId));
       }
 
       // Load product images
@@ -416,10 +431,18 @@ export function NewProductModal({
         });
       }
     } else if (isOpen && !initialData) {
-      setVariants([]);
+      setVariants(ensureExecutiveTableStandardVariants([], defaultCategory));
       setProductImages([]);
     }
-  }, [isOpen, initialData]);
+  }, [isOpen, initialData, defaultCategory]);
+
+  // If user switches to Executive Table category on a new product with no variants yet, pre-fill standard sizes & colours
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isExecutiveTableCategory(formData.category)) {
+      setVariants(prev => (prev.length === 0 ? ensureExecutiveTableStandardVariants([], formData.category) : prev));
+    }
+  }, [isOpen, formData.category]);
   
   // Category matching
   useEffect(() => {
@@ -1649,30 +1672,46 @@ export function NewProductModal({
                         {/* Quick Add Sizes */}
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[11px] font-bold text-slate-500 mr-1">Quick Add:</span>
-                          {['1800 x 900 x 750 mm', '2100 x 1000 x 750 mm', '2400 x 1200 x 750 mm', '3000 x 1200 x 750 mm'].map(s => (
+                          {[...EXECUTIVE_TABLE_STANDARD_SIZES, '3000 x 1200 x 750'].map(s => (
                             <button
                               key={s}
                               type="button"
-                              onClick={() => handleAddOfficeStudioVariant('size', s, '0')}
+                              onClick={() => handleAddOfficeStudioVariant('size', s, '')}
                               className="px-2 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 flex items-center gap-1 cursor-pointer"
                             >
-                              + {s.split(' ')[0]} mm
+                              + {s}
                             </button>
                           ))}
                         </div>
 
                         {/* List of Size Variants */}
                         {variants.filter(v => v.variantType === 'size' || (v.size && !v.colorCode && !v.sideStorage && !v.electricOption)).map((v) => (
-                          <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                          <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-wrap">
                             <input 
                               type="text"
                               value={v.size || v.name || ''}
-                              onChange={(e) => handleUpdateVariant(v.id, { size: e.target.value, name: e.target.value })}
-                              placeholder="Size / Dimensions (e.g. 1800 x 900 x 750 mm)"
-                              className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                              onChange={(e) => {
+                                const nextSize = e.target.value;
+                                const autoReturn = getExecutiveTableReturnStorageSize(nextSize);
+                                handleUpdateVariant(v.id, {
+                                  size: nextSize,
+                                  name: nextSize,
+                                  ...(autoReturn ? { returnStorageSize: autoReturn } : {})
+                                });
+                              }}
+                              placeholder="Table Size (e.g. 1800 x 750 x 750)"
+                              className="flex-1 min-w-[160px] px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name) || ''}
+                              onChange={(e) => handleUpdateVariant(v.id, { returnStorageSize: e.target.value })}
+                              placeholder="Return Storage (e.g. 1800 x 450 x 650)"
+                              title="Return Storage Size"
+                              className="sm:w-44 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                             />
                             {/* Price */}
-                            <div className="sm:w-36 relative">
+                            <div className="sm:w-32 relative">
                               <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
                               <input 
                                 type="number" 

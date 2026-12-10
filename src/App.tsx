@@ -1,5 +1,6 @@
 
 import { useState, useEffect } from 'react';
+import { ScanLine } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { BottomNav } from './components/BottomNav';
 import { Header } from './components/Header';
@@ -25,10 +26,12 @@ import { useAuth } from './contexts/AuthContext';
 import { AuthView } from './components/AuthView';
 import { UsersTab } from './tabs/UsersTab';
 import { subscribeToOrders, Order } from './lib/orders';
+import { Product } from './lib/products';
 
 const isAdminLoginUrl = (pathname: string) => /^\/adminlogin\/?$/i.test(pathname);
 const isAdminPanelUrl = (pathname: string) => /^\/admin(\/|$)/i.test(pathname) && !isAdminLoginUrl(pathname);
 const isScannerOnlyUrl = (pathname: string) => /^\/(scan|scanner)\/?$/i.test(pathname);
+const isProductUrl = (pathname: string) => /^\/product\/[^/?#]+\/?$/i.test(pathname);
 
 export default function App() {
   const { user, profile, loading, isAdminSession, markAdminLoginSession } = useAuth();
@@ -47,16 +50,52 @@ export default function App() {
   });
   const [showroomSubTab, setShowroomSubTab] = useState<ShowroomSubTab>(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem('srk_showroom_subtab') : null;
-    if (saved === 'overview' || saved === 'stock' || saved === 'billing' || saved === 'scans') {
+    if (saved === 'overview' || saved === 'stock' || saved === 'scans') {
       return saved;
     }
     return 'overview';
   });
 
+  const [scannedProductLaunch, setScannedProductLaunch] = useState<{
+    token: string;
+    product?: Product | null;
+  } | null>(null);
+
+  const handleOpenScannedProduct = (productToken: string, initialProduct?: Product | null) => {
+    const cleanToken = String(productToken || '').trim();
+    if (!cleanToken) return;
+    const nextPath = `/product/${encodeURIComponent(cleanToken)}`;
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState({ fromScan: true }, '', nextPath);
+      } catch {
+        // ignore history errors
+      }
+    }
+    setScannedProductLaunch({ token: cleanToken, product: initialProduct || null });
+    setCurrentPath(nextPath);
+    setActiveTab('Storefront');
+  };
+
+  const handleReturnToScanner = () => {
+    setScannedProductLaunch(null);
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState({}, '', '/scan');
+      } catch {
+        // ignore history errors
+      }
+    }
+    setCurrentPath('/scan');
+  };
+
   useEffect(() => {
     const handlePopState = () => {
       const nextPath = window.location.pathname;
       setCurrentPath(nextPath);
+      if (!isProductUrl(nextPath)) {
+        setScannedProductLaunch(null);
+      }
       if (isAdminLoginUrl(nextPath) || isAdminPanelUrl(nextPath)) {
         setActiveTab(prev => (prev === 'Storefront' ? 'Orders' : prev));
       } else {
@@ -102,10 +141,11 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
 
   useEffect(() => {
-    if (isScannerOnlyUrl(currentPath)) return;
+    if (isScannerOnlyUrl(currentPath) || isProductUrl(currentPath)) return;
+    if (!user || !isAdminSession) return;
     const unsubscribe = subscribeToOrders(setOrders);
     return () => unsubscribe();
-  }, [currentPath]);
+  }, [currentPath, user, isAdminSession]);
   
 
   useEffect(() => {
@@ -140,7 +180,11 @@ export default function App() {
     setSearchQuery('');
   }, [activeTab]);
 
-  if (loading) {
+  if (isScannerOnlyUrl(currentPath)) {
+    return <ScannerOnlyApp onOpenProduct={handleOpenScannedProduct} />;
+  }
+
+  if (loading && !isProductUrl(currentPath)) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
         <div className="w-12 h-12 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg animate-pulse mb-3">
@@ -150,10 +194,6 @@ export default function App() {
         <span className="text-xs text-slate-400 mt-1">Starting showroom visualizer...</span>
       </div>
     );
-  }
-
-  if (isScannerOnlyUrl(currentPath)) {
-    return <ScannerOnlyApp />;
   }
 
   if (scannedQrCode) {
@@ -193,7 +233,25 @@ export default function App() {
       return <AuthView />;
     }
     // Public root URL '/' without an admin login session always shows the public Storefront
-    return <StorefrontTab setActiveTab={setActiveTab} />;
+    return (
+      <>
+        <StorefrontTab
+          setActiveTab={setActiveTab}
+          initialProduct={scannedProductLaunch?.product}
+          initialProductToken={scannedProductLaunch?.token}
+        />
+        {scannedProductLaunch && (
+          <button
+            type="button"
+            onClick={handleReturnToScanner}
+            className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
+          >
+            <ScanLine className="w-4 h-4 text-emerald-400" />
+            Scan Next
+          </button>
+        )}
+      </>
+    );
   }
 
   // Handle active tab fallback if a role doesn't have access to current tab
@@ -244,7 +302,25 @@ export default function App() {
                 setActiveTab={setActiveTab}
               />
             )}
-            {currentTab === 'Storefront' && <StorefrontTab setActiveTab={setActiveTab} />}
+            {currentTab === 'Storefront' && (
+              <>
+                <StorefrontTab
+                  setActiveTab={setActiveTab}
+                  initialProduct={scannedProductLaunch?.product}
+                  initialProductToken={scannedProductLaunch?.token}
+                />
+                {scannedProductLaunch && (
+                  <button
+                    type="button"
+                    onClick={handleReturnToScanner}
+                    className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
+                  >
+                    <ScanLine className="w-4 h-4 text-emerald-400" />
+                    Scan Next
+                  </button>
+                )}
+              </>
+            )}
             {currentTab === 'Production' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductionTab searchQuery={searchQuery} />}
             {currentTab === 'Installation' && <InstallationTab searchQuery={searchQuery} />}
             {currentTab === 'Dispatched' && (profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <DispatchedTab searchQuery={searchQuery} />}

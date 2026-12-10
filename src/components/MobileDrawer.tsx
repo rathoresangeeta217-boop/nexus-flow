@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   Store,
   LayoutDashboard,
-  Receipt,
   QrCode
 } from 'lucide-react';
 import { TabName, ShowroomSubTab } from '../types';
@@ -54,7 +53,6 @@ const navigation = [
 const showroomSubTabs: Array<{ id: ShowroomSubTab; label: string; icon: any }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'stock', label: 'Stock', icon: Boxes },
-  { id: 'billing', label: 'Billing', icon: Receipt },
   { id: 'scans', label: 'Scans', icon: QrCode },
 ];
 

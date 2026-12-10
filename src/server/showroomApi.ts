@@ -8,6 +8,10 @@ export interface ShowroomStoreData {
   qrUnits: Record<string, any>[];
   scans: Record<string, any>[];
   bills: Record<string, any>[];
+  footfall?: Record<string, any>[];
+  footfallVisits?: Record<string, any>[];
+  movements?: Record<string, any>[];
+  weeklyStockingStatus?: Record<string, Record<string, any>>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -121,14 +125,30 @@ function ensureStoreLoaded(): ShowroomStoreData {
         stock: Array.isArray(parsed.stock) ? parsed.stock : [],
         qrUnits: Array.isArray(parsed.qrUnits) ? parsed.qrUnits : [],
         scans: Array.isArray(parsed.scans) ? parsed.scans : [],
-        bills: Array.isArray(parsed.bills) ? parsed.bills : []
+        bills: Array.isArray(parsed.bills) ? parsed.bills : [],
+        footfall: Array.isArray(parsed.footfall) ? parsed.footfall : [],
+        footfallVisits: Array.isArray(parsed.footfallVisits) ? parsed.footfallVisits : [],
+        movements: Array.isArray(parsed.movements) ? parsed.movements : [],
+        weeklyStockingStatus:
+          parsed.weeklyStockingStatus && typeof parsed.weeklyStockingStatus === 'object'
+            ? parsed.weeklyStockingStatus
+            : {}
       };
       return storeCache;
     }
   } catch (err) {
     console.warn('[ShowroomAPI] Failed to read store file, initializing empty store:', err);
   }
-  storeCache = { stock: [], qrUnits: [], scans: [], bills: [] };
+  storeCache = {
+    stock: [],
+    qrUnits: [],
+    scans: [],
+    bills: [],
+    footfall: [],
+    footfallVisits: [],
+    movements: [],
+    weeklyStockingStatus: {}
+  };
   return storeCache;
 }
 
@@ -588,6 +608,227 @@ export function createShowroomApiRouter() {
     store.bills = store.bills.filter((b) => (b.docId || b.id) !== docId);
     persistStore(store);
     res.json({ deleted: true });
+  });
+
+  // Upsert daily customer footfall entry (keyed by YYYY-MM-DD)
+  router.post('/footfall', (req, res) => {
+    const body = req.body || {};
+    const nowIso = new Date().toISOString();
+    const dateStr = cleanStr(body.date, 16, nowIso.slice(0, 10));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      return res.status(400).json({ error: 'Valid YYYY-MM-DD date is required' });
+    }
+    const store = ensureStoreLoaded();
+    if (!Array.isArray(store.footfall)) store.footfall = [];
+    const docId = `ff_${dateStr.replace(/-/g, '')}`;
+    const existingIdx = store.footfall.findIndex(
+      (f) => f.date === dateStr || (f.docId || f.id) === docId
+    );
+    const existing = existingIdx >= 0 ? store.footfall[existingIdx] : null;
+    const deltaWalkIns = Number(body.deltaWalkIns);
+
+    const walkIns = Number.isFinite(deltaWalkIns)
+      ? Math.max(0, Math.floor((Number(existing?.walkIns) || 0) + deltaWalkIns))
+      : Math.floor(cleanNum(body.walkIns, Number(existing?.walkIns) || 0, 0));
+    const enquiries =
+      body.enquiries !== undefined
+        ? Math.floor(cleanNum(body.enquiries, 0, 0))
+        : Number(existing?.enquiries) || 0;
+    const conversions =
+      body.conversions !== undefined
+        ? Math.floor(cleanNum(body.conversions, 0, 0))
+        : Number(existing?.conversions) || 0;
+
+    const record = {
+      id: docId,
+      docId,
+      date: dateStr,
+      walkIns,
+      enquiries,
+      conversions,
+      notes: body.notes !== undefined ? cleanStr(body.notes, 500) : existing?.notes || '',
+      updatedBy: cleanStr(body.updatedBy, 160, 'staff'),
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso
+    };
+
+    if (existingIdx >= 0) {
+      store.footfall[existingIdx] = record;
+    } else {
+      store.footfall.unshift(record);
+    }
+    store.footfall.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    persistStore(store);
+    res.json({ id: docId, entry: record });
+  });
+
+  router.delete('/footfall/:docId', (req, res) => {
+    const { docId } = req.params;
+    if (!isValidId(docId)) {
+      return res.status(400).json({ error: 'Invalid footfall ID' });
+    }
+    const store = ensureStoreLoaded();
+    store.footfall = (store.footfall || []).filter((f) => (f.docId || f.id) !== docId);
+    persistStore(store);
+    res.json({ deleted: true });
+  });
+
+  // Individual Customer Footfall Visit Register
+  const ALLOWED_VISIT_OUTCOMES = new Set(['walk_in', 'enquiry', 'quotation', 'converted']);
+
+  router.post('/footfall-visits', (req, res) => {
+    const body = req.body || {};
+    const customerName = cleanStr(body.customerName, 160);
+    if (!customerName) {
+      return res.status(400).json({ error: 'customerName is required' });
+    }
+    const store = ensureStoreLoaded();
+    if (!Array.isArray(store.footfallVisits)) store.footfallVisits = [];
+    const docId = generateId('fv');
+    const nowIso = new Date().toISOString();
+    const dateStr = cleanStr(body.date, 16, nowIso.slice(0, 10));
+
+    const record = {
+      id: docId,
+      docId,
+      date: /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : nowIso.slice(0, 10),
+      visitTime: cleanStr(
+        body.visitTime,
+        16,
+        new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+      ),
+      customerName,
+      customerPhone: cleanStr(body.customerPhone, 40),
+      customerCompany: cleanStr(body.customerCompany, 160),
+      visitorCount: Math.max(1, Math.min(50, Math.floor(cleanNum(body.visitorCount, 1, 1)))),
+      interestedCategory: cleanStr(body.interestedCategory, 120, 'General Visit'),
+      outcome: ALLOWED_VISIT_OUTCOMES.has(body.outcome) ? body.outcome : 'walk_in',
+      attendedBy: cleanStr(body.attendedBy, 160, 'staff'),
+      notes: cleanStr(body.notes, 500),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    store.footfallVisits.unshift(record);
+    if (store.footfallVisits.length > 1000) {
+      store.footfallVisits = store.footfallVisits.slice(0, 1000);
+    }
+    persistStore(store);
+    res.json({ id: docId, visit: record });
+  });
+
+  router.patch('/footfall-visits/:docId', (req, res) => {
+    const { docId } = req.params;
+    if (!isValidId(docId)) {
+      return res.status(400).json({ error: 'Invalid visit ID' });
+    }
+    const store = ensureStoreLoaded();
+    if (!Array.isArray(store.footfallVisits)) store.footfallVisits = [];
+    const idx = store.footfallVisits.findIndex((v) => (v.docId || v.id) === docId);
+    if (idx < 0) {
+      return res.status(404).json({ error: 'Visit not found' });
+    }
+    const body = req.body || {};
+    const existing = store.footfallVisits[idx];
+    const updated = {
+      ...existing,
+      ...(body.outcome && ALLOWED_VISIT_OUTCOMES.has(body.outcome)
+        ? { outcome: body.outcome }
+        : {}),
+      ...(body.notes !== undefined ? { notes: cleanStr(body.notes, 500) } : {}),
+      ...(body.attendedBy !== undefined ? { attendedBy: cleanStr(body.attendedBy, 160) } : {}),
+      updatedAt: new Date().toISOString()
+    };
+    store.footfallVisits[idx] = updated;
+    persistStore(store);
+    res.json({ id: docId, visit: updated });
+  });
+
+  router.delete('/footfall-visits/:docId', (req, res) => {
+    const { docId } = req.params;
+    if (!isValidId(docId)) {
+      return res.status(400).json({ error: 'Invalid visit ID' });
+    }
+    const store = ensureStoreLoaded();
+    store.footfallVisits = (store.footfallVisits || []).filter(
+      (v) => (v.docId || v.id) !== docId
+    );
+    persistStore(store);
+    res.json({ deleted: true });
+  });
+
+  // Log showroom product arrival or dispatch
+  router.post('/movements', (req, res) => {
+    const body = req.body || {};
+    const type = body.type === 'dispatch' ? 'dispatch' : 'arrival';
+    const productName = cleanStr(body.productName, 200);
+    if (!productName) {
+      return res.status(400).json({ error: 'productName is required' });
+    }
+    const store = ensureStoreLoaded();
+    if (!Array.isArray(store.movements)) store.movements = [];
+    const docId = generateId('mov');
+    const nowIso = new Date().toISOString();
+
+    const record = {
+      id: docId,
+      docId,
+      type,
+      date: cleanStr(body.date, 16, nowIso.slice(0, 10)),
+      productName,
+      sku: cleanStr(body.sku, 64).toUpperCase(),
+      category: cleanStr(body.category, 120, 'Showroom'),
+      quantity: Math.max(1, Math.floor(cleanNum(body.quantity, 1, 1))),
+      partyOrSource: cleanStr(body.partyOrSource, 200),
+      referenceNo: cleanStr(body.referenceNo, 100),
+      notes: cleanStr(body.notes, 500),
+      loggedBy: cleanStr(body.loggedBy, 160, 'staff'),
+      createdAt: nowIso
+    };
+
+    store.movements.unshift(record);
+    if (store.movements.length > 500) {
+      store.movements = store.movements.slice(0, 500);
+    }
+    persistStore(store);
+    res.json({ id: docId, movement: record });
+  });
+
+  router.delete('/movements/:docId', (req, res) => {
+    const { docId } = req.params;
+    if (!isValidId(docId)) {
+      return res.status(400).json({ error: 'Invalid movement ID' });
+    }
+    const store = ensureStoreLoaded();
+    store.movements = (store.movements || []).filter((m) => (m.docId || m.id) !== docId);
+    persistStore(store);
+    res.json({ deleted: true });
+  });
+
+  // Weekly stocking audit status sign-off (Done / Pending)
+  router.post('/stocking-status', (req, res) => {
+    const body = req.body || {};
+    const weekKey = cleanStr(body.weekKey, 20, getIsoWeekKey());
+    if (!/^\d{4}-W\d{2}$/.test(weekKey)) {
+      return res.status(400).json({ error: 'Invalid ISO weekKey' });
+    }
+    const store = ensureStoreLoaded();
+    if (!store.weeklyStockingStatus || typeof store.weeklyStockingStatus !== 'object') {
+      store.weeklyStockingStatus = {};
+    }
+    const status = body.status === 'done' ? 'done' : 'pending';
+    const nowIso = new Date().toISOString();
+    const record = {
+      weekKey,
+      status,
+      completedAt: status === 'done' ? nowIso : '',
+      completedBy: status === 'done' ? cleanStr(body.completedBy, 160, 'staff') : '',
+      notes: cleanStr(body.notes, 500),
+      updatedAt: nowIso
+    };
+    store.weeklyStockingStatus[weekKey] = record;
+    persistStore(store);
+    res.json({ weekKey, record });
   });
 
   return router;

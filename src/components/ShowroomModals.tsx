@@ -1383,17 +1383,10 @@ export function ShowroomTagModal({
     }
   };
 
-  const displayProductName =
-    String(item.productName || activeUnit?.productName || '').trim() || 'Showroom Product';
-
   const handleDownloadTagPng = async () => {
     if (!activeUnit || !qrDataUrl) return;
     try {
-      const labeledPng = await renderQrLabelPngDataUrl(
-        qrDataUrl,
-        displayProductName,
-        activeUnit.qrCode
-      );
+      const labeledPng = await renderQrLabelPngDataUrl(qrDataUrl, activeUnit.qrCode);
       const link = document.createElement('a');
       link.download = `QR-${activeUnit.qrCode}.png`;
       link.href = labeledPng;
@@ -1480,10 +1473,6 @@ export function ShowroomTagModal({
               ) : (
                 <>
                   <div className="border border-slate-300 rounded-xl p-6 bg-white flex flex-col items-center text-center space-y-4">
-                    <h4 className="text-base font-bold text-slate-900 leading-snug break-words max-w-full">
-                      {displayProductName}
-                    </h4>
-
                     {qrDataUrl ? (
                       <img
                         src={qrDataUrl}

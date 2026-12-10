@@ -1,12 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, Product, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize } from '../lib/products';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
+import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Truck, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
-import { getProductFile, getVariantFile, compressImageFile } from '../lib/fileStorage';
+import { getProductFile, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
+import { enhanceProductImageHD } from '../lib/imageEnhancer';
+import { computeImageFingerprint } from '../lib/imageHash';
+import fa701d32hHdImg from '../assets/images/executive_table_fa701d32h_hd_1796904083971.jpg';
+
+const resolveRestoredHdImage = (productName?: string, specification?: string): string | null => {
+  const hay = `${productName || ''} ${specification || ''}`.toUpperCase();
+  if (hay.includes('FA701D32H') || hay.includes('FA701D')) {
+    return fa701d32hHdImg;
+  }
+  return null;
+};
 import { useAuth } from '../contexts/AuthContext';
 import { subscribeToStorefrontBanner, saveStorefrontBanner, removeStorefrontBanner } from '../lib/storefrontSettings';
 import { getTableTopHex, getScreenHex, getLegHex } from '../components/WorkstationLiveRenderer';
@@ -65,7 +77,15 @@ const extractProductTokenFromUrl = (): string | null => {
   return new URLSearchParams(window.location.search).get('product');
 };
 
-export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => void }) {
+export function StorefrontTab({
+  setActiveTab,
+  initialProduct,
+  initialProductToken
+}: {
+  setActiveTab?: (tab: any) => void;
+  initialProduct?: Product | null;
+  initialProductToken?: string | null;
+}) {
   const [products, setProducts] = useState<Product[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [isNewProductModalOpen, setIsNewProductModalOpen] = useState(false);
@@ -74,7 +94,9 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [isQuickUploadingPhoto, setIsQuickUploadingPhoto] = useState(false);
   const quickPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
   const prevSelectedProductIdRef = React.useRef<string | null>(null);
-  const pendingProductIdRef = React.useRef<string | null>(extractProductTokenFromUrl());
+  const pendingProductIdRef = React.useRef<string | null>(
+    initialProduct ? null : initialProductToken || extractProductTokenFromUrl()
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     if (typeof window === 'undefined') return 'All';
@@ -88,7 +110,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [isUploadingBanner, setIsUploadingBanner] = useState(false);
   const [bannerUploadError, setBannerUploadError] = useState<string | null>(null);
   const bannerInputRef = React.useRef<HTMLInputElement | null>(null);
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(initialProduct || null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [selectedSizeVariantId, setSelectedSizeVariantId] = useState<string | null>(null);
   const [selectedSideStorageVariantId, setSelectedSideStorageVariantId] = useState<string | null>(null);
@@ -119,6 +141,10 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
   const [checkoutSuccessToast, setCheckoutSuccessToast] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [pictureToast, setPictureToast] = useState(false);
+  const [enhanceToast, setEnhanceToast] = useState<string | null>(null);
+  const [isEnhancingPhoto, setIsEnhancingPhoto] = useState(false);
+  const [isQualityModalOpen, setIsQualityModalOpen] = useState(false);
+  const [qualityModalTab, setQualityModalTab] = useState<'enhance' | 'duplicates'>('enhance');
   const [copiedShareToast, setCopiedShareToast] = useState(false);
   const [deliveryPincode, setDeliveryPincode] = useState('122008');
   const [checkedPincode, setCheckedPincode] = useState('122008');
@@ -194,6 +220,28 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
     }
   };
 
+  // Immediately display a scanned product or fetch a single doc by ID without waiting for the full catalog
+  useEffect(() => {
+    if (initialProduct) {
+      pendingProductIdRef.current = null;
+      setSelectedProduct(initialProduct);
+      return;
+    }
+    const targetToken = initialProductToken || pendingProductIdRef.current;
+    if (!targetToken || selectedProduct) return;
+    pendingProductIdRef.current = targetToken;
+    let cancelled = false;
+    fetchProductById(targetToken).then((directProd) => {
+      if (!cancelled && directProd && pendingProductIdRef.current === targetToken) {
+        pendingProductIdRef.current = null;
+        setSelectedProduct(directProd);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProduct, initialProductToken]);
+
   useEffect(() => {
     const unsub = subscribeToProducts(setProducts);
     const unsubVendors = subscribeToVendors(setVendors);
@@ -262,6 +310,87 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
     } finally {
       setIsQuickUploadingPhoto(false);
       if (quickPhotoInputRef.current) quickPhotoInputRef.current.value = '';
+    }
+  };
+
+  const handleEnhanceSelectedProductImage = async () => {
+    if (!selectedProduct || isEnhancingPhoto) return;
+    const targetId = selectedProduct.docId || selectedProduct.id;
+    const sourceImg =
+      activeImageSrc ||
+      selectedProductCloudMedia?.primaryImage ||
+      selectedProduct.productImageData ||
+      selectedProduct.images?.[0] ||
+      selectedProduct.thumbnailData;
+    if (!sourceImg) return;
+
+    setIsEnhancingPhoto(true);
+    setEnhanceToast(null);
+    try {
+      const enhanced = await enhanceProductImageHD(sourceImg, {
+        targetSize: 1200,
+        fillRatio: 0.94,
+        sharpenAmount: 0.72,
+        studioClarity: true,
+        jpegQuality: 0.92,
+      });
+
+      setActiveImageSrc(enhanced.dataUrl);
+      setVisualizerView('photo');
+
+      if (targetId && targetId !== 'alfa_workstation_default') {
+        const existingGallery = [
+          ...(selectedProductCloudMedia?.images || []),
+          ...(selectedProduct.images || []),
+        ].filter((img) => img && img !== sourceImg && img !== selectedProduct.thumbnailData);
+        const mergedGallery = [enhanced.dataUrl, ...existingGallery].slice(0, 12);
+
+        await saveProductFile(targetId, enhanced.dataUrl).catch(() => {});
+        await saveProductImages(targetId, mergedGallery).catch(() => {});
+
+        setProducts((prev) =>
+          prev.map((p) =>
+            (p.docId || p.id) === targetId
+              ? { ...p, productImageData: enhanced.dataUrl, images: mergedGallery }
+              : p
+          )
+        );
+        setSelectedProductCloudMedia((prev) => ({
+          primaryImage: enhanced.dataUrl,
+          images: mergedGallery,
+          spin360Images: prev?.spin360Images || [],
+          variantImages: prev?.variantImages || {},
+        }));
+
+        try {
+          const fp = await computeImageFingerprint(enhanced.dataUrl);
+          await updateProductData(targetId, {
+            productImageData: enhanced.dataUrl,
+            images: mergedGallery,
+            ...(fp.dHash ? { imageHash: fp.dHash } : {}),
+          });
+          setEnhanceToast(
+            `Upgraded to ${enhanced.outputWidth}×${enhanced.outputHeight} HD 1:1 (${enhanced.originalWidth}×${enhanced.originalHeight} → HD)`
+          );
+        } catch (saveErr: any) {
+          const msg = String(saveErr?.message || saveErr || '');
+          if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('resource-exhausted')) {
+            setEnhanceToast('Enhanced to 1200×1200 HD locally (Firestore daily quota exceeded)');
+          } else {
+            setEnhanceToast('Enhanced to 1200×1200 HD locally');
+          }
+        }
+      } else {
+        setEnhanceToast(`Upgraded to ${enhanced.outputWidth}×${enhanced.outputHeight} HD 1:1`);
+      }
+
+      setTimeout(() => setEnhanceToast(null), 4200);
+    } catch (err: any) {
+      console.error('HD image enhancement failed:', err);
+      setEnhanceToast('Could not enhance this image');
+      setTimeout(() => setEnhanceToast(null), 3500);
+    } finally {
+      setIsEnhancingPhoto(false);
     }
   };
 
@@ -1267,8 +1396,15 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   currentPrice = resolvedBase + addonTotal;
                 }
 
+                const activeReturnStorageSize =
+                  activeSizeVar?.returnStorageSize ||
+                  (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
+                    ? getExecutiveTableReturnStorageSize(activeSizeVar?.size || activeSizeVar?.name)
+                    : null);
+
                 const summaryParts: string[] = [];
                 if (activeSizeVar) summaryParts.push(`Size: ${activeSizeVar.size || activeSizeVar.name}`);
+                if (activeReturnStorageSize) summaryParts.push(`Return Storage: ${activeReturnStorageSize}`);
                 if (activeStorageVar) summaryParts.push(`Storage: ${activeStorageVar.sideStorage || activeStorageVar.name}`);
                 if (activeElectricVar) summaryParts.push(`Electric: ${activeElectricVar.electricOption || activeElectricVar.name}`);
                 if (activeColorVar) summaryParts.push(`Top Finish: ${activeColorVar.color || activeColorVar.name}`);
@@ -1295,7 +1431,12 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                   allSelectedVariants.find(v => v.id === lastSelectedVariantId) ||
                   allSelectedVariants.find(v => Boolean(v.imageData)) ||
                   activeVariant;
+                const restoredSelectedHd = resolveRestoredHdImage(
+                  selectedProduct.name,
+                  selectedProduct.specification || selectedProduct.details?.specification
+                );
                 const resolvedCurrentImageSrc =
+                  restoredSelectedHd ||
                   activeImageSrc ||
                   imageVariant?.imageData ||
                   (imageVariant?.id ? selectedProductCloudMedia?.variantImages?.[imageVariant.id] : undefined) ||
@@ -1349,11 +1490,29 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                       {/* Left Vertical Thumbnails Sidebar */}
                       {(() => {
                         const angleImages: string[] = [];
-                        if (selectedProductCloudMedia?.primaryImage) angleImages.push(selectedProductCloudMedia.primaryImage);
-                        if (selectedProduct.productImageData) angleImages.push(selectedProduct.productImageData);
+                        const restoredHd = resolveRestoredHdImage(
+                          selectedProduct.name,
+                          selectedProduct.specification || selectedProduct.details?.specification
+                        );
+                        if (restoredHd) angleImages.push(restoredHd);
+                        const hasCloudPrimary = Boolean(selectedProductCloudMedia?.primaryImage);
+                        if (selectedProductCloudMedia?.primaryImage && !restoredHd) angleImages.push(selectedProductCloudMedia.primaryImage);
+                        if (
+                          !restoredHd &&
+                          selectedProduct.productImageData &&
+                          (!hasCloudPrimary || selectedProduct.productImageData !== selectedProduct.thumbnailData)
+                        ) {
+                          angleImages.push(selectedProduct.productImageData);
+                        }
                         if (selectedProduct.details?.productImageData) angleImages.push(selectedProduct.details.productImageData);
                         if (Array.isArray(selectedProductCloudMedia?.images)) angleImages.push(...selectedProductCloudMedia.images);
-                        if (Array.isArray(selectedProduct.images)) angleImages.push(...selectedProduct.images);
+                        if (Array.isArray(selectedProduct.images)) {
+                          selectedProduct.images.forEach(img => {
+                            if (img && (!hasCloudPrimary || img !== selectedProduct.thumbnailData)) {
+                              angleImages.push(img);
+                            }
+                          });
+                        }
                         if (Array.isArray(selectedProduct.details?.images)) angleImages.push(...selectedProduct.details.images);
                         if (Array.isArray(selectedProduct.variants)) {
                           selectedProduct.variants.forEach(v => {
@@ -1448,7 +1607,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                             </div>
 
                             {/* Main Studio Gallery Stage */}
-                            <div className={`flex-1 w-full ${isWorkstation && visualizerView === '3d' ? 'h-[480px] sm:h-[560px] lg:h-[640px] bg-[#F7F8FA]' : 'h-[440px] sm:h-[540px] lg:h-[630px] xl:h-[660px] bg-white'} rounded-2xl flex flex-col items-center justify-center relative overflow-hidden group`}>
+                            <div className={`flex-1 w-full ${isWorkstation && visualizerView === '3d' ? 'h-[480px] sm:h-[560px] lg:h-[640px] bg-[#F7F8FA]' : 'aspect-square max-w-[660px] mx-auto bg-white border border-slate-100'} rounded-2xl flex flex-col items-center justify-center relative overflow-hidden group`}>
                               {/* Top-left 3D / Photo Switcher (Workstations only) */}
                               {isWorkstation && (
                                 <div className="absolute top-3 left-3 z-20 flex items-center bg-white/95 backdrop-blur-sm border border-slate-200/80 rounded-lg p-0.5 shadow-2xs text-xs font-semibold gap-0.5">
@@ -1480,6 +1639,22 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
 
                               {/* Bottom-right subtle image actions */}
                               <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
+                                {canManageStorefront && visualizerView === 'photo' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleEnhanceSelectedProductImage()}
+                                    disabled={isEnhancingPhoto}
+                                    className="px-3.5 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                                    title="Upgrade image to crisp 1200×1200 1:1 HD studio quality"
+                                  >
+                                    {isEnhancingPhoto ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Sparkles className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isEnhancingPhoto ? 'Enhancing...' : 'HD Enhance'}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={handleCaptureSnapshotPicture}
@@ -1511,11 +1686,17 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                 </button>
                               </div>
 
-                              {/* Snapshot feedback toast */}
+                              {/* Snapshot & HD enhance feedback toast */}
                               {pictureToast && (
                                 <div className="absolute top-3 z-30 bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg shadow-lg flex items-center gap-2">
                                   <Check className="w-3.5 h-3.5 text-emerald-400" />
                                   <span>Image downloaded</span>
+                                </div>
+                              )}
+                              {enhanceToast && (
+                                <div className="absolute top-3 z-30 bg-indigo-950 text-white text-xs font-semibold px-3.5 py-2 rounded-lg shadow-lg flex items-center gap-2 max-w-[90%]">
+                                  <Sparkles className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                                  <span className="truncate">{enhanceToast}</span>
                                 </div>
                               )}
 
@@ -1532,13 +1713,15 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                 </div>
                               ) : (
                                 <div 
-                                  className="w-full h-full flex items-center justify-center cursor-zoom-in relative p-2"
+                                  className="w-full h-full aspect-square flex items-center justify-center cursor-zoom-in relative"
                                   onClick={() => setIsPhotoFullscreen(true)}
                                 >
-                                  {activeImageSrc ? (
-                                    <img src={activeImageSrc} alt={selectedProduct.name} className="max-w-full max-h-full object-contain transition-opacity duration-200" />
+                                  {restoredSelectedHd && (!activeImageSrc || activeImageSrc === selectedProduct.productImageData || activeImageSrc === selectedProduct.thumbnailData || activeImageSrc === selectedProductCloudMedia?.primaryImage) ? (
+                                    <img src={restoredSelectedHd} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200" />
+                                  ) : activeImageSrc ? (
+                                    <img src={activeImageSrc} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200" />
                                   ) : activeVariant?.imageData ? (
-                                    <img src={activeVariant.imageData} alt={activeVariant.name} className="max-w-full max-h-full object-contain transition-opacity duration-200" />
+                                    <img src={activeVariant.imageData} alt={activeVariant.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200" />
                                   ) : (
                                     <StorefrontProductImage 
                                       variantId={activeVariant?.id} 
@@ -1546,7 +1729,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                       docId={selectedProduct.docId}
                                       customSrc={resolvedCurrentImageSrc}
                                       productName={selectedProduct.name}
-                                      className="max-w-full max-h-full object-contain"
+                                      className="w-full h-full object-contain"
                                     />
                                   )}
 
@@ -1634,17 +1817,17 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                   </div>
 
                                   <div 
-                                    className="w-full h-full flex items-center justify-center p-8 max-w-6xl max-h-[85vh]"
+                                    className="w-full max-w-[min(85vh,85vw)] aspect-square flex items-center justify-center p-4"
                                     onClick={e => e.stopPropagation()}
                                   >
                                     {visualizerView === '3d' ? (
-                                      <div className="w-full h-full max-w-4xl max-h-[80vh] bg-slate-900 rounded-2xl overflow-hidden shadow-2xl">
+                                      <div className="w-full h-full bg-slate-900 rounded-2xl overflow-hidden shadow-2xl">
                                         <Workstation3DViewer setup={effectiveSetup} />
                                       </div>
                                     ) : activeImageSrc ? (
-                                      <img src={activeImageSrc} alt={selectedProduct.name} className="max-w-full max-h-full object-contain rounded-xl shadow-2xl" />
+                                      <img src={activeImageSrc} alt={selectedProduct.name} className="w-full h-full object-contain rounded-xl shadow-2xl" />
                                     ) : activeVariant?.imageData ? (
-                                      <img src={activeVariant.imageData} alt={activeVariant.name} className="max-w-full max-h-full object-contain rounded-xl shadow-2xl" />
+                                      <img src={activeVariant.imageData} alt={activeVariant.name} className="w-full h-full object-contain rounded-xl shadow-2xl" />
                                     ) : (
                                       <StorefrontProductImage 
                                         variantId={activeVariant?.id} 
@@ -1652,7 +1835,7 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                         docId={selectedProduct.docId}
                                         customSrc={resolvedCurrentImageSrc}
                                         productName={selectedProduct.name}
-                                        className="max-w-full max-h-full object-contain rounded-xl shadow-2xl"
+                                        className="w-full h-full object-contain rounded-xl shadow-2xl"
                                       />
                                     )}
                                   </div>
@@ -2013,7 +2196,12 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 {sizeVariants.map(v => {
                                   const sizeLabel = v.size || v.name;
-                                  const isSelected = selectedSizeVariantId === v.id;
+                                  const returnSize =
+                                    v.returnStorageSize ||
+                                    (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
+                                      ? getExecutiveTableReturnStorageSize(sizeLabel)
+                                      : null);
+                                  const isSelected = selectedSizeVariantId === v.id || (!selectedSizeVariantId && activeSizeVar?.id === v.id);
                                   const vPrice = parsePriceNumber(v.price);
                                   return (
                                     <button
@@ -2030,7 +2218,18 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
                                       }`}
                                     >
-                                      <span className="truncate">{sizeLabel}</span>
+                                      <div className="min-w-0 flex-1">
+                                        <span className="block truncate">{sizeLabel}</span>
+                                        {returnSize && (
+                                          <span
+                                            className={`block text-[10px] font-medium mt-0.5 truncate ${
+                                              isSelected ? 'text-slate-300' : 'text-slate-500'
+                                            }`}
+                                          >
+                                            Return Storage: {returnSize}
+                                          </span>
+                                        )}
+                                      </div>
                                       <div className="shrink-0 flex items-center gap-1.5 tabular-nums">
                                         {vPrice > 0 && (
                                           <span className={`font-bold text-xs ${isSelected ? 'text-slate-200' : 'text-slate-900'}`}>
@@ -2043,6 +2242,12 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                                   );
                                 })}
                               </div>
+                              {activeReturnStorageSize && (
+                                <div className="mt-2.5 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                                  <span className="font-bold text-slate-700">Return Storage Size :</span>
+                                  <span className="font-semibold text-slate-900 tabular-nums">{activeReturnStorageSize}</span>
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -2340,12 +2545,23 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                 )}
               </div>
               {canManageStorefront && (
-                <div className="flex items-center gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5 flex-wrap">
                   {!searchQuery && (
                     <div className="text-sm font-bold text-slate-500 bg-white px-3 py-1.5 rounded-lg border border-slate-200">
                       {filteredProducts.length} items
                     </div>
                   )}
+                  <button
+                    onClick={() => {
+                      setQualityModalTab('enhance');
+                      setIsQualityModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                    title="Upgrade low-res photos to 1200×1200 HD 1:1 or clean duplicate images"
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-300" />
+                    HD Quality & Cleanup
+                  </button>
                   <button
                     onClick={() => setIsBulkUploadOpen(true)}
                     className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
@@ -2539,13 +2755,14 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
                           className="bg-white rounded-xl overflow-hidden group border border-slate-200 hover:shadow-xl transition-all duration-300 flex flex-col cursor-pointer relative"
                           onClick={() => setSelectedProduct(product)}
                         >
-                          <div className="aspect-square bg-slate-100 relative overflow-hidden flex items-center justify-center p-6">
+                          <div className="aspect-square bg-white border-b border-slate-100 relative overflow-hidden flex items-center justify-center p-2.5">
                             <div className="w-full h-full relative flex items-center justify-center transition-transform duration-500 group-hover:scale-105">
                               <StorefrontProductImage
                                 productId={product.docId || product.id}
                                 docId={product.docId}
                                 customSrc={product.productImageData || product.images?.[0] || product.thumbnailData || product.variants?.find(v => v?.imageData)?.imageData}
                                 productName={product.name}
+                                className="w-full h-full object-contain"
                               />
                             </div>
                             {hasVariants && (
@@ -2854,6 +3071,23 @@ export function StorefrontTab({ setActiveTab }: { setActiveTab?: (tab: any) => v
         defaultCategory={selectedCategory !== 'All' ? selectedCategory : 'Ready to Ship'}
       />
 
+      <CategoryQualityModal
+        isOpen={isQualityModalOpen}
+        onClose={() => setIsQualityModalOpen(false)}
+        categoryLabel={selectedCategory === 'All' ? 'All Products' : selectedCategory}
+        products={filteredProducts}
+        initialTab={qualityModalTab}
+        onProductImageEnhanced={(docId, enhancedDataUrl) => {
+          setProducts((prev) =>
+            prev.map((p) =>
+              (p.docId || p.id) === docId
+                ? { ...p, productImageData: enhancedDataUrl, images: [enhancedDataUrl, ...(p.images || []).slice(1)] }
+                : p
+            )
+          );
+        }}
+      />
+
       {/* 2D Technical Infographic Specification Modal */}
       <WorkstationTechnicalInfographicModal
         isOpen={isInfographicOpen}
@@ -2949,18 +3183,23 @@ function StorefrontProductImage({
     let cancelled = false;
     setLoadFailed(false);
 
-    if (customSrc) {
-      setSrc(customSrc);
+    const restoredHd = resolveRestoredHdImage(productName);
+    if (restoredHd) {
+      setSrc(restoredHd);
       return;
     }
 
-    if (!isNearViewport) return;
+    if (customSrc) {
+      setSrc(customSrc);
+    }
+
+    if (!isNearViewport && !customSrc) return;
 
     const resolveImage = async () => {
       if (variantId) {
         try {
           const vUrl = await getVariantFile(variantId);
-          if (!cancelled && vUrl) {
+          if (!cancelled && vUrl && (!customSrc || vUrl.length > customSrc.length)) {
             setSrc(vUrl);
             return;
           }
@@ -2970,33 +3209,35 @@ function StorefrontProductImage({
       if (lookupId) {
         try {
           const pUrl = await getProductFile(lookupId);
-          if (!cancelled && pUrl) {
+          if (!cancelled && pUrl && (!customSrc || pUrl.length > customSrc.length)) {
             setSrc(pUrl);
             return;
           }
         } catch {}
 
-        try {
-          const cloud = await loadProductMediaFromFirestore(lookupId);
-          const cloudBest =
-            (variantId ? cloud.variantImages[variantId] : undefined) ||
-            cloud.primaryImage ||
-            cloud.images[0];
-          if (!cancelled && cloudBest) {
-            setSrc(cloudBest);
-            return;
-          }
-        } catch {}
+        if (!customSrc) {
+          try {
+            const cloud = await loadProductMediaFromFirestore(lookupId);
+            const cloudBest =
+              (variantId ? cloud.variantImages[variantId] : undefined) ||
+              cloud.primaryImage ||
+              cloud.images[0];
+            if (!cancelled && cloudBest) {
+              setSrc(cloudBest);
+              return;
+            }
+          } catch {}
+        }
       }
 
-      if (!cancelled) setSrc(null);
+      if (!cancelled && !customSrc) setSrc(null);
     };
 
     void resolveImage();
     return () => {
       cancelled = true;
     };
-  }, [lookupId, variantId, customSrc, isNearViewport]);
+  }, [lookupId, variantId, customSrc, isNearViewport, productName]);
 
   if (src && !loadFailed) {
     return (

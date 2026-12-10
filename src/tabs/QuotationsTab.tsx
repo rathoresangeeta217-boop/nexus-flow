@@ -11,10 +11,16 @@ import {
   AlertTriangle,
   ShieldCheck,
   Sparkles,
-  Layers
+  Layers,
+  FileSpreadsheet,
+  ReceiptText
 } from 'lucide-react';
 import { Badge } from '../components/Badge';
 import { CreateQuotationModal } from '../components/CreateQuotationModal';
+import {
+  QuotationInvoiceModal,
+  InvoiceDocumentMode
+} from '../components/QuotationInvoiceModal';
 import { subscribeToProducts, Product } from '../lib/products';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -43,6 +49,10 @@ export function QuotationsTab({
   const [products, setProducts] = useState<Product[]>([]);
   const [quotationToDelete, setQuotationToDelete] = useState<SavedQuotation | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [invoiceModalState, setInvoiceModalState] = useState<{
+    quotation: SavedQuotation;
+    mode: InvoiceDocumentMode;
+  } | null>(null);
 
   useEffect(() => {
     const unsub = subscribeToProducts(setProducts);
@@ -59,6 +69,8 @@ export function QuotationsTab({
     if (!sq) return true;
     return (
       (q.quotationNo || '').toLowerCase().includes(sq) ||
+      (q.piNo || '').toLowerCase().includes(sq) ||
+      (q.taxInvoiceNo || '').toLowerCase().includes(sq) ||
       (q.buyerName || '').toLowerCase().includes(sq) ||
       (q.companyName || '').toLowerCase().includes(sq) ||
       (q.mobileNumber || '').toLowerCase().includes(sq) ||
@@ -281,6 +293,34 @@ export function QuotationsTab({
                             <span>E-Signed: {q.signedByName}</span>
                           </div>
                         )}
+                        {(q.piNo || q.taxInvoiceNo) && (
+                          <div className="flex flex-col items-start gap-1 mt-1.5">
+                            {q.piNo && (
+                              <button
+                                type="button"
+                                onClick={() => setInvoiceModalState({ quotation: q, mode: 'pi' })}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10px] font-mono font-semibold text-amber-800 cursor-pointer transition-colors"
+                                title="Open Proforma Invoice (PI)"
+                              >
+                                <FileSpreadsheet className="w-2.5 h-2.5 shrink-0" />
+                                <span>PI: {q.piNo}</span>
+                              </button>
+                            )}
+                            {q.taxInvoiceNo && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInvoiceModalState({ quotation: q, mode: 'tax_invoice' })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-mono font-semibold text-emerald-800 cursor-pointer transition-colors"
+                                title="Open Tally GST Tax Invoice"
+                              >
+                                <ReceiptText className="w-2.5 h-2.5 shrink-0" />
+                                <span>INV: {q.taxInvoiceNo}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-5 py-4">
@@ -399,35 +439,59 @@ export function QuotationsTab({
                       </td>
 
                       <td className="px-5 py-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadSavedPDF(q)}
-                            disabled={downloadingId === q.id}
-                            className="p-2 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                            title="Download A4 Commercial Quotation PDF"
-                          >
-                            <Download className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingQuotation(q);
-                              setIsCreateQuotationModalOpen(true);
-                            }}
-                            className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
-                            title="Edit Quotation"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setQuotationToDelete(q)}
-                            className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                            title="Delete Quotation"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                        <div className="inline-flex flex-col items-end gap-1.5">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setInvoiceModalState({ quotation: q, mode: 'pi' })}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer"
+                              title="Generate Professional Proforma Invoice (PI) PDF"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                              <span>PI</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInvoiceModalState({ quotation: q, mode: 'tax_invoice' })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer"
+                              title="Generate Tally Format GST Tax Invoice PDF"
+                            >
+                              <ReceiptText className="w-3.5 h-3.5 shrink-0" />
+                              <span>Tax Invoice</span>
+                            </button>
+                          </div>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadSavedPDF(q)}
+                              disabled={downloadingId === q.id}
+                              className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                              title="Download A4 Commercial Quotation PDF"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingQuotation(q);
+                                setIsCreateQuotationModalOpen(true);
+                              }}
+                              className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+                              title="Edit Quotation"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuotationToDelete(q)}
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                              title="Delete Quotation"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -448,6 +512,15 @@ export function QuotationsTab({
         }}
         allProducts={products}
         editingQuotation={editingQuotation}
+      />
+
+      {/* Proforma Invoice (PI) & Tally Tax Invoice Modal */}
+      <QuotationInvoiceModal
+        quotation={invoiceModalState?.quotation || null}
+        initialMode={invoiceModalState?.mode || 'pi'}
+        onClose={() => setInvoiceModalState(null)}
+        signerName={currentSigner.name}
+        signerEmail={currentSigner.email}
       />
 
       {/* Delete Confirmation Modal */}

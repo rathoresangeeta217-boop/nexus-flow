@@ -639,7 +639,7 @@ export function ShowroomQrDetailPage({
   const handleDownloadQrPng = async () => {
     if (!qrDataUrl || !unit) return;
     try {
-      const labeledPng = await renderQrLabelPngDataUrl(qrDataUrl, productName, unit.qrCode);
+      const labeledPng = await renderQrLabelPngDataUrl(qrDataUrl, unit.qrCode);
       const link = document.createElement('a');
       link.download = `QR-${unit.qrCode}.png`;
       link.href = labeledPng;
@@ -1143,9 +1143,6 @@ export function ShowroomQrDetailPage({
               <div className="lg:col-span-4 space-y-6">
                 {unit && (
                   <div className="bg-white border border-slate-200 rounded-xl p-5 text-center space-y-3">
-                    <div className="text-sm font-bold text-slate-900 leading-snug break-words">
-                      {productName}
-                    </div>
                     {qrDataUrl && (
                       <img
                         src={qrDataUrl}

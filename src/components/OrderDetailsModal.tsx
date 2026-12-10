@@ -697,10 +697,11 @@ You have a new dispatch scheduled.\n\nOrder ID: ${order.id}\n${items}\n${vehicle
                 <input 
                   type="file" 
                   ref={quotationInputRef} 
-                  className="hidden" 
+                  className="sr-only" 
                   accept=".pdf,.png,.jpg,.jpeg,image/*" 
                   onChange={(e) => {
                     if (e.target.files?.[0]) handleDirectUpload('quotation', e.target.files[0]);
+                    e.target.value = '';
                   }} 
                 />
                 <input 

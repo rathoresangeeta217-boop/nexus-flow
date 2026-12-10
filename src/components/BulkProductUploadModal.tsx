@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   X,
@@ -22,7 +22,13 @@ import {
 import { Vendor } from '../lib/vendors';
 import { CATALOG_CATEGORIES } from './NewProductModal';
 import { extractAllSheetsExcelImages, extractImageUrlsFromCellValue } from '../lib/excelImageExtractor';
-import { compressImageFile } from '../lib/fileStorage';
+import { compressImageFile, getProductFile } from '../lib/fileStorage';
+import {
+  ImageFingerprint,
+  computeImageFingerprint,
+  areImageFingerprintsDuplicate,
+  normalizeImageExactKey
+} from '../lib/imageHash';
 
 interface BulkProductUploadModalProps {
   isOpen: boolean;
@@ -33,6 +39,14 @@ interface BulkProductUploadModalProps {
 }
 
 type DuplicateMode = 'skip' | 'update' | 'add_new';
+type DuplicateMatchBy = 'image' | 'image_or_name' | 'name';
+type DuplicateReason = 'existing_image' | 'existing_name' | 'sheet_image' | 'sheet_name';
+
+interface ExistingImageEntry {
+  docId: string;
+  name: string;
+  fingerprint: ImageFingerprint;
+}
 
 interface ParsedProductRow {
   rowKey: string;
@@ -44,7 +58,11 @@ interface ParsedProductRow {
   qty: string;
   images: string[];
   imageFileHint?: string;
+  imageFingerprint?: ImageFingerprint | null;
   matchedExistingDocId?: string;
+  matchedExistingName?: string;
+  duplicateReason?: DuplicateReason;
+  duplicateOfRowNumber?: number;
   error?: string;
 }
 
@@ -220,6 +238,9 @@ export function BulkProductUploadModal({
   const [targetCategory, setTargetCategory] = useState<string>(defaultCategory || 'Ready to Ship');
   const [customCategoryInput, setCustomCategoryInput] = useState<string>('');
   const [duplicateMode, setDuplicateMode] = useState<DuplicateMode>('skip');
+  const [duplicateMatchBy, setDuplicateMatchBy] = useState<DuplicateMatchBy>('image');
+  const [existingImageIndex, setExistingImageIndex] = useState<ExistingImageEntry[]>([]);
+  const [isIndexingImages, setIsIndexingImages] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState({ current: 0, total: 0 });
   const [summary, setSummary] = useState<UploadSummary | null>(null);
@@ -235,14 +256,209 @@ export function BulkProductUploadModal({
     return map;
   }, [existingProducts]);
 
+  // Build perceptual fingerprint index of all existing catalog product images when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const buildIndex = async () => {
+      setIsIndexingImages(true);
+      const entries: ExistingImageEntry[] = [];
+      const CHUNK = 12;
+
+      for (let i = 0; i < existingProducts.length; i += CHUNK) {
+        if (cancelled) return;
+        const slice = existingProducts.slice(i, i + CHUNK);
+        const batchResults = await Promise.all(
+          slice.map(async (p): Promise<ExistingImageEntry | null> => {
+            const docId = p.docId || p.id;
+            if (!docId) return null;
+            const name = (p.name || p.productName || 'Existing Product').trim();
+            const inlineImg =
+              p.thumbnailData ||
+              p.productImageData ||
+              p.details?.productImageData ||
+              p.images?.[0] ||
+              p.details?.images?.[0] ||
+              '';
+
+            if (p.imageHash && p.imageHash.length === 16) {
+              return {
+                docId,
+                name,
+                fingerprint: {
+                  dHash: p.imageHash,
+                  exactKey: inlineImg ? normalizeImageExactKey(inlineImg) : ''
+                }
+              };
+            }
+
+            let srcToHash = inlineImg;
+            if (!srcToHash && p.docId) {
+              try {
+                srcToHash = (await getProductFile(p.docId)) || '';
+              } catch {
+                srcToHash = '';
+              }
+            }
+            if (!srcToHash) return null;
+
+            const fp = await computeImageFingerprint(srcToHash);
+            if (!fp.dHash && !fp.exactKey) return null;
+            return { docId, name, fingerprint: fp };
+          })
+        );
+
+        batchResults.forEach((entry) => {
+          if (entry) entries.push(entry);
+        });
+      }
+
+      if (!cancelled) {
+        setExistingImageIndex(entries);
+        setIsIndexingImages(false);
+      }
+    };
+
+    buildIndex();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, existingProducts]);
+
+  const annotateRowsWithDuplicates = async (
+    targetRows: ParsedProductRow[],
+    imgIndex: ExistingImageEntry[],
+    matchBy: DuplicateMatchBy
+  ): Promise<ParsedProductRow[]> => {
+    // 1. Ensure each row with an image has a computed perceptual fingerprint
+    const withFingerprints = await Promise.all(
+      targetRows.map(async (row) => {
+        const primaryImg = row.images[0];
+        if (!primaryImg) {
+          return { ...row, imageFingerprint: null };
+        }
+        const expectedExact = normalizeImageExactKey(primaryImg);
+        if (row.imageFingerprint && row.imageFingerprint.exactKey === expectedExact) {
+          return row;
+        }
+        const fp = await computeImageFingerprint(primaryImg);
+        return { ...row, imageFingerprint: fp };
+      })
+    );
+
+    // 2. Match each valid row against existing catalog products & earlier rows in the same Excel
+    const seenSheetImages: { rowNumber: number; item: string; fp: ImageFingerprint }[] = [];
+    const seenSheetNames = new Map<string, number>();
+
+    return withFingerprints.map((row) => {
+      if (row.error) {
+        return {
+          ...row,
+          matchedExistingDocId: undefined,
+          matchedExistingName: undefined,
+          duplicateReason: undefined,
+          duplicateOfRowNumber: undefined
+        };
+      }
+
+      let matchedExistingDocId: string | undefined;
+      let matchedExistingName: string | undefined;
+      let duplicateReason: DuplicateReason | undefined;
+      let duplicateOfRowNumber: number | undefined;
+
+      const checkImage = matchBy === 'image' || matchBy === 'image_or_name';
+      const checkName = matchBy === 'name' || matchBy === 'image_or_name';
+
+      // Priority A: Match against existing catalog by image
+      if (checkImage && row.imageFingerprint && (row.imageFingerprint.dHash || row.imageFingerprint.exactKey)) {
+        const matchedExistingImg = imgIndex.find((entry) =>
+          areImageFingerprintsDuplicate(row.imageFingerprint, entry.fingerprint)
+        );
+        if (matchedExistingImg) {
+          matchedExistingDocId = matchedExistingImg.docId;
+          matchedExistingName = matchedExistingImg.name;
+          duplicateReason = 'existing_image';
+        } else {
+          // Priority B: Match against an earlier row in this Excel upload by image
+          const earlierImgMatch = seenSheetImages.find((prev) =>
+            areImageFingerprintsDuplicate(row.imageFingerprint, prev.fp)
+          );
+          if (earlierImgMatch) {
+            duplicateReason = 'sheet_image';
+            duplicateOfRowNumber = earlierImgMatch.rowNumber;
+            matchedExistingName = earlierImgMatch.item || `Row ${earlierImgMatch.rowNumber}`;
+          }
+        }
+      }
+
+      // Priority C: Name matching (only when matchBy includes name and not already matched by image)
+      const cleanNameKey = row.item.trim().toLowerCase();
+      if (!duplicateReason && checkName && cleanNameKey) {
+        const matchedByName = existingByName.get(cleanNameKey);
+        if (matchedByName) {
+          matchedExistingDocId = matchedByName.docId || matchedByName.id;
+          matchedExistingName = matchedByName.name || matchedByName.productName;
+          duplicateReason = 'existing_name';
+        } else if (seenSheetNames.has(cleanNameKey)) {
+          duplicateReason = 'sheet_name';
+          duplicateOfRowNumber = seenSheetNames.get(cleanNameKey);
+        }
+      }
+
+      // Record this row's image/name as seen for subsequent rows if it wasn't a duplicate itself
+      if (!duplicateReason) {
+        if (row.imageFingerprint && (row.imageFingerprint.dHash || row.imageFingerprint.exactKey)) {
+          seenSheetImages.push({
+            rowNumber: row.rowNumber,
+            item: row.item,
+            fp: row.imageFingerprint
+          });
+        }
+        if (cleanNameKey && !seenSheetNames.has(cleanNameKey)) {
+          seenSheetNames.set(cleanNameKey, row.rowNumber);
+        }
+      }
+
+      return {
+        ...row,
+        matchedExistingDocId,
+        matchedExistingName,
+        duplicateReason,
+        duplicateOfRowNumber
+      };
+    });
+  };
+
+  // Re-evaluate duplicate flags live whenever existing image index or duplicateMatchBy changes
+  useEffect(() => {
+    if (!isOpen || rows.length === 0) return;
+    let cancelled = false;
+    annotateRowsWithDuplicates(rows, existingImageIndex, duplicateMatchBy).then((annotated) => {
+      if (!cancelled) {
+        setRows(annotated);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally re-run when existingImageIndex or duplicateMatchBy changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existingImageIndex, duplicateMatchBy]);
+
   const stats = useMemo(() => {
     const valid = rows.filter(r => !r.error);
     const invalid = rows.filter(r => Boolean(r.error));
-    const duplicates = valid.filter(r => Boolean(r.matchedExistingDocId));
+    const duplicates = valid.filter(r => Boolean(r.duplicateReason || r.matchedExistingDocId));
+    const imageDuplicates = valid.filter(
+      r => r.duplicateReason === 'existing_image' || r.duplicateReason === 'sheet_image'
+    );
     const withImages = valid.filter(r => r.images.length > 0);
     const actionable = valid.filter(r => {
       if (!r.selected) return false;
-      if (r.matchedExistingDocId && duplicateMode === 'skip') return false;
+      const isDuplicate = Boolean(r.duplicateReason || r.matchedExistingDocId);
+      if (isDuplicate && duplicateMode === 'skip') return false;
+      if (r.duplicateOfRowNumber && !r.matchedExistingDocId && duplicateMode === 'update') return false;
       return true;
     });
     return {
@@ -250,6 +466,7 @@ export function BulkProductUploadModal({
       validCount: valid.length,
       invalidCount: invalid.length,
       duplicateCount: duplicates.length,
+      imageDuplicateCount: imageDuplicates.length,
       withImagesCount: withImages.length,
       actionableCount: actionable.length
     };
@@ -543,7 +760,6 @@ export function BulkProductUploadModal({
       );
 
       const cleanItem = itemVal.trim();
-      const matchedExisting = cleanItem ? existingByName.get(cleanItem.toLowerCase()) : undefined;
       const error = !cleanItem ? 'Missing Item' : undefined;
 
       parsedRows.push({
@@ -556,7 +772,6 @@ export function BulkProductUploadModal({
         qty: qtyVal.trim(),
         images: combinedImages,
         imageFileHint,
-        matchedExistingDocId: matchedExisting?.docId || matchedExisting?.id,
         error
       });
     }
@@ -574,18 +789,21 @@ export function BulkProductUploadModal({
     };
   };
 
-  const applySheetSelection = (bundles: ParsedSheetBundle[], key: string) => {
+  const applySheetSelection = async (bundles: ParsedSheetBundle[], key: string) => {
     setSelectedSheetKey(key);
+    let nextRows: ParsedProductRow[] = [];
     if (key === '__ALL__') {
       // Combine all non-summary product sheets (or all sheets if none were flagged as non-summary)
       const productBundles = bundles.filter(b => !b.looksLikeSummary && b.rows.length > 0);
       const source = productBundles.length > 0 ? productBundles : bundles;
-      setRows(source.flatMap(b => b.rows));
+      nextRows = source.flatMap(b => b.rows);
     } else {
       const idx = parseInt(key, 10);
       const match = bundles.find(b => b.sheetIndex === idx);
-      setRows(match ? match.rows : []);
+      nextRows = match ? match.rows : [];
     }
+    const annotated = await annotateRowsWithDuplicates(nextRows, existingImageIndex, duplicateMatchBy);
+    setRows(annotated);
   };
 
   const processExcelFile = async (file: File) => {
@@ -629,11 +847,11 @@ export function BulkProductUploadModal({
       // Auto-select all product sheets (skipping summary sheets) when multiple sheets exist, else the single sheet
       const productBundles = nonEmptyBundles.filter(b => !b.looksLikeSummary && b.validCount > 0);
       if (productBundles.length > 1) {
-        applySheetSelection(nonEmptyBundles, '__ALL__');
+        await applySheetSelection(nonEmptyBundles, '__ALL__');
       } else if (productBundles.length === 1) {
-        applySheetSelection(nonEmptyBundles, String(productBundles[0].sheetIndex));
+        await applySheetSelection(nonEmptyBundles, String(productBundles[0].sheetIndex));
       } else {
-        applySheetSelection(nonEmptyBundles, String(nonEmptyBundles[0].sheetIndex));
+        await applySheetSelection(nonEmptyBundles, String(nonEmptyBundles[0].sheetIndex));
       }
     } catch (err: any) {
       console.error('Error parsing Excel file:', err);
@@ -673,13 +891,13 @@ export function BulkProductUploadModal({
         if (dataUrl) compressedList.push(dataUrl);
       }
       if (compressedList.length > 0) {
-        setRows(prev =>
-          prev.map(r =>
-            r.rowKey === targetRowKey
-              ? { ...r, images: Array.from(new Set([...compressedList, ...r.images])) }
-              : r
-          )
+        const nextRows = rows.map(r =>
+          r.rowKey === targetRowKey
+            ? { ...r, images: Array.from(new Set([...compressedList, ...r.images])), imageFingerprint: undefined }
+            : r
         );
+        const annotated = await annotateRowsWithDuplicates(nextRows, existingImageIndex, duplicateMatchBy);
+        setRows(annotated);
       }
     } catch (err) {
       console.error('Failed to attach image to row:', err);
@@ -710,34 +928,36 @@ export function BulkProductUploadModal({
         }
       }
 
-      setRows(prev =>
-        prev.map(row => {
-          if (row.error) return row;
-          const nameTok = normalizeMatchToken(row.item);
-          const hintTok = row.imageFileHint ? normalizeMatchToken(row.imageFileHint) : '';
-          const hintRaw = (row.imageFileHint || '').toLowerCase();
+      const nextRows = rows.map(row => {
+        if (row.error) return row;
+        const nameTok = normalizeMatchToken(row.item);
+        const hintTok = row.imageFileHint ? normalizeMatchToken(row.imageFileHint) : '';
+        const hintRaw = (row.imageFileHint || '').toLowerCase();
 
-          const matchedImgs: string[] = [];
-          for (const f of fileEntries) {
-            const isMatch =
-              (hintRaw && f.rawName === hintRaw) ||
-              (hintTok && f.token === hintTok) ||
-              (nameTok && nameTok.length >= 3 && (f.token === nameTok || f.token.includes(nameTok) || nameTok.includes(f.token)));
-            if (isMatch) {
-              matchedImgs.push(f.dataUrl);
-            }
+        const matchedImgs: string[] = [];
+        for (const f of fileEntries) {
+          const isMatch =
+            (hintRaw && f.rawName === hintRaw) ||
+            (hintTok && f.token === hintTok) ||
+            (nameTok && nameTok.length >= 3 && (f.token === nameTok || f.token.includes(nameTok) || nameTok.includes(f.token)));
+          if (isMatch) {
+            matchedImgs.push(f.dataUrl);
           }
+        }
 
-          if (matchedImgs.length > 0) {
-            matchedCount += 1;
-            return {
-              ...row,
-              images: Array.from(new Set([...matchedImgs, ...row.images]))
-            };
-          }
-          return row;
-        })
-      );
+        if (matchedImgs.length > 0) {
+          matchedCount += 1;
+          return {
+            ...row,
+            images: Array.from(new Set([...matchedImgs, ...row.images])),
+            imageFingerprint: undefined
+          };
+        }
+        return row;
+      });
+
+      const annotated = await annotateRowsWithDuplicates(nextRows, existingImageIndex, duplicateMatchBy);
+      setRows(annotated);
 
       setAttachNotice(
         matchedCount > 0
@@ -751,8 +971,10 @@ export function BulkProductUploadModal({
     }
   };
 
-  const clearRowImages = (rowKey: string) => {
-    setRows(prev => prev.map(r => (r.rowKey === rowKey ? { ...r, images: [] } : r)));
+  const clearRowImages = async (rowKey: string) => {
+    const nextRows = rows.map(r => (r.rowKey === rowKey ? { ...r, images: [], imageFingerprint: null } : r));
+    const annotated = await annotateRowsWithDuplicates(nextRows, existingImageIndex, duplicateMatchBy);
+    setRows(annotated);
   };
 
   const updateRowField = (rowKey: string, field: 'item' | 'description' | 'qty', value: string) => {
@@ -762,10 +984,16 @@ export function BulkProductUploadModal({
         const updated = { ...r, [field]: value };
         if (field === 'item') {
           const clean = value.trim();
-          const matchedExisting = clean ? existingByName.get(clean.toLowerCase()) : undefined;
-          updated.matchedExistingDocId = matchedExisting?.docId || matchedExisting?.id;
           updated.error = !clean ? 'Missing Item' : undefined;
           updated.selected = Boolean(clean);
+          if (duplicateMatchBy === 'name' || duplicateMatchBy === 'image_or_name') {
+            const matchedExisting = clean ? existingByName.get(clean.toLowerCase()) : undefined;
+            if (updated.duplicateReason !== 'existing_image' && updated.duplicateReason !== 'sheet_image') {
+              updated.matchedExistingDocId = matchedExisting?.docId || matchedExisting?.id;
+              updated.matchedExistingName = matchedExisting?.name || matchedExisting?.productName;
+              updated.duplicateReason = matchedExisting ? 'existing_name' : undefined;
+            }
+          }
         }
         return updated;
       })
@@ -784,8 +1012,10 @@ export function BulkProductUploadModal({
     setRows(prev => prev.map(r => (r.error ? r : { ...r, selected: !allSelected })));
   };
 
-  const removeRow = (rowKey: string) => {
-    setRows(prev => prev.filter(r => r.rowKey !== rowKey));
+  const removeRow = async (rowKey: string) => {
+    const nextRows = rows.filter(r => r.rowKey !== rowKey);
+    const annotated = await annotateRowsWithDuplicates(nextRows, existingImageIndex, duplicateMatchBy);
+    setRows(annotated);
   };
 
   const resolvedTargetCategory =
@@ -794,11 +1024,14 @@ export function BulkProductUploadModal({
       : (targetCategory || 'Ready to Ship');
 
   const handleBulkUpload = async () => {
-    const toProcess = rows.filter(r => !r.error && r.selected);
-    if (toProcess.length === 0) return;
+    const selectedRows = rows.filter(r => !r.error && r.selected);
+    if (selectedRows.length === 0) return;
 
     setIsUploading(true);
     setSummary(null);
+
+    // Final duplicate check pass right before uploading (catches both catalog & same-sheet duplicates)
+    const toProcess = await annotateRowsWithDuplicates(selectedRows, existingImageIndex, duplicateMatchBy);
     setUploadProgress({ current: 0, total: toProcess.length });
 
     let added = 0;
@@ -816,7 +1049,13 @@ export function BulkProductUploadModal({
       await Promise.all(
         chunk.map(async (row) => {
           try {
-            if (row.matchedExistingDocId && duplicateMode === 'skip') {
+            const isDuplicate = Boolean(row.duplicateReason || row.matchedExistingDocId);
+            if (isDuplicate && duplicateMode === 'skip') {
+              skipped += 1;
+              return;
+            }
+            // If update mode is selected and row is a duplicate of another row in the same sheet (no existing catalog doc), skip it
+            if (row.duplicateOfRowNumber && !row.matchedExistingDocId && duplicateMode === 'update') {
               skipped += 1;
               return;
             }
@@ -843,6 +1082,7 @@ export function BulkProductUploadModal({
               ...(qtyClean ? { quantity: qtyClean } : {}),
               variants: [],
               hasVariants: false,
+              ...(row.imageFingerprint?.dHash ? { imageHash: row.imageFingerprint.dHash } : {}),
               ...(primaryImage
                 ? {
                     productImageName: `${row.item.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.jpg`,
@@ -1119,7 +1359,16 @@ export function BulkProductUploadModal({
                       {' · '}
                       <span className="text-indigo-700 font-semibold">{stats.withImagesCount} with images</span>
                       {stats.duplicateCount > 0 && (
-                        <> · <span className="text-amber-700 font-semibold">{stats.duplicateCount} matching existing</span></>
+                        <>
+                          {' · '}
+                          <span className="text-amber-700 font-semibold">
+                            {stats.duplicateCount} duplicate{stats.duplicateCount === 1 ? '' : 's'}
+                            {stats.imageDuplicateCount > 0 ? ` (${stats.imageDuplicateCount} by image)` : ''}
+                          </span>
+                        </>
+                      )}
+                      {isIndexingImages && (
+                        <> · <span className="text-slate-400">scanning catalog images...</span></>
                       )}
                       {stats.invalidCount > 0 && (
                         <> · <span className="text-rose-600 font-semibold">{stats.invalidCount} invalid</span></>
@@ -1134,7 +1383,7 @@ export function BulkProductUploadModal({
                       <label className="text-[11px] font-bold text-slate-500 uppercase whitespace-nowrap">Sheet:</label>
                       <select
                         value={selectedSheetKey}
-                        onChange={(e) => applySheetSelection(sheetBundles, e.target.value)}
+                        onChange={(e) => { void applySheetSelection(sheetBundles, e.target.value); }}
                         disabled={isUploading}
                         className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[200px]"
                       >
@@ -1151,7 +1400,21 @@ export function BulkProductUploadModal({
                   )}
 
                   <div className="flex items-center gap-1.5">
-                    <label className="text-[11px] font-bold text-slate-500 uppercase whitespace-nowrap">If Exists:</label>
+                    <label className="text-[11px] font-bold text-slate-500 uppercase whitespace-nowrap">Match By:</label>
+                    <select
+                      value={duplicateMatchBy}
+                      onChange={(e) => setDuplicateMatchBy(e.target.value as DuplicateMatchBy)}
+                      disabled={isUploading}
+                      className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="image">Image (Default)</option>
+                      <option value="image_or_name">Image or Name</option>
+                      <option value="name">Item Name</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <label className="text-[11px] font-bold text-slate-500 uppercase whitespace-nowrap">If Duplicate:</label>
                     <select
                       value={duplicateMode}
                       onChange={(e) => setDuplicateMode(e.target.value as DuplicateMode)}
@@ -1249,9 +1512,31 @@ export function BulkProductUploadModal({
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs">
                       {rows.map(row => {
-                        const willSkip = Boolean(row.matchedExistingDocId && duplicateMode === 'skip');
+                        const isDuplicate = Boolean(row.duplicateReason || row.matchedExistingDocId);
+                        const willSkip = Boolean(
+                          (isDuplicate && duplicateMode === 'skip') ||
+                          (row.duplicateOfRowNumber && !row.matchedExistingDocId && duplicateMode === 'update')
+                        );
                         const willUpdate = Boolean(row.matchedExistingDocId && duplicateMode === 'update');
                         const coverImg = row.images[0];
+                        const dupLabel =
+                          row.duplicateReason === 'existing_image'
+                            ? 'Dup Image'
+                            : row.duplicateReason === 'sheet_image'
+                            ? `Dup Img (R${row.duplicateOfRowNumber})`
+                            : row.duplicateReason === 'sheet_name'
+                            ? `Dup Name (R${row.duplicateOfRowNumber})`
+                            : 'Exists';
+                        const dupTooltip =
+                          row.duplicateReason === 'existing_image'
+                            ? `Same product image already exists in catalog: ${row.matchedExistingName || 'Existing product'}`
+                            : row.duplicateReason === 'sheet_image'
+                            ? `Same product image as Row ${row.duplicateOfRowNumber} (${row.matchedExistingName || 'earlier row'}) in this Excel`
+                            : row.duplicateReason === 'existing_name'
+                            ? `Matches existing product name: ${row.matchedExistingName || row.item}`
+                            : row.duplicateReason === 'sheet_name'
+                            ? `Duplicate item name of Row ${row.duplicateOfRowNumber} in this Excel`
+                            : undefined;
                         return (
                           <tr
                             key={row.rowKey}
@@ -1357,16 +1642,25 @@ export function BulkProductUploadModal({
                                   {row.error}
                                 </span>
                               ) : willSkip ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold text-[10px]">
-                                  Exists · Skip
+                                <span
+                                  title={dupTooltip}
+                                  className="inline-flex items-center px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold text-[10px]"
+                                >
+                                  {dupLabel} · Skip
                                 </span>
                               ) : willUpdate ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold text-[10px]">
-                                  Exists · Update
+                                <span
+                                  title={dupTooltip}
+                                  className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold text-[10px]"
+                                >
+                                  {dupLabel} · Update
                                 </span>
-                              ) : row.matchedExistingDocId ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
-                                  Exists · Add New
+                              ) : isDuplicate ? (
+                                <span
+                                  title={dupTooltip}
+                                  className="inline-flex items-center px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]"
+                                >
+                                  {dupLabel} · Add New
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">

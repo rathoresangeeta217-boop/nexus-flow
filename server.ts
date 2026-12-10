@@ -51,7 +51,7 @@ function parseJsonOutput(text: string) {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+const FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
 async function callGeminiWithRetry(params: { model?: string; input: any[]; config?: any }, maxRounds = 2) {
   const initialModel = params.model || PRIMARY_MODEL;
@@ -447,7 +447,7 @@ async function startServer() {
       For example: "Office Chair", "Wooden Desk", "Conference Table", "Drawer Handle".`;
 
       const response = await callGeminiWithRetry({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         input: [
           { type: 'text', text: prompt },
           {
@@ -717,7 +717,7 @@ async function startServer() {
 4. Return ONLY a JSON object with a single array property "matchingIds" containing the string IDs of the matched items. If no items match, return {"matchingIds": []}. Do not return any other text.` });
 
       const response = await callGeminiWithRetry({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         input: parts
       });
 

@@ -21,6 +21,9 @@ import {
   AlertCircle,
   ExternalLink,
   User,
+  Keyboard,
+  History,
+  ChevronRight,
 } from 'lucide-react';
 import {
   SHOWROOM_FLOOR_ZONES,
@@ -30,6 +33,7 @@ import {
   buildUnitQrCode,
   createShowroomQrUnit,
   extractQrCodeFromScan,
+  extractQrMetaFromScan,
   fetchShowroomQrFullDetails,
   findMatchingStockOrCatalogForQr,
   getIsoWeekKey,
@@ -92,7 +96,11 @@ function playScanBeep() {
   }
 }
 
-export function ScannerOnlyApp() {
+export function ScannerOnlyApp({
+  onOpenProduct,
+}: {
+  onOpenProduct?: (productToken: string, initialProduct?: Product | null) => void;
+} = {}) {
   const { profile } = useAuth();
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -130,6 +138,7 @@ export function ScannerOnlyApp() {
     }
   });
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'scan' | 'code' | 'history'>('scan');
 
   const [scannerActor, setScannerActor] = useState<string>(() => {
     try {
@@ -321,8 +330,9 @@ export function ScannerOnlyApp() {
 
       if (!normalized) return;
 
-      // 2. Resolve matching unit, stock item, and catalog product locally first (instant)
+      // 2. Resolve matching unit, stock item, and catalog product locally first (0ms)
       const parsed = parseUnitQrCode(trimmed);
+      const directMeta = extractQrMetaFromScan(trimmed);
       let matchedUnit =
         qrUnits.find((u) => u.qrCode.toUpperCase() === normalized) ||
         (parsed ? qrUnits.find((u) => u.qrCode.toUpperCase() === parsed.qrCode) : undefined) ||
@@ -347,6 +357,11 @@ export function ScannerOnlyApp() {
         null;
 
       let matchedCatalog =
+        (directMeta.productId
+          ? catalogProducts.find(
+              (p) => p && (p.docId === directMeta.productId || p.id === directMeta.productId)
+            ) || null
+          : null) ||
         (matchedUnit
           ? catalogProducts.find(
               (p) =>
@@ -362,12 +377,13 @@ export function ScannerOnlyApp() {
       let targetProductToken =
         matchedCatalog?.docId ||
         matchedCatalog?.id ||
+        directMeta.productId ||
         matchedUnit?.productId ||
         matchedStock?.productId ||
         catalogMatch?.meta?.productId ||
         '';
 
-      // 3. If not cached locally yet (e.g. cold load), look up full details from Firestore
+      // 3. Only query Firestore if no productId was embedded in the QR or cached locally
       if (!targetProductToken) {
         setIsLookingUp(true);
         try {
@@ -420,9 +436,13 @@ export function ScannerOnlyApp() {
       setManualCode('');
       setScanResult(null);
 
-      // 4. Directly open the actual Product Page of that product
+      // 4. Instant SPA navigation directly to the Product Page (no full page reload)
       if (targetProductToken) {
-        window.location.assign(`/product/${encodeURIComponent(targetProductToken)}`);
+        if (onOpenProduct) {
+          onOpenProduct(targetProductToken, matchedCatalog);
+        } else {
+          window.location.assign(`/product/${encodeURIComponent(targetProductToken)}`);
+        }
         return;
       }
 
@@ -447,6 +467,7 @@ export function ScannerOnlyApp() {
       catalogProducts,
       currentWeekKey,
       pushSessionLog,
+      onOpenProduct,
     ]
   );
 
@@ -521,16 +542,18 @@ export function ScannerOnlyApp() {
           }
 
           let lastFrameTime = 0;
+          let frameIndex = 0;
 
           const tick = async (timestamp: number) => {
             if (!streamRef.current) return;
             const v = videoRef.current;
 
-            if (v && v.readyState >= 2 && v.videoWidth > 0 && timestamp - lastFrameTime >= 120) {
+            if (v && v.readyState >= 2 && v.videoWidth > 0 && timestamp - lastFrameTime >= 55) {
               lastFrameTime = timestamp;
+              frameIndex += 1;
               let decodedText = '';
 
-              // 1. Try native BarcodeDetector first when supported
+              // 1. Try native BarcodeDetector first when supported (~10ms on Android Chrome)
               if (nativeDetector) {
                 try {
                   const found = await nativeDetector.detect(v);
@@ -542,21 +565,39 @@ export function ScannerOnlyApp() {
                 }
               }
 
-              // 2. Universal jsQR fallback (iOS Safari, Firefox, WebViews, desktop)
-              if (!decodedText) {
+              // 2. Fast jsQR fallback (center viewfinder crop on odd frames, compact full frame on even frames)
+              if (!decodedText && (!nativeDetector || frameIndex % 3 === 0)) {
                 try {
                   const canvas = canvasRef.current || document.createElement('canvas');
                   canvasRef.current = canvas;
-                  const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
-                  const w = Math.max(1, Math.round(v.videoWidth * scale));
-                  const h = Math.max(1, Math.round(v.videoHeight * scale));
+                  const useCenterCrop = frameIndex % 2 === 1;
+                  const vw = v.videoWidth;
+                  const vh = v.videoHeight;
+                  let sx = 0;
+                  let sy = 0;
+                  let sw = vw;
+                  let sh = vh;
+                  let maxDim = 540;
+
+                  if (useCenterCrop) {
+                    const cropSize = Math.round(Math.min(vw, vh) * 0.72);
+                    sx = Math.round((vw - cropSize) / 2);
+                    sy = Math.round((vh - cropSize) / 2);
+                    sw = cropSize;
+                    sh = cropSize;
+                    maxDim = 380;
+                  }
+
+                  const scale = Math.min(1, maxDim / Math.max(sw, sh));
+                  const w = Math.max(1, Math.round(sw * scale));
+                  const h = Math.max(1, Math.round(sh * scale));
                   if (canvas.width !== w || canvas.height !== h) {
                     canvas.width = w;
                     canvas.height = h;
                   }
                   const ctx = canvas.getContext('2d', { willReadFrequently: true });
                   if (ctx) {
-                    ctx.drawImage(v, 0, 0, w, h);
+                    ctx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h);
                     const imgData = ctx.getImageData(0, 0, w, h);
                     const result = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
                     if (result?.data) {
@@ -615,6 +656,13 @@ export function ScannerOnlyApp() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fullDetailCode]);
+
+  // Resume camera automatically when returning to the Scan tab on mobile
+  useEffect(() => {
+    if (mobileTab === 'scan' && !fullDetailCode && !scanResult && !streamRef.current && !cameraStarting) {
+      void startCamera(facingMode);
+    }
+  }, [mobileTab, fullDetailCode, scanResult, facingMode, cameraStarting, startCamera]);
 
   // Resume camera automatically when returning to the app tab/window on mobile
   useEffect(() => {
@@ -882,49 +930,51 @@ export function ScannerOnlyApp() {
   }
 
   return (
-    <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col font-sans">
-      {/* Compact Top App Bar (56px, clean single-row) */}
-      <header className="sticky top-0 z-30 h-14 bg-slate-950/95 backdrop-blur-md border-b border-slate-800/90 px-4 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
-            <ScanLine className="w-4 h-4 text-emerald-400" />
+    <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col font-sans select-none">
+      {/* Compact Safe-Area Top App Bar (48px mobile / 56px desktop, clean single-row) */}
+      <header className="sticky top-0 z-30 bg-slate-950/95 backdrop-blur-md border-b border-slate-800/80 pt-[env(safe-area-inset-top)]">
+        <div className="h-12 lg:h-14 max-w-6xl mx-auto px-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+              <ScanLine className="w-4 h-4 text-emerald-400" />
+            </div>
+            <span className="text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
+              SRK Scanner
+            </span>
           </div>
-          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
-            SRK Scanner
-          </span>
-        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((v) => !v)}
-            aria-label={soundEnabled ? 'Mute scan beep' : 'Enable scan beep'}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer"
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
-          </button>
-
-          {!isInstalled && isInstallable && (
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => void install()}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold whitespace-nowrap transition-colors cursor-pointer"
+              onClick={() => setSoundEnabled((v) => !v)}
+              aria-label={soundEnabled ? 'Mute scan beep' : 'Enable scan beep'}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 active:scale-95 transition-all cursor-pointer touch-manipulation"
             >
-              <Download className="w-3.5 h-3.5" />
-              Install App
+              {soundEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
             </button>
-          )}
 
-          {!isInstalled && !isInstallable && isIOS && (
-            <button
-              type="button"
-              onClick={() => setShowIOSGuide(true)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Install App
-            </button>
-          )}
+            {!isInstalled && isInstallable && (
+              <button
+                type="button"
+                onClick={() => void install()}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer touch-manipulation"
+              >
+                <Download className="w-4 h-4" />
+                Install
+              </button>
+            )}
+
+            {!isInstalled && !isInstallable && isIOS && (
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(true)}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 text-slate-200 hover:bg-slate-800 active:scale-95 text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer touch-manipulation"
+              >
+                <Download className="w-4 h-4" />
+                Install
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -932,128 +982,232 @@ export function ScannerOnlyApp() {
       {!isOnline && (
         <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 flex items-center justify-center gap-2 text-xs font-medium text-amber-200">
           <WifiOff className="w-3.5 h-3.5 shrink-0" />
-          <span>Offline Mode — Scans will use cached data and sync when back online.</span>
+          <span>Offline Mode — Using cached data until reconnected.</span>
         </div>
       )}
 
-      {/* Main Responsive Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-4 lg:py-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Main Responsive Content: Edge-to-edge comfortable camera on mobile, balanced 2-col on desktop */}
+      <main
+        className={`flex-1 flex flex-col w-full lg:max-w-6xl lg:mx-auto lg:px-4 lg:py-6 pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-8 ${
+          mobileTab === 'scan' && !scanResult ? 'px-0 py-0' : 'px-4 py-4'
+        }`}
+      >
+        <div className="flex-1 flex flex-col lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start">
           {/* Primary Column: Live Scanner OR Scanned Product Sheet */}
-          <section className="lg:col-span-7 space-y-4">
+          <section
+            className={`lg:col-span-7 flex-1 flex flex-col lg:block lg:space-y-4 ${
+              mobileTab === 'history' && !scanResult ? 'hidden lg:block' : ''
+            }`}
+          >
             {!scanResult ? (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-                {/* Live Camera Viewfinder */}
-                <div className="relative aspect-[4/3] sm:aspect-video bg-black flex items-center justify-center overflow-hidden">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    autoPlay
-                    className={`w-full h-full object-cover ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
-                  />
+              <>
+                {/* Live Camera Card (Full-bleed immersive on mobile Scan tab, clean card on desktop) */}
+                <div
+                  className={`flex-1 flex flex-col lg:block bg-black lg:bg-slate-900 lg:border lg:border-slate-800 lg:rounded-2xl overflow-hidden ${
+                    mobileTab === 'code' ? 'hidden lg:block' : ''
+                  }`}
+                >
+                  {/* Camera Viewfinder */}
+                  <div className="relative flex-1 min-h-[calc(100dvh-7.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:min-h-0 lg:aspect-video bg-black flex items-center justify-center overflow-hidden">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      autoPlay
+                      className={`w-full h-full object-cover ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
+                    />
 
-                  {cameraActive && (
-                    <>
-                      {/* Subtle dark vignette around viewfinder frame */}
-                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="relative w-56 h-56 sm:w-64 sm:h-64">
-                          <span className="absolute top-0 left-0 w-9 h-9 border-t-4 border-l-4 border-emerald-400 rounded-tl-xl" />
-                          <span className="absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 border-emerald-400 rounded-tr-xl" />
-                          <span className="absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 border-emerald-400 rounded-bl-xl" />
-                          <span className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-emerald-400 rounded-br-xl" />
-                          <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-0.5 bg-emerald-400/80 shadow-[0_0_12px_rgba(16,185,129,0.9)]" />
+                    {cameraActive && (
+                      <>
+                        {/* Subtle top & bottom gradient scrims for daylight legibility */}
+                        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-slate-950/75 via-slate-950/25 to-transparent" />
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent" />
+
+                        {/* Clean Top Prompt */}
+                        <div className="pointer-events-none absolute top-4 inset-x-4 text-center">
+                          <span className="inline-block bg-slate-950/70 backdrop-blur-sm text-slate-100 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-xl">
+                            Point camera at product QR code
+                          </span>
+                        </div>
+
+                        {/* Centered Aim Reticle */}
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center pb-14 lg:pb-0">
+                          <div className="relative w-60 h-60 sm:w-64 sm:h-64">
+                            <span className="absolute top-0 left-0 w-10 h-10 border-t-4 border-l-4 border-emerald-400 rounded-tl-2xl" />
+                            <span className="absolute top-0 right-0 w-10 h-10 border-t-4 border-r-4 border-emerald-400 rounded-tr-2xl" />
+                            <span className="absolute bottom-0 left-0 w-10 h-10 border-b-4 border-l-4 border-emerald-400 rounded-bl-2xl" />
+                            <span className="absolute bottom-0 right-0 w-10 h-10 border-b-4 border-r-4 border-emerald-400 rounded-br-2xl" />
+                            <div className="absolute inset-x-4 top-1/2 -translate-y-1/2 h-0.5 bg-emerald-400/85 shadow-[0_0_12px_rgba(16,185,129,0.9)]" />
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {!cameraActive && !cameraStarting && !isLookingUp && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-5 bg-slate-950">
+                        <div className="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-emerald-400">
+                          <Camera className="w-8 h-8" />
+                        </div>
+                        <div className="space-y-1.5 max-w-xs">
+                          <h2 className="text-lg font-bold text-white">Ready to Scan</h2>
+                          <p className="text-sm text-slate-400 leading-relaxed">
+                            Tap below to open the camera, or pick a QR photo from your phone.
+                          </p>
+                        </div>
+                        <div className="w-full max-w-xs space-y-2.5">
+                          <button
+                            type="button"
+                            onClick={() => void startCamera(facingMode)}
+                            className="w-full min-h-[52px] px-6 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-bold text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer touch-manipulation"
+                          >
+                            <Camera className="w-5 h-5" />
+                            Start Camera
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => photoInputRef.current?.click()}
+                            className="w-full min-h-[48px] px-5 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 hover:bg-slate-800 active:scale-[0.98] text-slate-200 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer touch-manipulation"
+                          >
+                            <ImagePlus className="w-4 h-4 text-emerald-400" />
+                            Scan Photo from Gallery
+                          </button>
                         </div>
                       </div>
-                      <div className="pointer-events-none absolute bottom-3 inset-x-4 text-center">
-                        <span className="inline-block bg-slate-950/75 backdrop-blur-xs text-slate-100 text-xs font-medium px-3 py-1.5 rounded-lg">
-                          Point camera at product QR label
+                    )}
+
+                    {(cameraStarting || isLookingUp) && (
+                      <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center gap-3">
+                        <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+                        <span className="text-sm font-semibold text-slate-100">
+                          {isLookingUp ? 'Opening product page...' : 'Starting camera...'}
                         </span>
                       </div>
-                    </>
-                  )}
+                    )}
 
-                  {!cameraActive && !cameraStarting && !isLookingUp && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-4">
-                      <div className="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center text-emerald-400">
-                        <Camera className="w-7 h-7" />
+                    {/* Mobile Floating Thumb-Zone Controls inside bottom of viewfinder */}
+                    {cameraActive && (
+                      <div className="lg:hidden absolute inset-x-4 bottom-5 z-10 flex items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="min-h-[48px] px-4 rounded-2xl bg-slate-900/85 backdrop-blur-md border border-slate-700/80 text-white active:scale-95 text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 touch-manipulation"
+                        >
+                          <ImagePlus className="w-4 h-4 text-emerald-400" />
+                          Photo
+                        </button>
+
+                        {torchSupported && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleTorch()}
+                            className={`min-h-[48px] px-4 rounded-2xl backdrop-blur-md border active:scale-95 text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 touch-manipulation ${
+                              torchOn
+                                ? 'bg-amber-400 border-amber-300 text-slate-950 font-bold'
+                                : 'bg-slate-900/85 border-slate-700/80 text-white'
+                            }`}
+                          >
+                            {torchOn ? <FlashlightOff className="w-4 h-4" /> : <Flashlight className="w-4 h-4" />}
+                            {torchOn ? 'Flash On' : 'Flash'}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={handleFlipCamera}
+                          aria-label="Switch camera"
+                          className="min-h-[48px] px-4 rounded-2xl bg-slate-900/85 backdrop-blur-md border border-slate-700/80 text-white active:scale-95 text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 touch-manipulation"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                          Flip
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={stopCamera}
+                          aria-label="Pause camera"
+                          className="min-h-[48px] min-w-[48px] rounded-2xl bg-slate-900/85 backdrop-blur-md border border-slate-700/80 text-rose-300 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0 touch-manipulation"
+                        >
+                          <CameraOff className="w-4 h-4" />
+                        </button>
                       </div>
-                      <div className="space-y-1 max-w-xs">
-                        <h2 className="text-base font-bold text-white">Ready to Scan</h2>
-                        <p className="text-xs text-slate-400">
-                          Tap Start Camera to scan any showroom QR label, or upload a QR photo.
-                        </p>
+                    )}
+
+                    {/* Error overlay banner inside viewfinder on mobile */}
+                    {cameraError && (
+                      <div className="lg:hidden absolute inset-x-4 top-4 z-20 p-3.5 rounded-2xl bg-slate-900/95 border border-amber-500/40 text-xs text-amber-200 flex items-start gap-2.5 shadow-lg">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                        <span className="flex-1 leading-relaxed">{cameraError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setCameraError('')}
+                          aria-label="Dismiss message"
+                          className="min-h-[32px] min-w-[32px] -mr-1 -mt-1 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void startCamera(facingMode)}
-                        className="min-h-[48px] px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
-                      >
-                        <Camera className="w-4 h-4" />
-                        Start Camera
-                      </button>
-                    </div>
-                  )}
-
-                  {(cameraStarting || isLookingUp) && (
-                    <div className="absolute inset-0 bg-slate-950/80 flex flex-col items-center justify-center gap-2.5">
-                      <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
-                      <span className="text-xs font-semibold text-slate-200">
-                        {isLookingUp ? 'Finding product details...' : 'Opening camera...'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Camera Action Controls (44px+ touch targets) */}
-                <div className="p-3 sm:p-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => (cameraActive ? stopCamera() : void startCamera(facingMode))}
-                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                        cameraActive
-                          ? 'bg-slate-800 text-rose-300 hover:bg-slate-700'
-                          : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 font-bold'
-                      }`}
-                    >
-                      {cameraActive ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-                      {cameraActive ? 'Stop Camera' : 'Start Camera'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleFlipCamera}
-                      className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                      Flip
-                    </button>
-
-                    {torchSupported && cameraActive && (
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleTorch()}
-                        className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                          torchOn
-                            ? 'bg-amber-400 text-slate-950 font-bold'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                        }`}
-                      >
-                        {torchOn ? <FlashlightOff className="w-4 h-4" /> : <Flashlight className="w-4 h-4" />}
-                        {torchOn ? 'Flash On' : 'Flash'}
-                      </button>
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => photoInputRef.current?.click()}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <ImagePlus className="w-4 h-4 text-emerald-400" />
-                    Scan Photo
-                  </button>
+                  {/* Desktop Camera Action Controls */}
+                  <div className="hidden lg:flex p-4 border-t border-slate-800 flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => (cameraActive ? stopCamera() : void startCamera(facingMode))}
+                        className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          cameraActive
+                            ? 'bg-slate-800 text-rose-300 hover:bg-slate-700'
+                            : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 font-bold'
+                        }`}
+                      >
+                        {cameraActive ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+                        {cameraActive ? 'Stop Camera' : 'Start Camera'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleFlipCamera}
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                        Flip
+                      </button>
+
+                      {torchSupported && cameraActive && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleTorch()}
+                          className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            torchOn
+                              ? 'bg-amber-400 text-slate-950 font-bold'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {torchOn ? <FlashlightOff className="w-4 h-4" /> : <Flashlight className="w-4 h-4" />}
+                          {torchOn ? 'Flash On' : 'Flash'}
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <ImagePlus className="w-4 h-4 text-emerald-400" />
+                      Scan Photo
+                    </button>
+                  </div>
+
+                  {cameraError && (
+                    <div className="hidden lg:flex mx-4 mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                      <span>{cameraError}</span>
+                    </div>
+                  )}
+
+                  {/* Hidden photo file input shared across mobile & desktop */}
                   <input
                     ref={photoInputRef}
                     type="file"
@@ -1064,41 +1218,75 @@ export function ScannerOnlyApp() {
                   />
                 </div>
 
-                {cameraError && (
-                  <div className="mx-4 mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                    <span>{cameraError}</span>
-                  </div>
-                )}
-
-                {/* Manual / USB Scanner Code Entry */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (manualCode.trim()) {
-                      void handleDecodedQr(manualCode);
-                    }
-                  }}
-                  className="p-4 pt-3 border-t border-slate-800/90 space-y-3"
+                {/* Manual / USB Scanner Code Entry (Dedicated comfortable screen on Mobile Code tab, inline card on desktop) */}
+                <div
+                  className={`bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 ${
+                    mobileTab === 'code' ? 'block' : 'hidden lg:block'
+                  }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={manualCode}
-                      onChange={(e) => setManualCode(e.target.value)}
-                      placeholder="Enter or scan QR code (e.g. SRK-RTS-XXXXXX-U001)"
-                      className="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono uppercase text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20"
-                    />
+                  <div className="lg:hidden space-y-1">
+                    <h2 className="text-base font-bold text-white">Enter Product QR Code</h2>
+                    <p className="text-xs text-slate-400">
+                      Type the code printed below any QR tag to open the product page directly.
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (manualCode.trim()) {
+                        void handleDecodedQr(manualCode);
+                      }
+                    }}
+                    className="space-y-3 lg:space-y-0 lg:flex lg:items-center lg:gap-2.5"
+                  >
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        value={manualCode}
+                        onChange={(e) => setManualCode(e.target.value)}
+                        placeholder="e.g. SRK-RTS-XXXXXX-U001"
+                        autoCapitalize="characters"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        className="w-full min-h-[50px] lg:min-h-[44px] pl-4 pr-10 py-3 lg:py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-sm font-mono uppercase text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20 select-text"
+                      />
+                      {manualCode && (
+                        <button
+                          type="button"
+                          onClick={() => setManualCode('')}
+                          aria-label="Clear code"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="submit"
                       disabled={!manualCode.trim() || isLookingUp}
-                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-sm whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                      className="w-full lg:w-auto min-h-[50px] lg:min-h-[44px] px-6 py-3 lg:py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-40 text-slate-950 font-bold text-base sm:text-sm whitespace-nowrap transition-all cursor-pointer shrink-0 touch-manipulation"
                     >
-                      Scan
+                      {isLookingUp ? 'Opening...' : 'Open Product'}
                     </button>
+                  </form>
+
+                  {/* Salesperson Name inside Mobile Code Tab for clean organization */}
+                  <div className="lg:hidden pt-4 border-t border-slate-800 space-y-2">
+                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <User className="w-3.5 h-3.5 text-slate-400" />
+                      Salesperson Name (saved on this phone)
+                    </label>
+                    <input
+                      type="text"
+                      value={scannerActor}
+                      onChange={(e) => setScannerActor(e.target.value)}
+                      placeholder={profile?.displayName || 'Enter your name'}
+                      className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 select-text"
+                    />
                   </div>
-                </form>
-              </div>
+                </div>
+              </>
             ) : scanResult.status === 'not_found' ? (
               /* Simplified Error State */
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-5">
@@ -1110,16 +1298,16 @@ export function ScannerOnlyApp() {
                   <p className="text-sm font-mono font-semibold text-rose-300 break-all">
                     {scanResult.normalizedCode}
                   </p>
-                  <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                  <p className="text-sm text-slate-400 max-w-sm mx-auto">
                     {scanResult.errorMessage || 'Please scan a valid product QR code.'}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleScanNext}
-                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-bold text-base inline-flex items-center justify-center gap-2 transition-all cursor-pointer touch-manipulation"
                 >
-                  <Camera className="w-4 h-4" />
+                  <Camera className="w-5 h-5" />
                   Scan Next QR
                 </button>
               </div>
@@ -1195,7 +1383,7 @@ export function ScannerOnlyApp() {
                     <select
                       value={selectedFloorZone}
                       onChange={(e) => setSelectedFloorZone(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 text-sm font-medium bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="w-full min-h-[48px] px-3.5 py-2.5 text-base sm:text-sm font-medium bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     >
                       {SHOWROOM_FLOOR_ZONES.map((zone) => (
                         <option key={zone} value={zone}>
@@ -1229,7 +1417,7 @@ export function ScannerOnlyApp() {
                         type="button"
                         disabled={completingStocking}
                         onClick={() => void handleCompleteStocking()}
-                        className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer touch-manipulation"
                       >
                         {completingStocking ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -1248,7 +1436,7 @@ export function ScannerOnlyApp() {
                       <button
                         type="button"
                         onClick={handleScanNext}
-                        className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap touch-manipulation"
                       >
                         <Camera className="w-4 h-4" />
                         Scan Next QR
@@ -1257,7 +1445,7 @@ export function ScannerOnlyApp() {
                       <button
                         type="button"
                         onClick={() => setFullDetailCode(scanResult.rawCode)}
-                        className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-slate-800 font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap touch-manipulation"
                       >
                         <ExternalLink className="w-4 h-4" />
                         Full Details
@@ -1269,8 +1457,12 @@ export function ScannerOnlyApp() {
             )}
           </section>
 
-          {/* Secondary Column: Staff Name, Weekly Counter & Recent Session Scans */}
-          <aside className="lg:col-span-5 space-y-4">
+          {/* Secondary Column: Visible on Mobile History tab & always visible on Desktop */}
+          <aside
+            className={`lg:col-span-5 space-y-4 ${
+              mobileTab === 'history' ? 'block' : 'hidden lg:block'
+            }`}
+          >
             {/* Compact Audit Summary */}
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
@@ -1288,8 +1480,8 @@ export function ScannerOnlyApp() {
               </div>
             </div>
 
-            {/* Salesperson Name (saved locally on phone) */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
+            {/* Salesperson Name (desktop sidebar) */}
+            <div className="hidden lg:block bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
               <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-slate-400" />
                 Salesperson Name
@@ -1299,21 +1491,21 @@ export function ScannerOnlyApp() {
                 value={scannerActor}
                 onChange={(e) => setScannerActor(e.target.value)}
                 placeholder={profile?.displayName || 'Enter your name (saved on this phone)'}
-                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 select-text"
               />
             </div>
 
-            {/* Recent Scans List */}
+            {/* Recent Scans List (Generous 64px touch rows) */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-200">
-                  Recent Scans ({sessionScans.length})
+              <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-100">
+                  Recent Scans <span className="font-mono tabular-nums text-slate-400">({sessionScans.length})</span>
                 </h3>
                 {sessionScans.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setSessionScans([])}
-                    className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                    className="min-h-[36px] px-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 cursor-pointer touch-manipulation"
                   >
                     Clear
                   </button>
@@ -1321,19 +1513,19 @@ export function ScannerOnlyApp() {
               </div>
 
               {sessionScans.length === 0 ? (
-                <div className="px-4 py-8 text-center text-xs text-slate-500">
-                  Scanned QR tags will appear here.
+                <div className="px-4 py-10 text-center text-sm text-slate-500">
+                  Scanned product QR tags will appear here.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-800/80 max-h-72 overflow-y-auto">
+                <div className="divide-y divide-slate-800/80 lg:max-h-80 overflow-y-auto">
                   {sessionScans.map((entry) => (
                     <button
                       key={entry.id}
                       type="button"
                       onClick={() => void handleDecodedQr(entry.qrCode)}
-                      className="w-full px-4 py-3 text-left hover:bg-slate-800/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                      className="w-full min-h-[64px] px-4 py-3.5 text-left hover:bg-slate-800/60 active:bg-slate-800 transition-colors flex items-center justify-between gap-3 cursor-pointer touch-manipulation"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="text-sm font-semibold text-white truncate">
                           {entry.productName}
                         </div>
@@ -1341,30 +1533,33 @@ export function ScannerOnlyApp() {
                           {entry.qrCode} · {entry.floorZone}
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`text-xs font-semibold ${
-                            entry.status === 'verified'
-                              ? 'text-emerald-400'
-                              : entry.status === 'not_found' || entry.status === 'sold'
-                              ? 'text-rose-400'
-                              : 'text-amber-300'
-                          }`}
-                        >
-                          {entry.status === 'verified'
-                            ? 'Verified'
-                            : entry.status === 'sold'
-                            ? 'Sold'
-                            : entry.status === 'not_found'
-                            ? 'Not Found'
-                            : 'Scanned'}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <div
+                            className={`text-xs font-semibold ${
+                              entry.status === 'verified'
+                                ? 'text-emerald-400'
+                                : entry.status === 'not_found' || entry.status === 'sold'
+                                ? 'text-rose-400'
+                                : 'text-amber-300'
+                            }`}
+                          >
+                            {entry.status === 'verified'
+                              ? 'Verified'
+                              : entry.status === 'sold'
+                              ? 'Sold'
+                              : entry.status === 'not_found'
+                              ? 'Not Found'
+                              : 'Opened'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                            {new Date(entry.timestamp).toLocaleTimeString('en-IN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                          {new Date(entry.timestamp).toLocaleTimeString('en-IN', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-600" />
                       </div>
                     </button>
                   ))}
@@ -1375,42 +1570,89 @@ export function ScannerOnlyApp() {
         </div>
       </main>
 
-      {/* iOS Add to Home Screen Modal */}
+      {/* Fixed Thumb-Zone Bottom Navigation Bar (Mobile Only) */}
+      <nav
+        aria-label="Scanner navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-950/95 backdrop-blur-md border-t border-slate-800/90 pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-3 h-16">
+          <button
+            type="button"
+            onClick={() => {
+              setScanResult(null);
+              setMobileTab('scan');
+            }}
+            className={`flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+              mobileTab === 'scan' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ScanLine className="w-5 h-5" />
+            <span className="text-[11px] font-semibold tracking-tight">Scan</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('code')}
+            className={`flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+              mobileTab === 'code' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Keyboard className="w-5 h-5" />
+            <span className="text-[11px] font-semibold tracking-tight">Type Code</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('history')}
+            className={`flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+              mobileTab === 'history' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <History className="w-5 h-5" />
+            <span className="text-[11px] font-semibold tracking-tight tabular-nums">
+              {sessionScans.length > 0 ? `History (${sessionScans.length})` : 'History'}
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      {/* iOS Add to Home Screen Bottom Sheet */}
       {showIOSGuide && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
           onClick={() => setShowIOSGuide(false)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-4 text-slate-100"
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-slate-900 border-t sm:border border-slate-700 px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:p-5 space-y-4 text-slate-100"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Install SRK Scanner</h3>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                 aria-label="Close install instructions"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <ol className="space-y-2 text-sm text-slate-300 list-decimal list-inside">
+            <ol className="space-y-2.5 text-sm text-slate-300 list-decimal list-inside leading-relaxed">
               <li>
-                Tap the <strong className="text-white">Share</strong> button in Safari.
+                Tap the <strong className="text-white">Share</strong> button at the bottom of Safari.
               </li>
               <li>
                 Scroll down and tap <strong className="text-white">Add to Home Screen</strong>.
               </li>
               <li>
-                Tap <strong className="text-white">Add</strong> to open SRK Scanner like a native app.
+                Tap <strong className="text-white">Add</strong> to open SRK Scanner full-screen.
               </li>
             </ol>
             <button
               type="button"
               onClick={() => setShowIOSGuide(false)}
-              className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm cursor-pointer"
+              className="w-full min-h-[50px] rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-bold text-base transition-all cursor-pointer touch-manipulation"
             >
               Got It
             </button>

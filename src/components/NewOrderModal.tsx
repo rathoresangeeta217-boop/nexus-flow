@@ -178,10 +178,11 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
   };
 
   useEffect(() => {
-    if (isOpen && employeeName) {
+    if (isOpen) {
       setFormData(prev => ({
         ...prev,
-        employeeName
+        employeeName: employeeName || prev.employeeName || '',
+        orderDate: prev.orderDate || new Date().toISOString().split('T')[0],
       }));
     }
   }, [isOpen, employeeName]);
@@ -192,7 +193,7 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
     } else if (!isOpen) {
       setFormData({
         employeeName: '',
-        orderDate: '',
+        orderDate: new Date().toISOString().split('T')[0],
         customerName: '',
         companyName: '',
         mobileNumber: '',
@@ -208,6 +209,7 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
       });
       setPoFile(null);
       setDrawingFile(null);
+      setChecklistFile(null);
       setParsedProducts([]);
       setExtractError(null);
       setCountdown(null);
@@ -286,7 +288,16 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
                 </div>
                 <div>
                   <h2 className="text-xl font-bold text-slate-800">New Order Details</h2>
-                  {fileName && <p className="text-sm text-slate-500 mt-0.5">From: {fileName}</p>}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-slate-500 mt-0.5">
+                    {(formData.employeeName || employeeName) && (
+                      <span className="font-semibold text-indigo-700">
+                        Salesperson: {formData.employeeName || employeeName}
+                      </span>
+                    )}
+                    {fileName && (
+                      <span>• From: {fileName}</span>
+                    )}
+                  </div>
                 </div>
               </div>
               <button 

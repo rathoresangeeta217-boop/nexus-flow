@@ -6,6 +6,8 @@ import {
 } from 'firebase/firestore';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import QRCode from 'qrcode';
+import JSZip from 'jszip';
 import { db, auth } from './firebase';
 import { Product, parsePriceNumber } from './products';
 
@@ -131,6 +133,65 @@ export interface ShowroomScanLog {
   createdAt?: any;
 }
 
+export interface ShowroomFootfallEntry {
+  id: string;
+  docId?: string;
+  date: string; // YYYY-MM-DD
+  walkIns: number;
+  enquiries: number;
+  conversions: number;
+  notes?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type FootfallVisitOutcome = 'walk_in' | 'enquiry' | 'quotation' | 'converted';
+
+export interface ShowroomFootfallVisit {
+  id: string;
+  docId?: string;
+  date: string; // YYYY-MM-DD
+  visitTime?: string;
+  customerName: string;
+  customerPhone?: string;
+  customerCompany?: string;
+  visitorCount: number;
+  interestedCategory?: string;
+  outcome: FootfallVisitOutcome;
+  attendedBy?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type ShowroomMovementType = 'arrival' | 'dispatch';
+
+export interface ShowroomMovementEntry {
+  id: string;
+  docId?: string;
+  type: ShowroomMovementType;
+  date: string; // YYYY-MM-DD
+  productName: string;
+  sku?: string;
+  category?: string;
+  quantity: number;
+  partyOrSource?: string;
+  referenceNo?: string;
+  notes?: string;
+  loggedBy?: string;
+  createdAt?: string;
+}
+
+export interface ShowroomWeeklyStockingStatus {
+  weekKey: string;
+  status: 'done' | 'pending';
+  completedAt?: string;
+  completedBy?: string;
+  notes?: string;
+  updatedAt?: string;
+}
+
 export const SHOWROOM_CATEGORIES = [
   'Workstations',
   'Chairs',
@@ -213,6 +274,10 @@ interface LocalShowroomState {
   qrUnits: ShowroomQrUnit[];
   scans: ShowroomScanLog[];
   bills: ShowroomBill[];
+  footfall: ShowroomFootfallEntry[];
+  footfallVisits: ShowroomFootfallVisit[];
+  movements: ShowroomMovementEntry[];
+  weeklyStockingStatus: Record<string, ShowroomWeeklyStockingStatus>;
 }
 
 type ShowroomListeners = {
@@ -220,31 +285,75 @@ type ShowroomListeners = {
   qrUnits: Set<(units: ShowroomQrUnit[]) => void>;
   scans: Set<(scans: ShowroomScanLog[]) => void>;
   bills: Set<(bills: ShowroomBill[]) => void>;
+  footfall: Set<(entries: ShowroomFootfallEntry[]) => void>;
+  footfallVisits: Set<(visits: ShowroomFootfallVisit[]) => void>;
+  movements: Set<(entries: ShowroomMovementEntry[]) => void>;
+  weeklyStockingStatus: Set<(map: Record<string, ShowroomWeeklyStockingStatus>) => void>;
 };
 
 const listeners: ShowroomListeners = {
   stock: new Set(),
   qrUnits: new Set(),
   scans: new Set(),
-  bills: new Set()
+  bills: new Set(),
+  footfall: new Set(),
+  footfallVisits: new Set(),
+  movements: new Set(),
+  weeklyStockingStatus: new Set()
 };
 
 function readLocalCache(): LocalShowroomState {
   if (typeof window === 'undefined') {
-    return { stock: [], qrUnits: [], scans: [], bills: [] };
+    return {
+      stock: [],
+      qrUnits: [],
+      scans: [],
+      bills: [],
+      footfall: [],
+      footfallVisits: [],
+      movements: [],
+      weeklyStockingStatus: {}
+    };
   }
   try {
     const raw = window.localStorage.getItem(LOCAL_STORE_KEY);
-    if (!raw) return { stock: [], qrUnits: [], scans: [], bills: [] };
+    if (!raw) {
+      return {
+        stock: [],
+        qrUnits: [],
+        scans: [],
+        bills: [],
+        footfall: [],
+        footfallVisits: [],
+        movements: [],
+        weeklyStockingStatus: {}
+      };
+    }
     const parsed = JSON.parse(raw);
     return {
       stock: Array.isArray(parsed.stock) ? parsed.stock : [],
       qrUnits: Array.isArray(parsed.qrUnits) ? parsed.qrUnits : [],
       scans: Array.isArray(parsed.scans) ? parsed.scans : [],
-      bills: Array.isArray(parsed.bills) ? parsed.bills : []
+      bills: Array.isArray(parsed.bills) ? parsed.bills : [],
+      footfall: Array.isArray(parsed.footfall) ? parsed.footfall : [],
+      footfallVisits: Array.isArray(parsed.footfallVisits) ? parsed.footfallVisits : [],
+      movements: Array.isArray(parsed.movements) ? parsed.movements : [],
+      weeklyStockingStatus:
+        parsed.weeklyStockingStatus && typeof parsed.weeklyStockingStatus === 'object'
+          ? parsed.weeklyStockingStatus
+          : {}
     };
   } catch {
-    return { stock: [], qrUnits: [], scans: [], bills: [] };
+    return {
+      stock: [],
+      qrUnits: [],
+      scans: [],
+      bills: [],
+      footfall: [],
+      footfallVisits: [],
+      movements: [],
+      weeklyStockingStatus: {}
+    };
   }
 }
 
@@ -318,6 +427,10 @@ function notifyAll() {
   listeners.qrUnits.forEach((cb) => cb([...storeState.qrUnits]));
   listeners.scans.forEach((cb) => cb([...storeState.scans]));
   listeners.bills.forEach((cb) => cb([...storeState.bills]));
+  listeners.footfall.forEach((cb) => cb([...storeState.footfall]));
+  listeners.footfallVisits.forEach((cb) => cb([...storeState.footfallVisits]));
+  listeners.movements.forEach((cb) => cb([...storeState.movements]));
+  listeners.weeklyStockingStatus.forEach((cb) => cb({ ...storeState.weeklyStockingStatus }));
 }
 
 function notifyChannel<K extends keyof ShowroomListeners>(channel: K) {
@@ -325,6 +438,13 @@ function notifyChannel<K extends keyof ShowroomListeners>(channel: K) {
   else if (channel === 'qrUnits') listeners.qrUnits.forEach((cb) => cb([...storeState.qrUnits]));
   else if (channel === 'scans') listeners.scans.forEach((cb) => cb([...storeState.scans]));
   else if (channel === 'bills') listeners.bills.forEach((cb) => cb([...storeState.bills]));
+  else if (channel === 'footfall') listeners.footfall.forEach((cb) => cb([...storeState.footfall]));
+  else if (channel === 'footfallVisits')
+    listeners.footfallVisits.forEach((cb) => cb([...storeState.footfallVisits]));
+  else if (channel === 'movements')
+    listeners.movements.forEach((cb) => cb([...storeState.movements]));
+  else if (channel === 'weeklyStockingStatus')
+    listeners.weeklyStockingStatus.forEach((cb) => cb({ ...storeState.weeklyStockingStatus }));
 }
 
 function hasAnyListener(): boolean {
@@ -332,7 +452,11 @@ function hasAnyListener(): boolean {
     listeners.stock.size > 0 ||
     listeners.qrUnits.size > 0 ||
     listeners.scans.size > 0 ||
-    listeners.bills.size > 0
+    listeners.bills.size > 0 ||
+    listeners.footfall.size > 0 ||
+    listeners.footfallVisits.size > 0 ||
+    listeners.movements.size > 0 ||
+    listeners.weeklyStockingStatus.size > 0
   );
 }
 
@@ -417,7 +541,28 @@ export async function syncShowroomFromServer(): Promise<void> {
           ? serverData.bills.length > 0
             ? serverData.bills
             : storeState.bills
-          : storeState.bills
+          : storeState.bills,
+        footfall: Array.isArray(serverData.footfall)
+          ? serverData.footfall.length > 0
+            ? serverData.footfall
+            : storeState.footfall
+          : storeState.footfall,
+        footfallVisits: Array.isArray(serverData.footfallVisits)
+          ? serverData.footfallVisits.length > 0
+            ? serverData.footfallVisits
+            : storeState.footfallVisits
+          : storeState.footfallVisits,
+        movements: Array.isArray(serverData.movements)
+          ? serverData.movements.length > 0
+            ? serverData.movements
+            : storeState.movements
+          : storeState.movements,
+        weeklyStockingStatus:
+          serverData.weeklyStockingStatus &&
+          typeof serverData.weeklyStockingStatus === 'object' &&
+          Object.keys(serverData.weeklyStockingStatus).length > 0
+            ? { ...storeState.weeklyStockingStatus, ...serverData.weeklyStockingStatus }
+            : storeState.weeklyStockingStatus
       };
       writeLocalCache(storeState);
       notifyAll();
@@ -1643,80 +1788,23 @@ export const generateShowroomBillPDF = (bill: ShowroomBill) => {
 
 /**
  * Renders a crisp printable QR tag PNG containing ONLY:
- * 1. Product Name (auto-wrapped up to 3 lines, never clipped or overlapped)
- * 2. Scannable QR Code
- * 3. Code Number
+ * 1. Scannable QR Code
+ * 2. Code Number
  */
 export const renderQrLabelPngDataUrl = (
   qrDataUrl: string,
-  productName: string,
   qrCode: string
 ): Promise<string> => {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const width = 560;
-      const horizontalPad = 40;
-      const maxTitleWidth = width - horizontalPad * 2;
-      const cleanName = String(productName || '').trim() || 'Showroom Product';
-      const cleanCode = String(qrCode || '').trim();
-
-      // Measure & wrap product title cleanly (up to 3 lines)
-      const measureCanvas = document.createElement('canvas');
-      const mCtx = measureCanvas.getContext('2d');
-      if (!mCtx) {
-        resolve(qrDataUrl);
-        return;
-      }
-
-      let titleFontSize = 26;
-      const wrapTitle = (fontSize: number): string[] => {
-        mCtx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-        const words = cleanName.split(/\s+/).filter(Boolean);
-        const lines: string[] = [];
-        let current = '';
-
-        for (const word of words) {
-          const candidate = current ? `${current} ${word}` : word;
-          if (mCtx.measureText(candidate).width <= maxTitleWidth) {
-            current = candidate;
-          } else {
-            if (current) {
-              lines.push(current);
-              current = word;
-            } else {
-              lines.push(word);
-              current = '';
-            }
-          }
-        }
-        if (current) lines.push(current);
-        return lines;
-      };
-
-      let titleLines = wrapTitle(titleFontSize);
-      if (titleLines.length > 2) {
-        titleFontSize = 22;
-        titleLines = wrapTitle(titleFontSize);
-      }
-      if (titleLines.length > 3) {
-        titleLines = titleLines.slice(0, 3);
-        mCtx.font = `700 ${titleFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-        let last = titleLines[2];
-        while (last.length > 1 && mCtx.measureText(`${last}…`).width > maxTitleWidth) {
-          last = last.slice(0, -1);
-        }
-        titleLines[2] = `${last}…`;
-      }
-
-      const lineHeight = Math.round(titleFontSize * 1.32);
-      const topPad = 40;
-      const titleBlockHeight = Math.max(1, titleLines.length) * lineHeight;
+      const width = 480;
       const qrSize = 360;
-      const gapAfterTitle = 22;
-      const qrY = topPad + titleBlockHeight + gapAfterTitle;
+      const topPad = 40;
+      const qrY = topPad;
       const codeY = qrY + qrSize + 36;
-      const height = codeY + 40;
+      const height = codeY + 42;
+      const cleanCode = String(qrCode || '').trim();
 
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -1736,21 +1824,11 @@ export const renderQrLabelPngDataUrl = (
       ctx.lineWidth = 3;
       ctx.strokeRect(14, 14, width - 28, height - 28);
 
-      // 1. Product Name
-      ctx.fillStyle = '#0f172a';
-      ctx.font = `700 ${titleFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      titleLines.forEach((line, idx) => {
-        const y = topPad + lineHeight * idx + lineHeight / 2;
-        ctx.fillText(line, width / 2, y);
-      });
-
-      // 2. Scannable QR Code
+      // 1. Scannable QR Code
       const qrX = (width - qrSize) / 2;
       ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
 
-      // 3. Code Number
+      // 2. Code Number
       ctx.fillStyle = '#0f172a';
       let codeFontSize = 26;
       ctx.font = `700 ${codeFontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
@@ -1768,4 +1846,739 @@ export const renderQrLabelPngDataUrl = (
     img.src = qrDataUrl;
   });
 };
+
+export interface BulkQrDownloadEntry {
+  qrCode: string;
+  scanUrl: string;
+  productName?: string;
+}
+
+const triggerBlobDownload = (blob: Blob, fileName: string) => {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    if (document.body.contains(a)) document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 2500);
+};
+
+/**
+ * Generates a single ready-to-print A4 PDF sheet containing a 3x4 grid of
+ * scannable QR tags (QR code + Code Number only, no product name).
+ */
+export const downloadBulkQrLabelsPdf = async (
+  entries: BulkQrDownloadEntry[],
+  options?: {
+    fileName?: string;
+    onProgress?: (completed: number, total: number) => void;
+  }
+): Promise<void> => {
+  if (!entries || entries.length === 0) return;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = 210;
+  const pageHeight = 297;
+  const marginX = 12;
+  const marginY = 12;
+  const gapX = 6;
+  const gapY = 6;
+  const cols = 3;
+  const rows = 4;
+  const perPage = cols * rows;
+  const cardW = (pageWidth - marginX * 2 - gapX * (cols - 1)) / cols; // 58mm
+  const cardH = (pageHeight - marginY * 2 - gapY * (rows - 1)) / rows; // 63.75mm
+  const qrSize = 46;
+
+  const total = entries.length;
+  for (let i = 0; i < total; i++) {
+    const entry = entries[i];
+    const indexOnPage = i % perPage;
+    if (i > 0 && indexOnPage === 0) {
+      doc.addPage();
+    }
+
+    const col = indexOnPage % cols;
+    const row = Math.floor(indexOnPage / cols);
+    const x = marginX + col * (cardW + gapX);
+    const y = marginY + row * (cardH + gapY);
+
+    // Card background & hairline border
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.35);
+    doc.rect(x, y, cardW, cardH, 'FD');
+
+    // Scannable QR image
+    const qrDataUrl = await QRCode.toDataURL(entry.scanUrl, {
+      width: 320,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' }
+    });
+    const qrX = x + (cardW - qrSize) / 2;
+    const qrY = y + 4.5;
+    doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+
+    // Code number only (bold monospace, centered below QR)
+    const cleanCode = String(entry.qrCode || '').trim();
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('courier', 'bold');
+    let fontSize = 9.5;
+    doc.setFontSize(fontSize);
+    while (fontSize > 6.5 && doc.getTextWidth(cleanCode) > cardW - 6) {
+      fontSize -= 0.5;
+      doc.setFontSize(fontSize);
+    }
+    doc.text(cleanCode, x + cardW / 2, qrY + qrSize + 7.5, { align: 'center' });
+
+    if (i % 6 === 0 || i === total - 1) {
+      options?.onProgress?.(i + 1, total);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  const fileName = options?.fileName || 'Ready-to-Ship-Unit1-QRs.pdf';
+  try {
+    const blob = doc.output('blob');
+    triggerBlobDownload(blob, fileName);
+  } catch {
+    doc.save(fileName);
+  }
+};
+
+/**
+ * Generates a single ZIP archive containing individual PNG QR tags
+ * (QR code + Code Number only, no product name) for every entry.
+ */
+export const downloadBulkQrLabelsZip = async (
+  entries: BulkQrDownloadEntry[],
+  options?: {
+    fileName?: string;
+    onProgress?: (completed: number, total: number) => void;
+  }
+): Promise<void> => {
+  if (!entries || entries.length === 0) return;
+
+  const zip = new JSZip();
+  const total = entries.length;
+
+  for (let i = 0; i < total; i++) {
+    const entry = entries[i];
+    const qrDataUrl = await QRCode.toDataURL(entry.scanUrl, {
+      width: 360,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' }
+    });
+    const labeledPng = await renderQrLabelPngDataUrl(qrDataUrl, entry.qrCode);
+    const base64 = labeledPng.replace(/^data:image\/png;base64,/, '');
+    const safeCode = String(entry.qrCode || `QR-${i + 1}`).replace(/[^A-Za-z0-9_-]/g, '_');
+    zip.file(`QR-${safeCode}.png`, base64, { base64: true });
+
+    if (i % 5 === 0 || i === total - 1) {
+      options?.onProgress?.(i + 1, total);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const fileName = options?.fileName || 'Ready-to-Ship-Unit1-QRs.zip';
+  triggerBlobDownload(blob, fileName);
+};
+
+// ---------- CUSTOMER FOOTFALL OPERATIONS ----------
+
+export const subscribeToShowroomFootfall = (
+  callback: (entries: ShowroomFootfallEntry[]) => void
+) => {
+  listeners.footfall.add(callback);
+  callback([...storeState.footfall]);
+  ensurePollingStarted();
+  return () => {
+    listeners.footfall.delete(callback);
+    stopPollingIfIdle();
+  };
+};
+
+export const saveShowroomFootfall = async (data: {
+  date?: string;
+  walkIns?: number;
+  deltaWalkIns?: number;
+  enquiries?: number;
+  conversions?: number;
+  notes?: string;
+  updatedBy?: string;
+}): Promise<ShowroomFootfallEntry> => {
+  const nowIso = new Date().toISOString();
+  const dateStr = (data.date || nowIso.slice(0, 10)).slice(0, 10);
+  const docId = `ff_${dateStr.replace(/-/g, '')}`;
+  const updatedBy = data.updatedBy || auth.currentUser?.email || 'staff';
+
+  try {
+    const res = await showroomApiFetch<{ id: string; entry: ShowroomFootfallEntry }>('/footfall', {
+      method: 'POST',
+      body: { ...data, date: dateStr, updatedBy }
+    });
+    const entry = res.entry;
+    const idx = storeState.footfall.findIndex(
+      (f) => f.date === entry.date || (f.docId || f.id) === entry.id
+    );
+    if (idx >= 0) {
+      storeState.footfall = storeState.footfall.map((f, i) => (i === idx ? entry : f));
+    } else {
+      storeState.footfall = [entry, ...storeState.footfall];
+    }
+    storeState.footfall.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    writeLocalCache(storeState);
+    notifyChannel('footfall');
+    mirrorDocToFirestore('showroom_footfall', entry.id, entry);
+    return entry;
+  } catch {
+    const existing = storeState.footfall.find(
+      (f) => f.date === dateStr || (f.docId || f.id) === docId
+    );
+    const walkIns =
+      typeof data.deltaWalkIns === 'number' && Number.isFinite(data.deltaWalkIns)
+        ? Math.max(0, Math.floor((Number(existing?.walkIns) || 0) + data.deltaWalkIns))
+        : Math.max(0, Math.floor(Number(data.walkIns ?? existing?.walkIns ?? 0)));
+    const entry: ShowroomFootfallEntry = {
+      id: docId,
+      docId,
+      date: dateStr,
+      walkIns,
+      enquiries: Math.max(0, Math.floor(Number(data.enquiries ?? existing?.enquiries ?? 0))),
+      conversions: Math.max(0, Math.floor(Number(data.conversions ?? existing?.conversions ?? 0))),
+      notes: data.notes !== undefined ? data.notes.trim().slice(0, 500) : existing?.notes || '',
+      updatedBy,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso
+    };
+    const idx = storeState.footfall.findIndex(
+      (f) => f.date === dateStr || (f.docId || f.id) === docId
+    );
+    if (idx >= 0) {
+      storeState.footfall = storeState.footfall.map((f, i) => (i === idx ? entry : f));
+    } else {
+      storeState.footfall = [entry, ...storeState.footfall];
+    }
+    storeState.footfall.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    writeLocalCache(storeState);
+    notifyChannel('footfall');
+    mirrorDocToFirestore('showroom_footfall', docId, entry);
+    return entry;
+  }
+};
+
+export const deleteShowroomFootfall = async (docId: string): Promise<void> => {
+  try {
+    await showroomApiFetch(`/footfall/${encodeURIComponent(docId)}`, { method: 'DELETE' });
+  } catch {
+    // local fallback
+  }
+  storeState.footfall = storeState.footfall.filter((f) => (f.docId || f.id) !== docId);
+  writeLocalCache(storeState);
+  notifyChannel('footfall');
+  deleteDocFromFirestore('showroom_footfall', docId);
+};
+
+// ---------- INDIVIDUAL CUSTOMER FOOTFALL VISITS ----------
+
+export const subscribeToShowroomFootfallVisits = (
+  callback: (visits: ShowroomFootfallVisit[]) => void
+) => {
+  listeners.footfallVisits.add(callback);
+  callback([...storeState.footfallVisits]);
+  ensurePollingStarted();
+  return () => {
+    listeners.footfallVisits.delete(callback);
+    stopPollingIfIdle();
+  };
+};
+
+export const createShowroomFootfallVisit = async (data: {
+  date?: string;
+  visitTime?: string;
+  customerName: string;
+  customerPhone?: string;
+  customerCompany?: string;
+  visitorCount?: number;
+  interestedCategory?: string;
+  outcome?: FootfallVisitOutcome;
+  attendedBy?: string;
+  notes?: string;
+}): Promise<ShowroomFootfallVisit> => {
+  const nowIso = new Date().toISOString();
+  const payload = {
+    date: (data.date || nowIso.slice(0, 10)).slice(0, 10),
+    visitTime:
+      data.visitTime ||
+      new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+    customerName: data.customerName.trim().slice(0, 160),
+    customerPhone: (data.customerPhone || '').trim().slice(0, 40),
+    customerCompany: (data.customerCompany || '').trim().slice(0, 160),
+    visitorCount: Math.max(1, Math.min(50, Math.floor(Number(data.visitorCount) || 1))),
+    interestedCategory: (data.interestedCategory || 'General Visit').trim().slice(0, 120),
+    outcome: (data.outcome || 'walk_in') as FootfallVisitOutcome,
+    attendedBy: (data.attendedBy || auth.currentUser?.email || 'staff').trim().slice(0, 160),
+    notes: (data.notes || '').trim().slice(0, 500)
+  };
+
+  try {
+    const res = await showroomApiFetch<{ id: string; visit: ShowroomFootfallVisit }>(
+      '/footfall-visits',
+      { method: 'POST', body: payload }
+    );
+    const visit = res.visit;
+    storeState.footfallVisits = [visit, ...storeState.footfallVisits].slice(0, 1000);
+    writeLocalCache(storeState);
+    notifyChannel('footfallVisits');
+    mirrorDocToFirestore('showroom_footfall_visits', visit.id, visit);
+    return visit;
+  } catch {
+    const docId = makeClientFallbackId('fv');
+    const visit: ShowroomFootfallVisit = {
+      id: docId,
+      docId,
+      ...payload,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    storeState.footfallVisits = [visit, ...storeState.footfallVisits].slice(0, 1000);
+    writeLocalCache(storeState);
+    notifyChannel('footfallVisits');
+    mirrorDocToFirestore('showroom_footfall_visits', docId, visit);
+    return visit;
+  }
+};
+
+export const updateShowroomFootfallVisit = async (
+  docId: string,
+  updates: Partial<Pick<ShowroomFootfallVisit, 'outcome' | 'notes' | 'attendedBy'>>
+): Promise<void> => {
+  const nowIso = new Date().toISOString();
+  try {
+    const res = await showroomApiFetch<{ id: string; visit: ShowroomFootfallVisit }>(
+      `/footfall-visits/${encodeURIComponent(docId)}`,
+      { method: 'PATCH', body: updates }
+    );
+    storeState.footfallVisits = storeState.footfallVisits.map((v) =>
+      (v.docId || v.id) === docId ? res.visit : v
+    );
+    writeLocalCache(storeState);
+    notifyChannel('footfallVisits');
+    mirrorDocToFirestore('showroom_footfall_visits', docId, res.visit);
+  } catch {
+    let updatedRec: ShowroomFootfallVisit | null = null;
+    storeState.footfallVisits = storeState.footfallVisits.map((v) => {
+      if ((v.docId || v.id) !== docId) return v;
+      updatedRec = { ...v, ...updates, updatedAt: nowIso };
+      return updatedRec;
+    });
+    writeLocalCache(storeState);
+    notifyChannel('footfallVisits');
+    if (updatedRec) {
+      mirrorDocToFirestore('showroom_footfall_visits', docId, updatedRec);
+    }
+  }
+};
+
+export const deleteShowroomFootfallVisit = async (docId: string): Promise<void> => {
+  try {
+    await showroomApiFetch(`/footfall-visits/${encodeURIComponent(docId)}`, { method: 'DELETE' });
+  } catch {
+    // local fallback
+  }
+  storeState.footfallVisits = storeState.footfallVisits.filter(
+    (v) => (v.docId || v.id) !== docId
+  );
+  writeLocalCache(storeState);
+  notifyChannel('footfallVisits');
+  deleteDocFromFirestore('showroom_footfall_visits', docId);
+};
+
+// ---------- SHOWROOM ARRIVALS & DISPATCHES (MOVEMENTS) ----------
+
+export const subscribeToShowroomMovements = (
+  callback: (entries: ShowroomMovementEntry[]) => void
+) => {
+  listeners.movements.add(callback);
+  callback([...storeState.movements]);
+  ensurePollingStarted();
+  return () => {
+    listeners.movements.delete(callback);
+    stopPollingIfIdle();
+  };
+};
+
+export const createShowroomMovement = async (data: {
+  type: ShowroomMovementType;
+  date?: string;
+  productName: string;
+  sku?: string;
+  category?: string;
+  quantity: number;
+  partyOrSource?: string;
+  referenceNo?: string;
+  notes?: string;
+  loggedBy?: string;
+}): Promise<ShowroomMovementEntry> => {
+  const nowIso = new Date().toISOString();
+  const payload = {
+    type: data.type,
+    date: (data.date || nowIso.slice(0, 10)).slice(0, 10),
+    productName: data.productName.trim().slice(0, 200),
+    sku: (data.sku || '').trim().toUpperCase().slice(0, 64),
+    category: (data.category || 'Showroom').trim().slice(0, 120),
+    quantity: Math.max(1, Math.floor(Number(data.quantity) || 1)),
+    partyOrSource: (data.partyOrSource || '').trim().slice(0, 200),
+    referenceNo: (data.referenceNo || '').trim().slice(0, 100),
+    notes: (data.notes || '').trim().slice(0, 500),
+    loggedBy: data.loggedBy || auth.currentUser?.email || 'staff'
+  };
+
+  try {
+    const res = await showroomApiFetch<{ id: string; movement: ShowroomMovementEntry }>('/movements', {
+      method: 'POST',
+      body: payload
+    });
+    const movement = res.movement;
+    storeState.movements = [movement, ...storeState.movements].slice(0, 500);
+    writeLocalCache(storeState);
+    notifyChannel('movements');
+    mirrorDocToFirestore('showroom_movements', movement.id, movement);
+    return movement;
+  } catch {
+    const docId = makeClientFallbackId('mov');
+    const movement: ShowroomMovementEntry = {
+      id: docId,
+      docId,
+      ...payload,
+      createdAt: nowIso
+    };
+    storeState.movements = [movement, ...storeState.movements].slice(0, 500);
+    writeLocalCache(storeState);
+    notifyChannel('movements');
+    mirrorDocToFirestore('showroom_movements', docId, movement);
+    return movement;
+  }
+};
+
+export const deleteShowroomMovement = async (docId: string): Promise<void> => {
+  try {
+    await showroomApiFetch(`/movements/${encodeURIComponent(docId)}`, { method: 'DELETE' });
+  } catch {
+    // local fallback
+  }
+  storeState.movements = storeState.movements.filter((m) => (m.docId || m.id) !== docId);
+  writeLocalCache(storeState);
+  notifyChannel('movements');
+  deleteDocFromFirestore('showroom_movements', docId);
+};
+
+// ---------- WEEKLY STOCKING STATUS SIGN-OFF ----------
+
+export const subscribeToShowroomWeeklyStockingStatus = (
+  callback: (map: Record<string, ShowroomWeeklyStockingStatus>) => void
+) => {
+  listeners.weeklyStockingStatus.add(callback);
+  callback({ ...storeState.weeklyStockingStatus });
+  ensurePollingStarted();
+  return () => {
+    listeners.weeklyStockingStatus.delete(callback);
+    stopPollingIfIdle();
+  };
+};
+
+export const saveShowroomWeeklyStockingStatus = async (data: {
+  weekKey: string;
+  status: 'done' | 'pending';
+  completedBy?: string;
+  notes?: string;
+}): Promise<ShowroomWeeklyStockingStatus> => {
+  const nowIso = new Date().toISOString();
+  const completedBy = data.completedBy || auth.currentUser?.email || 'staff';
+  const payload = {
+    weekKey: data.weekKey,
+    status: data.status,
+    completedBy,
+    notes: (data.notes || '').trim().slice(0, 500)
+  };
+
+  try {
+    const res = await showroomApiFetch<{ weekKey: string; record: ShowroomWeeklyStockingStatus }>(
+      '/stocking-status',
+      { method: 'POST', body: payload }
+    );
+    const record = res.record;
+    storeState.weeklyStockingStatus = {
+      ...storeState.weeklyStockingStatus,
+      [record.weekKey]: record
+    };
+    writeLocalCache(storeState);
+    notifyChannel('weeklyStockingStatus');
+    mirrorDocToFirestore('showroom_weekly_status', record.weekKey, record);
+    return record;
+  } catch {
+    const record: ShowroomWeeklyStockingStatus = {
+      weekKey: data.weekKey,
+      status: data.status,
+      completedAt: data.status === 'done' ? nowIso : '',
+      completedBy: data.status === 'done' ? completedBy : '',
+      notes: payload.notes,
+      updatedAt: nowIso
+    };
+    storeState.weeklyStockingStatus = {
+      ...storeState.weeklyStockingStatus,
+      [record.weekKey]: record
+    };
+    writeLocalCache(storeState);
+    notifyChannel('weeklyStockingStatus');
+    mirrorDocToFirestore('showroom_weekly_status', record.weekKey, record);
+    return record;
+  }
+};
+
+// ---------- CUSTOMER WALK-IN / FOOTFALL EXPORTS (CSV / EXCEL & PDF) ----------
+
+const FOOTFALL_OUTCOME_LABELS: Record<FootfallVisitOutcome, string> = {
+  walk_in: 'Walk-in',
+  enquiry: 'Enquiry',
+  quotation: 'Quotation Given',
+  converted: 'Converted'
+};
+
+function escapeCsvCell(val: unknown): string {
+  const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function exportCustomerFootfallCsv(
+  visits: ShowroomFootfallVisit[],
+  dailyCounts: ShowroomFootfallEntry[],
+  options: {
+    rangeLabel: string;
+    totalWalkIns: number;
+    totalEnquiries: number;
+    totalConversions: number;
+    fileSlug?: string;
+  }
+): void {
+  const rows: string[] = [];
+  rows.push(
+    [
+      'Date',
+      'Time',
+      'Customer Name',
+      'Phone',
+      'Company / Firm',
+      'Visitors',
+      'Interested Category',
+      'Stage / Outcome',
+      'Attended By',
+      'Notes'
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  for (const v of visits) {
+    const phoneCell = v.customerPhone ? `="${v.customerPhone.replace(/"/g, '')}"` : '';
+    rows.push(
+      [
+        v.date || '',
+        v.visitTime || '',
+        v.customerName || '',
+        phoneCell,
+        v.customerCompany || '',
+        Math.max(1, Number(v.visitorCount) || 1),
+        v.interestedCategory || 'General Visit',
+        FOOTFALL_OUTCOME_LABELS[v.outcome] || v.outcome || 'Walk-in',
+        v.attendedBy || '',
+        v.notes || ''
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+
+  const nonZeroDaily = dailyCounts.filter(
+    (d) => (Number(d.walkIns) || 0) > 0 || (Number(d.enquiries) || 0) > 0 || (Number(d.conversions) || 0) > 0
+  );
+  if (nonZeroDaily.length > 0) {
+    rows.push('');
+    rows.push(['Quick Daily Counts (Unnamed Walk-ins)', '', '', '', '', '', '', '', '', ''].map(escapeCsvCell).join(','));
+    rows.push(['Date', 'Walk-ins', 'Enquiries', 'Converted', 'Updated By', 'Notes'].map(escapeCsvCell).join(','));
+    for (const d of nonZeroDaily) {
+      rows.push(
+        [
+          d.date || '',
+          Number(d.walkIns) || 0,
+          Number(d.enquiries) || 0,
+          Number(d.conversions) || 0,
+          d.updatedBy || '',
+          d.notes || ''
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  }
+
+  const conversionPct =
+    options.totalWalkIns > 0
+      ? Math.round((options.totalConversions / options.totalWalkIns) * 100)
+      : 0;
+  rows.push('');
+  rows.push(
+    [
+      'Summary',
+      options.rangeLabel,
+      `Logged Visits: ${visits.length}`,
+      `Total Walk-ins: ${options.totalWalkIns}`,
+      `Enquiries: ${options.totalEnquiries}`,
+      `Converted: ${options.totalConversions} (${conversionPct}%)`
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  const csvContent = '\uFEFF' + rows.join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const slug = (options.fileSlug || new Date().toISOString().slice(0, 10)).replace(/[^a-zA-Z0-9_-]+/g, '-');
+  triggerBlobDownload(blob, `SRK-Customer-Walkin-${slug}.csv`);
+}
+
+export function exportCustomerFootfallPdf(
+  visits: ShowroomFootfallVisit[],
+  dailyCounts: ShowroomFootfallEntry[],
+  options: {
+    rangeLabel: string;
+    totalWalkIns: number;
+    totalEnquiries: number;
+    totalConversions: number;
+    fileSlug?: string;
+  }
+): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageW = 297;
+
+  doc.setFillColor(248, 250, 252);
+  doc.rect(7, 7, pageW - 14, 24, 'F');
+
+  doc.setFontSize(15);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text('SRK MODULAR FURNITURE CO. — SHOWROOM CUSTOMER WALK-IN REPORT', pageW / 2, 16, {
+    align: 'center'
+  });
+
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `Date Range: ${options.rangeLabel}  |  Generated: ${new Date().toLocaleDateString('en-IN')} ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
+    pageW / 2,
+    23.5,
+    { align: 'center' }
+  );
+
+  const conversionPct =
+    options.totalWalkIns > 0
+      ? Math.round((options.totalConversions / options.totalWalkIns) * 100)
+      : 0;
+  doc.setFillColor(79, 70, 229);
+  doc.roundedRect(10, 34, pageW - 20, 8.5, 1.5, 1.5, 'F');
+  doc.setFontSize(9.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(255, 255, 255);
+  doc.text(
+    `LOGGED VISITS: ${visits.length}   |   TOTAL WALK-IN VISITORS: ${options.totalWalkIns}   |   ENQUIRIES: ${options.totalEnquiries}   |   CONVERTED: ${options.totalConversions} (${conversionPct}%)`,
+    pageW / 2,
+    39.6,
+    { align: 'center' }
+  );
+
+  const body = visits.map((v, idx) => [
+    String(idx + 1),
+    `${v.date || ''}${v.visitTime ? `\n${v.visitTime}` : ''}`,
+    `${v.customerName || '-'}${v.customerCompany ? `\n${v.customerCompany}` : ''}`,
+    v.customerPhone || '-',
+    String(Math.max(1, Number(v.visitorCount) || 1)),
+    v.interestedCategory || 'General Visit',
+    FOOTFALL_OUTCOME_LABELS[v.outcome] || v.outcome || 'Walk-in',
+    v.attendedBy || '-',
+    v.notes || '-'
+  ]);
+
+  autoTable(doc, {
+    startY: 46,
+    head: [
+      ['#', 'Date & Time', 'Customer & Firm', 'Phone', 'Visitors', 'Interested In', 'Stage', 'Attended By', 'Notes']
+    ],
+    body:
+      body.length > 0
+        ? body
+        : [['-', '-', `No individual customer visits recorded in ${options.rangeLabel}`, '-', '-', '-', '-', '-', '-']],
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', fontSize: 8 },
+    styles: { fontSize: 8, cellPadding: 2.5, overflow: 'linebreak' },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 26 },
+      2: { cellWidth: 46 },
+      3: { cellWidth: 28 },
+      4: { cellWidth: 16, halign: 'center' },
+      5: { cellWidth: 32 },
+      6: { cellWidth: 26 },
+      7: { cellWidth: 30 },
+      8: { cellWidth: 63 }
+    },
+    margin: { left: 10, right: 10 }
+  });
+
+  const nonZeroDaily = dailyCounts.filter(
+    (d) => (Number(d.walkIns) || 0) > 0 || (Number(d.enquiries) || 0) > 0 || (Number(d.conversions) || 0) > 0
+  );
+  if (nonZeroDaily.length > 0) {
+    const nextY = ((doc as any).lastAutoTable?.finalY || 70) + 8;
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('Additional Quick Daily Walk-in Counts', 10, nextY);
+
+    autoTable(doc, {
+      startY: nextY + 2.5,
+      head: [['Date', 'Walk-ins', 'Enquiries', 'Converted', 'Updated By', 'Notes']],
+      body: nonZeroDaily.map((d) => [
+        d.date || '-',
+        String(Number(d.walkIns) || 0),
+        String(Number(d.enquiries) || 0),
+        String(Number(d.conversions) || 0),
+        d.updatedBy || '-',
+        d.notes || '-'
+      ]),
+      headStyles: { fillColor: [51, 65, 85], textColor: 255, fontStyle: 'bold', fontSize: 8 },
+      styles: { fontSize: 8, cellPadding: 2.3 },
+      margin: { left: 10, right: 10 }
+    });
+  }
+
+  const slug = (options.fileSlug || new Date().toISOString().slice(0, 10)).replace(/[^a-zA-Z0-9_-]+/g, '-');
+  const fileName = `SRK-Customer-Walkin-${slug}.pdf`;
+  try {
+    const blob = doc.output('blob');
+    triggerBlobDownload(blob, fileName);
+  } catch {
+    doc.save(fileName);
+  }
+}
+
+
+
 

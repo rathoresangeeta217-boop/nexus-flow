@@ -246,7 +246,7 @@ export async function extractAllSheetsExcelImages(
       const rawDataUrl = `data:${mime};base64,${base64}`;
       const finalDataUrl = mime === 'image/svg+xml'
         ? rawDataUrl
-        : await compressDataUrl(rawDataUrl, 900, 0.8);
+        : await compressDataUrl(rawDataUrl, 1400, 0.92);
       mediaDataUrlCache.set(cleanKey, finalDataUrl);
       return finalDataUrl;
     } catch (err) {

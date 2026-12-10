@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { UserProfile, getAllUsers, updateUserProfile } from '../lib/users';
+import { UserProfile, getAllUsers, updateUserProfile, deleteUserProfile } from '../lib/users';
 import { useAuth } from '../contexts/AuthContext';
-import { UserCheck, UserX, Loader2, User, UserPlus, X } from 'lucide-react';
+import { UserCheck, UserX, Loader2, User, UserPlus, X, Trash2 } from 'lucide-react';
 
 export function UsersTab() {
   const { profile } = useAuth();
@@ -14,6 +14,9 @@ export function UsersTab() {
   const [role, setRole] = useState<'super_admin' | 'admin' | 'sales_executive' | 'employee' | 'viewer'>('admin');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [userPendingDelete, setUserPendingDelete] = useState<UserProfile | null>(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const fetchUsers = async () => {
     try {
@@ -32,19 +35,37 @@ export function UsersTab() {
 
   const handleToggleActive = async (uid: string, currentStatus: boolean | undefined) => {
     try {
+      setActionError(null);
       await updateUserProfile(uid, { isActive: !currentStatus });
       fetchUsers();
     } catch (err) {
-      alert("Failed to update user status");
+      setActionError("Failed to update user status.");
     }
   };
 
   const handleRoleChange = async (uid: string, newRole: 'super_admin' | 'admin' | 'sales_executive' | 'employee' | 'viewer') => {
     try {
+      setActionError(null);
       await updateUserProfile(uid, { role: newRole });
       fetchUsers();
     } catch (err) {
-      alert("Failed to update user role");
+      setActionError("Failed to update user role.");
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!userPendingDelete || userPendingDelete.uid === profile?.uid) return;
+    setIsDeletingUser(true);
+    setActionError(null);
+    try {
+      await deleteUserProfile(userPendingDelete.uid);
+      setUsers((prev) => prev.filter((u) => u.uid !== userPendingDelete.uid));
+      setUserPendingDelete(null);
+    } catch (err: any) {
+      console.error("Failed to delete user:", err);
+      setActionError(err?.message || "Failed to delete user.");
+    } finally {
+      setIsDeletingUser(false);
     }
   };
 
@@ -93,7 +114,7 @@ export function UsersTab() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <h2 className="text-2xl font-bold text-slate-800">User Management</h2>
         <button
           onClick={() => setIsAddModalOpen(true)}
@@ -103,6 +124,19 @@ export function UsersTab() {
           Add New User
         </button>
       </div>
+
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-3 text-sm font-medium">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="p-1 text-rose-500 hover:bg-rose-100 rounded-md cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
@@ -155,21 +189,34 @@ export function UsersTab() {
                     )}
                   </td>
                   <td className="px-6 py-4 text-right">
-                    <button
-                      onClick={() => handleToggleActive(user.uid, user.isActive)}
-                      disabled={user.uid === profile.uid}
-                      className={`inline-flex items-center px-3 py-1.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 ${
-                        user.isActive 
-                          ? 'bg-red-50 text-red-600 hover:bg-red-100' 
-                          : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
-                      }`}
-                    >
-                      {user.isActive ? (
-                        <><UserX className="w-4 h-4 mr-1.5" /> Suspend</>
-                      ) : (
-                        <><UserCheck className="w-4 h-4 mr-1.5" /> Approve</>
-                      )}
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleActive(user.uid, user.isActive)}
+                        disabled={user.uid === profile.uid}
+                        className={`inline-flex items-center px-3 py-1.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                          user.isActive 
+                            ? 'bg-amber-50 text-amber-700 hover:bg-amber-100' 
+                            : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {user.isActive ? (
+                          <><UserX className="w-4 h-4 mr-1.5" /> Suspend</>
+                        ) : (
+                          <><UserCheck className="w-4 h-4 mr-1.5" /> Approve</>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUserPendingDelete(user)}
+                        disabled={user.uid === profile.uid}
+                        title={user.uid === profile.uid ? 'You cannot delete your own account' : 'Delete User'}
+                        className="inline-flex items-center px-3 py-1.5 rounded-lg text-sm font-medium bg-rose-50 text-rose-600 hover:bg-rose-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4 mr-1.5" />
+                        Delete
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -268,6 +315,43 @@ export function UsersTab() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Delete User Confirmation Modal */}
+      {userPendingDelete && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Delete User?</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Are you sure you want to remove <strong>{userPendingDelete.displayName || userPendingDelete.email}</strong> ({userPendingDelete.email}) from the Admin Panel?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={() => setUserPendingDelete(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={handleConfirmDeleteUser}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+              >
+                {isDeletingUser ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                <span>{isDeletingUser ? 'Deleting...' : 'Yes, Delete User'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
