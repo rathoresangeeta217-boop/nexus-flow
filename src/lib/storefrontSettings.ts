@@ -1,10 +1,13 @@
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { get, set, del } from 'idb-keyval';
-import { db } from './firebase';
+import { db, auth } from './firebase';
 import { compressDataUrl, compressImageFile } from './fileStorage';
 
 const BANNER_DOC_REF = () => doc(db, 'storefront_settings', 'banner');
 const LOCAL_BANNER_KEY = 'storefront_banner';
+const LOCAL_BANNER_SYNCED_AT_KEY = 'storefront_banner_synced_at_v1';
+const BANNER_EVENT = 'srk-storefront-banner-updated';
+const BANNER_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 async function ensureFirestoreSafeBanner(dataUrl: string): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image')) {
@@ -22,6 +25,14 @@ async function ensureFirestoreSafeBanner(dataUrl: string): Promise<string> {
   }
   return current;
 }
+
+const broadcastBannerUpdate = (url: string | null) => {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(BANNER_EVENT, { detail: url }));
+    }
+  } catch {}
+};
 
 /**
  * Compresses and saves the Storefront hero banner to Firestore (so it appears across
@@ -50,10 +61,14 @@ export async function saveStorefrontBanner(fileOrDataUrl: File | string): Promis
 
   try {
     await set(LOCAL_BANNER_KEY, safeDataUrl);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LOCAL_BANNER_SYNCED_AT_KEY, String(Date.now()));
+    }
   } catch {
     // Ignore local cache failures
   }
 
+  broadcastBannerUpdate(safeDataUrl);
   return safeDataUrl;
 }
 
@@ -68,40 +83,65 @@ export async function removeStorefrontBanner(): Promise<void> {
   );
   try {
     await del(LOCAL_BANNER_KEY);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LOCAL_BANNER_SYNCED_AT_KEY, String(Date.now()));
+    }
   } catch {
     // Ignore local cache failures
   }
+  broadcastBannerUpdate(null);
 }
 
 /**
- * Subscribes to the cloud-synced Storefront banner in Firestore.
- * Also auto-migrates any legacy browser-local IndexedDB banner up to Firestore
- * if Firestore does not yet have one.
+ * Loads the cloud-synced Storefront banner using local IndexedDB cache + TTL-throttled
+ * one-time getDoc (avoiding costly live onSnapshot reads of a large banner on every mobile visit).
  */
 export function subscribeToStorefrontBanner(
   callback: (bannerUrl: string | null) => void
 ): () => void {
   let active = true;
-  let localCachedBanner: string | null = null;
-  let migratedOnce = false;
 
-  // 1. Show local cached banner immediately while Firestore connects
-  get(LOCAL_BANNER_KEY)
-    .then((cached) => {
+  const handleLocalEvent = (e: Event) => {
+    if (!active) return;
+    const detail = (e as CustomEvent<string | null>).detail;
+    callback(detail ?? null);
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(BANNER_EVENT, handleLocalEvent);
+  }
+
+  (async () => {
+    let localCachedBanner: string | null = null;
+    try {
+      const cached = await get(LOCAL_BANNER_KEY);
       if (active && typeof cached === 'string' && cached.trim()) {
         localCachedBanner = cached;
         callback(cached);
       }
-    })
-    .catch(() => {});
+    } catch {}
 
-  // 2. Listen live to Firestore storefront_settings/banner (works publicly on Vercel too)
-  const unsubscribe = onSnapshot(
-    BANNER_DOC_REF(),
-    async (snap) => {
+    // Skip server read if cached banner was synced recently
+    try {
+      const lastSync = typeof window !== 'undefined' && window.localStorage
+        ? Number(window.localStorage.getItem(LOCAL_BANNER_SYNCED_AT_KEY) || 0)
+        : 0;
+      if (localCachedBanner && lastSync > 0 && Date.now() - lastSync < BANNER_CACHE_TTL_MS) {
+        return;
+      }
+    } catch {}
+
+    try {
+      const snap = await getDoc(BANNER_DOC_REF());
       if (!active) return;
       const data = snap.exists() ? (snap.data() as { bannerData?: string; url?: string }) : null;
       const cloudBanner = (data?.bannerData || data?.url || '').trim();
+
+      if (typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(LOCAL_BANNER_SYNCED_AT_KEY, String(Date.now()));
+        } catch {}
+      }
 
       if (cloudBanner) {
         callback(cloudBanner);
@@ -109,31 +149,26 @@ export function subscribeToStorefrontBanner(
         return;
       }
 
-      // If Firestore doesn't have a banner yet, migrate legacy local banner once
-      if (!migratedOnce) {
-        migratedOnce = true;
+      // Only migrate legacy local banner if an authenticated user is logged in
+      if (localCachedBanner && !snap.exists() && auth.currentUser) {
         try {
-          const localVal = localCachedBanner || (await get(LOCAL_BANNER_KEY));
-          if (typeof localVal === 'string' && localVal.trim() && !snap.exists()) {
-            const migrated = await saveStorefrontBanner(localVal);
-            if (active) callback(migrated);
-            return;
-          }
-        } catch (err) {
-          console.warn('Could not migrate local storefront banner to Firestore:', err);
-        }
+          const migrated = await saveStorefrontBanner(localCachedBanner);
+          if (active) callback(migrated);
+          return;
+        } catch {}
       }
 
       callback(null);
       del(LOCAL_BANNER_KEY).catch(() => {});
-    },
-    (error) => {
-      console.warn('Could not subscribe to Firestore storefront banner:', error);
+    } catch (error) {
+      console.warn('Could not load Firestore storefront banner (keeping local cache):', error);
     }
-  );
+  })();
 
   return () => {
     active = false;
-    unsubscribe();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BANNER_EVENT, handleLocalEvent);
+    }
   };
 }

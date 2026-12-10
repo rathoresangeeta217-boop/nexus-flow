@@ -1,5 +1,5 @@
-import { collection, addDoc, updateDoc, getDoc, getDocs, orderBy, query, serverTimestamp, doc, onSnapshot, deleteDoc, setDoc } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
+import { collection, addDoc, updateDoc, getDoc, getDocs, getDocsFromCache, orderBy, query, limit, serverTimestamp, doc, onSnapshot, deleteDoc, setDoc } from 'firebase/firestore';
+import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { db, auth } from './firebase';
 import { 
   saveProductFile, 
@@ -692,14 +692,14 @@ async function buildCompactThumbnail(source?: string): Promise<string | undefine
   if (!source.startsWith('data:image')) {
     return source.length <= 2000 ? source : undefined;
   }
-  let thumb = await compressDataUrl(source, 640, 0.8);
-  if (thumb.length > 180_000) {
-    thumb = await compressDataUrl(thumb, 540, 0.72);
+  let thumb = await compressDataUrl(source, 480, 0.74);
+  if (thumb.length > 85_000) {
+    thumb = await compressDataUrl(thumb, 400, 0.66);
   }
-  if (thumb.length > 220_000) {
-    thumb = await compressDataUrl(thumb, 440, 0.64);
+  if (thumb.length > 95_000) {
+    thumb = await compressDataUrl(thumb, 320, 0.58);
   }
-  return thumb.length <= 240_000 ? thumb : undefined;
+  return thumb.length <= 100_000 ? thumb : undefined;
 }
 
 async function syncProductMediaToFirestore(
@@ -1122,27 +1122,78 @@ export const deleteProductsBulk = async (
   return { deletedCount, failedCount, deletedDocIds };
 };
 
-export const subscribeToProducts = (callback: (products: Product[]) => void) => {
+const PRODUCTS_IDB_CACHE_KEY = 'srk_products_catalog_cache_v1';
+const PRODUCTS_LAST_SYNC_KEY = 'srk_products_last_sync_at_v1';
+const PRODUCTS_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for public storefront visitors
+const PRODUCTS_QUERY_LIMIT = 300;
+
+export type ProductLoadErrorKind = 'quota' | 'network' | null;
+
+export interface SubscribeProductsOptions {
+  live?: boolean;
+  forceRefresh?: boolean;
+  onStatus?: (status: { loading: boolean; error: ProductLoadErrorKind }) => void;
+}
+
+const isQuotaError = (err: any): boolean => {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('429')
+  );
+};
+
+const persistProductsIdbCache = (products: Product[]) => {
+  if (!Array.isArray(products) || products.length === 0) return;
+  try {
+    const compact = products.map((p) => {
+      const { spin360Images, ...rest } = p;
+      return rest;
+    });
+    void idbSet(PRODUCTS_IDB_CACHE_KEY, compact).catch(() => {});
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, String(Date.now()));
+    }
+  } catch {}
+};
+
+export const subscribeToProducts = (
+  callback: (products: Product[]) => void,
+  options?: SubscribeProductsOptions
+) => {
   let active = true;
   let unsubscribeSnapshot: (() => void) | undefined;
+  let hasEmittedProducts = false;
 
-  // Immediately emit cached products if available (0ms SPA route switch)
+  const emitProducts = (list: Product[]) => {
+    if (!active) return;
+    if (list.length > 0) {
+      hasEmittedProducts = true;
+      latestProductsCache = list;
+    }
+    callback(list);
+  };
+
+  // 1. Immediately emit in-memory cache if available (0ms SPA route switch)
   if (latestProductsCache.length > 0) {
-    callback(latestProductsCache);
+    emitProducts(latestProductsCache);
+    options?.onStatus?.({ loading: false, error: null });
+  } else {
+    options?.onStatus?.({ loading: true, error: null });
   }
 
   const processSnapshot = async (snapshot: any) => {
-    // 1. Emit Firestore products immediately so mobile/WebView visitors never stall waiting on IndexedDB
     const immediateProducts: Product[] = snapshot.docs.map((docSnap: any) =>
       mapProductDocSnap(docSnap)
     );
-    latestProductsCache = immediateProducts;
+    emitProducts(immediateProducts);
+    persistProductsIdbCache(immediateProducts);
+    options?.onStatus?.({ loading: false, error: null });
 
-    if (active) {
-      callback(immediateProducts);
-    }
-
-    // 2. Hydrate any local IndexedDB-only images asynchronously without blocking initial display
+    // Hydrate any local IndexedDB-only images asynchronously without blocking initial display
     let foundLocalHydration = false;
     const hydratedProducts = await Promise.all(snapshot.docs.map(async (docSnap: any, idx: number) => {
       const baseProduct = immediateProducts[idx];
@@ -1202,9 +1253,9 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
         return v;
       }));
 
-      // Background one-time migration: if local browser has images that aren't in Firestore yet, sync them up
+      // Only authenticated staff/admin should trigger background one-time media migration
       const hasLocalMedia = Boolean(primaryImg || images.length > 0 || variantsWithImages.some((v: any) => Boolean(v?.imageData)));
-      if (hasLocalMedia && !data.thumbnailData && !data.mediaSyncedAt && !syncedProductMediaIds.has(docSnap.id)) {
+      if (auth.currentUser && hasLocalMedia && !data.thumbnailData && !data.mediaSyncedAt && !syncedProductMediaIds.has(docSnap.id)) {
         syncedProductMediaIds.add(docSnap.id);
         (async () => {
           try {
@@ -1237,54 +1288,140 @@ export const subscribeToProducts = (callback: (products: Product[]) => void) => 
     }));
 
     if (active && foundLocalHydration) {
-      latestProductsCache = hydratedProducts;
-      callback(hydratedProducts);
+      emitProducts(hydratedProducts);
     }
   };
 
-  const attachListener = () => {
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
-      unsubscribeSnapshot = undefined;
+  const handleLoadError = async (err: any) => {
+    const quota = isQuotaError(err);
+    console.warn(
+      quota
+        ? 'Firestore daily read quota exceeded while loading products:'
+        : 'Error loading products from Firestore:',
+      err
+    );
+
+    // Try Firestore local IndexedDB cache as fallback before showing an error
+    if (!hasEmittedProducts) {
+      try {
+        const cachedSnap = await getDocsFromCache(
+          query(getProductsCollection(), limit(PRODUCTS_QUERY_LIMIT))
+        );
+        if (cachedSnap && !cachedSnap.empty) {
+          await processSnapshot(cachedSnap);
+          return;
+        }
+      } catch {}
     }
-    const q = query(getProductsCollection(), orderBy('createdAt', 'desc'));
+
+    if (active) {
+      options?.onStatus?.({
+        loading: false,
+        error: hasEmittedProducts ? null : quota ? 'quota' : 'network',
+      });
+    }
+  };
+
+  const start = async () => {
+    // 2. Load persistent IndexedDB catalog cache first so mobile repeat loads are instant & free
+    let loadedFromIdb = false;
+    if (!hasEmittedProducts) {
+      try {
+        const idbCached = await idbGet<Product[]>(PRODUCTS_IDB_CACHE_KEY);
+        if (active && Array.isArray(idbCached) && idbCached.length > 0) {
+          const normalized = idbCached.map((p) => ({
+            ...p,
+            variants: ensureExecutiveTableStandardVariants(
+              p.variants,
+              p.category || p.details?.category,
+              p.docId || p.id
+            ),
+          }));
+          emitProducts(normalized);
+          loadedFromIdb = true;
+          options?.onStatus?.({ loading: false, error: null });
+        }
+      } catch {}
+    }
+
+    if (!active) return;
+
+    const orderedQuery = query(
+      getProductsCollection(),
+      orderBy('createdAt', 'desc'),
+      limit(PRODUCTS_QUERY_LIMIT)
+    );
+    const unorderedQuery = query(getProductsCollection(), limit(PRODUCTS_QUERY_LIMIT));
+
+    // 3. Public storefront visitors use TTL-cached one-time getDocs (dramatically cuts Firestore read units)
+    if (!options?.live) {
+      const lastSync =
+        typeof window !== 'undefined' && window.localStorage
+          ? Number(window.localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) || 0)
+          : 0;
+      const cacheFresh =
+        (loadedFromIdb || hasEmittedProducts) &&
+        !options?.forceRefresh &&
+        lastSync > 0 &&
+        Date.now() - lastSync < PRODUCTS_PUBLIC_CACHE_TTL_MS;
+
+      if (cacheFresh) {
+        options?.onStatus?.({ loading: false, error: null });
+        return;
+      }
+
+      try {
+        const snap = await getDocs(orderedQuery);
+        if (active) await processSnapshot(snap);
+      } catch (err: any) {
+        if (isQuotaError(err)) {
+          await handleLoadError(err);
+          return;
+        }
+        // Retry unordered query only if ordered query failed due to missing index/field
+        try {
+          const fallbackSnap = await getDocs(unorderedQuery);
+          if (active) await processSnapshot(fallbackSnap);
+        } catch (fallbackErr) {
+          await handleLoadError(fallbackErr);
+        }
+      }
+      return;
+    }
+
+    // 4. Live admin sessions attach a single bounded onSnapshot listener
     unsubscribeSnapshot = onSnapshot(
-      q,
+      orderedQuery,
       (snapshot) => {
         void processSnapshot(snapshot);
       },
       (error) => {
-        console.warn("Ordered products query error, retrying without orderBy:", error);
         if (unsubscribeSnapshot) {
           unsubscribeSnapshot();
           unsubscribeSnapshot = undefined;
         }
+        if (isQuotaError(error)) {
+          void handleLoadError(error);
+          return;
+        }
+        console.warn('Ordered products query error, retrying without orderBy:', error);
         unsubscribeSnapshot = onSnapshot(
-          getProductsCollection(),
+          unorderedQuery,
           (fallbackSnap) => {
             void processSnapshot(fallbackSnap);
           },
           (fallbackErr) => {
-            console.warn("Error fetching products:", fallbackErr);
-            if (active) callback([]);
+            void handleLoadError(fallbackErr);
           }
         );
       }
     );
   };
 
-  attachListener();
-
-  // Re-attach cleanly when auth state changes so authenticated writes/migrations run immediately
-  const unsubscribeAuth = onAuthStateChanged(auth, () => {
-    if (active && !unsubscribeSnapshot) {
-      attachListener();
-    }
-  });
+  void start();
 
   return () => {
     active = false;
-    unsubscribeAuth();
     if (unsubscribeSnapshot) {
       unsubscribeSnapshot();
     }

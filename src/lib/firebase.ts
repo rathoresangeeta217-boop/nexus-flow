@@ -20,11 +20,14 @@ try {
   db = initializeFirestore(app, {
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager()
-    })
+    }),
+    experimentalAutoDetectLongPolling: true,
   }, config.firestoreDatabaseId);
 } catch (e) {
   console.warn("Falling back to standard firestore initialization:", e);
-  db = initializeFirestore(app, {}, config.firestoreDatabaseId);
+  db = initializeFirestore(app, {
+    experimentalAutoDetectLongPolling: true,
+  }, config.firestoreDatabaseId);
 }
 
 const auth = getAuth(app);
