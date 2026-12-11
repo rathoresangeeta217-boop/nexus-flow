@@ -1,6 +1,7 @@
 import { collection, addDoc, updateDoc, getDoc, getDocs, getDocsFromCache, orderBy, query, limit, serverTimestamp, doc, onSnapshot, deleteDoc, setDoc } from 'firebase/firestore';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { db, auth } from './firebase';
+import { uploadImageToCloudStorage } from './cloudMedia';
 import { 
   saveProductFile, 
   getProductFile,
@@ -687,7 +688,7 @@ async function ensureFirestoreSafeDataUrl(
   return current.length <= 920_000 ? current : undefined;
 }
 
-async function buildCompactThumbnail(source?: string): Promise<string | undefined> {
+async function buildCompactThumbnail(source?: string, productId?: string): Promise<string | undefined> {
   if (!source || typeof source !== 'string') return undefined;
   if (!source.startsWith('data:image')) {
     return source.length <= 2000 ? source : undefined;
@@ -698,6 +699,10 @@ async function buildCompactThumbnail(source?: string): Promise<string | undefine
   }
   if (thumb.length > 95_000) {
     thumb = await compressDataUrl(thumb, 320, 0.58);
+  }
+  if (productId) {
+    const cloudUrl = await uploadImageToCloudStorage(`products/${productId}/thumb_${Date.now()}.jpg`, thumb);
+    if (cloudUrl) return cloudUrl;
   }
   return thumb.length <= 100_000 ? thumb : undefined;
 }
@@ -714,6 +719,7 @@ async function syncProductMediaToFirestore(
   if (!productId) return;
   const mediaCol = collection(db, 'products', productId, 'media');
   const nowIso = new Date().toISOString();
+  const stamp = Date.now();
   const writes: Promise<void>[] = [];
 
   const firstVariantImg = (payload.variants || []).find(v => v?.imageData)?.imageData;
@@ -722,10 +728,13 @@ async function syncProductMediaToFirestore(
   if (primaryCandidate) {
     const safePrimary = await ensureFirestoreSafeDataUrl(primaryCandidate, 1400, 0.9);
     if (safePrimary) {
+      const storedPrimary =
+        (await uploadImageToCloudStorage(`products/${productId}/primary_${stamp}.jpg`, safePrimary)) ||
+        safePrimary;
       writes.push(
         setDoc(doc(mediaCol, 'primary'), {
           kind: 'primary',
-          dataUrl: safePrimary,
+          dataUrl: storedPrimary,
           updatedAt: nowIso
         })
       );
@@ -736,11 +745,14 @@ async function syncProductMediaToFirestore(
   for (let idx = 0; idx < gallery.length; idx++) {
     const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 1400, 0.88);
     if (safeImg) {
+      const storedImg =
+        (await uploadImageToCloudStorage(`products/${productId}/gallery_${idx}_${stamp}.jpg`, safeImg)) ||
+        safeImg;
       writes.push(
         setDoc(doc(mediaCol, `gallery_${idx}`), {
           kind: 'gallery',
           index: idx,
-          dataUrl: safeImg,
+          dataUrl: storedImg,
           updatedAt: nowIso
         })
       );
@@ -751,11 +763,15 @@ async function syncProductMediaToFirestore(
     if (v?.id && v.imageData) {
       const safeVarImg = await ensureFirestoreSafeDataUrl(v.imageData, 1200, 0.88);
       if (safeVarImg) {
+        const cleanVid = String(v.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'var';
+        const storedVar =
+          (await uploadImageToCloudStorage(`products/${productId}/variant_${cleanVid}_${stamp}.jpg`, safeVarImg)) ||
+          safeVarImg;
         writes.push(
           setDoc(doc(mediaCol, `variant_${v.id}`), {
             kind: 'variant',
             variantId: v.id,
-            dataUrl: safeVarImg,
+            dataUrl: storedVar,
             updatedAt: nowIso
           })
         );
@@ -767,11 +783,14 @@ async function syncProductMediaToFirestore(
   for (let idx = 0; idx < spin.length; idx++) {
     const safeSpin = await ensureFirestoreSafeDataUrl(spin[idx], 800, 0.75);
     if (safeSpin) {
+      const storedSpin =
+        (await uploadImageToCloudStorage(`products/${productId}/spin_${idx}_${stamp}.jpg`, safeSpin)) ||
+        safeSpin;
       writes.push(
         setDoc(doc(mediaCol, `spin_${idx}`), {
           kind: 'spin360',
           index: idx,
-          dataUrl: safeSpin,
+          dataUrl: storedSpin,
           updatedAt: nowIso
         })
       );
@@ -812,6 +831,49 @@ export async function loadProductMediaFromFirestore(
   }
 
   const task = (async (): Promise<LoadedProductMedia> => {
+    const warmLocalAndReturn = (result: LoadedProductMedia): LoadedProductMedia => {
+      if (result.primaryImage) {
+        saveProductFile(productId, result.primaryImage).catch(() => {});
+      }
+      if (result.images.length > 0) {
+        saveProductImages(productId, result.images).catch(() => {});
+      }
+      if (result.spin360Images.length > 0) {
+        saveProduct360(productId, result.spin360Images).catch(() => {});
+      }
+      for (const [vid, dataUrl] of Object.entries(result.variantImages)) {
+        saveVariantFile(vid, dataUrl).catch(() => {});
+      }
+      productMediaCache.set(productId, result);
+      return result;
+    };
+
+    // 1. Prefer CDN-cached /api/product-media endpoint for public/standard reads (avoids per-visitor Firestore reads)
+    if (!forceRefresh && /^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+      try {
+        const resp = await fetch(`/api/product-media?id=${encodeURIComponent(productId)}`, {
+          method: 'GET',
+        });
+        if (resp.ok) {
+          const json = (await resp.json()) as { media?: LoadedProductMedia };
+          if (json?.media) {
+            return warmLocalAndReturn({
+              primaryImage: json.media.primaryImage,
+              images: Array.isArray(json.media.images) ? json.media.images : [],
+              spin360Images: Array.isArray(json.media.spin360Images) ? json.media.spin360Images : [],
+              variantImages: json.media.variantImages && typeof json.media.variantImages === 'object' ? json.media.variantImages : {},
+            });
+          }
+        }
+        if (resp.status === 429) {
+          return empty;
+        }
+      } catch {
+        // Fall through to direct Firestore read
+      }
+    }
+
+    // 2. Fallback to direct Firestore subcollection read
     try {
       const snap = await getDocs(collection(db, 'products', productId, 'media'));
       let primaryImage: string | undefined;
@@ -847,23 +909,7 @@ export async function loadProductMediaFromFirestore(
         primaryImage = images[0];
       }
 
-      // Warm local IndexedDB cache asynchronously
-      if (primaryImage) {
-        saveProductFile(productId, primaryImage).catch(() => {});
-      }
-      if (images.length > 0) {
-        saveProductImages(productId, images).catch(() => {});
-      }
-      if (spin360Images.length > 0) {
-        saveProduct360(productId, spin360Images).catch(() => {});
-      }
-      for (const [vid, dataUrl] of Object.entries(variantImages)) {
-        saveVariantFile(vid, dataUrl).catch(() => {});
-      }
-
-      const result: LoadedProductMedia = { primaryImage, images, spin360Images, variantImages };
-      productMediaCache.set(productId, result);
-      return result;
+      return warmLocalAndReturn({ primaryImage, images, spin360Images, variantImages });
     } catch (err) {
       console.warn('Could not load product media from Firestore:', err);
       return empty;
@@ -991,10 +1037,9 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     : [];
 
   const firstVariantImage = (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
-  const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage);
-  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData));
-
   const docRef = doc(getProductsCollection());
+  const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage, docRef.id);
+  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData));
 
   // 4. Save heavy images to IndexedDB + Firestore media subcollection FIRST so onSnapshot consumers see them immediately
   if (primaryImage) {
@@ -1260,7 +1305,7 @@ export const subscribeToProducts = (
         (async () => {
           try {
             const firstVarImg = variantsWithImages.find((v: any) => v?.imageData)?.imageData;
-            const thumb = await buildCompactThumbnail(primaryImg || images[0] || firstVarImg);
+            const thumb = await buildCompactThumbnail(primaryImg || images[0] || firstVarImg, docSnap.id);
             await syncProductMediaToFirestore(docSnap.id, {
               primaryImage: primaryImg,
               images: images,
@@ -1353,7 +1398,7 @@ export const subscribeToProducts = (
     );
     const unorderedQuery = query(getProductsCollection(), limit(PRODUCTS_QUERY_LIMIT));
 
-    // 3. Public storefront visitors use TTL-cached one-time getDocs (dramatically cuts Firestore read units)
+    // 3. Public storefront visitors use CDN-cached /api/catalog FIRST (hundreds of mobile visitors share 1 Firestore read!)
     if (!options?.live) {
       const lastSync =
         typeof window !== 'undefined' && window.localStorage
@@ -1368,6 +1413,28 @@ export const subscribeToProducts = (
       if (cacheFresh) {
         options?.onStatus?.({ loading: false, error: null });
         return;
+      }
+
+      try {
+        const resp = await fetch('/api/catalog', { method: 'GET' });
+        if (resp.ok) {
+          const json = (await resp.json()) as { products?: any[] };
+          if (active && Array.isArray(json?.products)) {
+            const mapped = json.products.map((raw) =>
+              mapProductDocSnap({ id: raw.docId || raw.id, data: () => raw })
+            );
+            emitProducts(mapped);
+            persistProductsIdbCache(mapped);
+            options?.onStatus?.({ loading: false, error: null });
+            return;
+          }
+        }
+        if (resp.status === 429) {
+          await handleLoadError({ code: 'resource-exhausted', message: 'Quota exceeded' });
+          return;
+        }
+      } catch (cdnErr) {
+        console.warn('CDN /api/catalog unavailable, falling back to direct Firestore:', cdnErr);
       }
 
       try {
@@ -1498,7 +1565,7 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   }
   
   const firstVariantImage = (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
-  const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage);
+  const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage, docId);
   const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData));
 
   if (thumbnailData) {

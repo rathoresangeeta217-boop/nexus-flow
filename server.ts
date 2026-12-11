@@ -4,6 +4,12 @@ import fs from "fs";
 import { GoogleGenAI } from "@google/genai";
 import "dotenv/config";
 import { createShowroomApiRouter } from "./src/server/showroomApi";
+import {
+  fetchCatalogFromFirestoreRest,
+  fetchProductMediaFromFirestoreRest,
+  fetchBannerFromFirestoreRest,
+  isValidFirestoreDocId,
+} from "./api/_firestoreRest";
 
 // Lazy initialization of Gemini client to prevent startup crashes when API key is not yet set
 let aiClient: GoogleGenAI | null = null;
@@ -740,6 +746,87 @@ async function startServer() {
         }
       } catch (e) {}
       res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Public CDN-cached catalog endpoints (mirrors Vercel serverless functions in /api)
+  app.get("/api/catalog", async (_req, res) => {
+    try {
+      const result = await fetchCatalogFromFirestoreRest();
+      if (result.quotaExceeded && result.products.length === 0) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(429).json({
+          error: "Catalog temporarily busy due to Firestore daily quota limit.",
+          quotaExceeded: true,
+          products: [],
+        });
+      }
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=60, s-maxage=600, stale-while-revalidate=86400"
+      );
+      return res.status(200).json({
+        products: result.products,
+        stale: result.stale,
+        cachedAt: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      console.error("[server /api/catalog] Error:", error);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(502).json({ error: "Could not load catalog right now.", products: [] });
+    }
+  });
+
+  app.get("/api/product-media", async (req, res) => {
+    const rawId = Array.isArray(req.query?.id) ? req.query.id[0] : req.query?.id;
+    if (!isValidFirestoreDocId(rawId)) {
+      return res.status(400).json({ error: "Invalid product id" });
+    }
+    try {
+      const result = await fetchProductMediaFromFirestoreRest(rawId);
+      if (result.quotaExceeded && !result.media.primaryImage && result.media.images.length === 0) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(429).json({
+          error: "Product media temporarily unavailable due to daily quota limit.",
+          quotaExceeded: true,
+          media: result.media,
+        });
+      }
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
+      );
+      return res.status(200).json({ media: result.media, stale: result.stale });
+    } catch (error: any) {
+      console.error("[server /api/product-media] Error:", error);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(502).json({
+        error: "Could not load product media right now.",
+        media: { images: [], spin360Images: [], variantImages: {} },
+      });
+    }
+  });
+
+  app.get("/api/banner", async (_req, res) => {
+    try {
+      const result = await fetchBannerFromFirestoreRest();
+      if (result.quotaExceeded && !result.bannerUrl) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(429).json({
+          error: "Banner temporarily unavailable due to daily quota limit.",
+          quotaExceeded: true,
+          bannerUrl: null,
+        });
+      }
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=120, s-maxage=1800, stale-while-revalidate=86400"
+      );
+      return res.status(200).json({ bannerUrl: result.bannerUrl, stale: result.stale });
+    } catch (error: any) {
+      console.error("[server /api/banner] Error:", error);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(502).json({ error: "Could not load storefront banner.", bannerUrl: null });
     }
   });
 

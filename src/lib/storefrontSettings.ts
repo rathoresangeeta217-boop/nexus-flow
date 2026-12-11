@@ -2,6 +2,7 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { get, set, del } from 'idb-keyval';
 import { db, auth } from './firebase';
 import { compressDataUrl, compressImageFile } from './fileStorage';
+import { uploadImageToCloudStorage } from './cloudMedia';
 
 const BANNER_DOC_REF = () => doc(db, 'storefront_settings', 'banner');
 const LOCAL_BANNER_KEY = 'storefront_banner';
@@ -35,8 +36,8 @@ const broadcastBannerUpdate = (url: string | null) => {
 };
 
 /**
- * Compresses and saves the Storefront hero banner to Firestore (so it appears across
- * Vercel deployments and all devices/browsers) as well as local IndexedDB cache.
+ * Compresses and saves the Storefront hero banner to Firebase Storage (preferred, keeps Firestore doc tiny)
+ * with fallback to Firestore, plus local IndexedDB cache.
  */
 export async function saveStorefrontBanner(fileOrDataUrl: File | string): Promise<string> {
   const initialDataUrl =
@@ -46,21 +47,25 @@ export async function saveStorefrontBanner(fileOrDataUrl: File | string): Promis
 
   const safeDataUrl = await ensureFirestoreSafeBanner(initialDataUrl);
 
-  if (safeDataUrl.length > 950_000) {
+  // Offload banner image to Firebase Cloud Storage so Firestore only stores a tiny HTTPS URL
+  const cloudUrl = await uploadImageToCloudStorage(`storefront/banner_${Date.now()}.jpg`, safeDataUrl);
+  const valueToPersist = cloudUrl || safeDataUrl;
+
+  if (!cloudUrl && safeDataUrl.length > 950_000) {
     throw new Error('Banner image is still too large after compression. Please try a smaller image.');
   }
 
   await setDoc(
     BANNER_DOC_REF(),
     {
-      bannerData: safeDataUrl,
+      bannerData: valueToPersist,
       updatedAt: new Date().toISOString()
     },
     { merge: true }
   );
 
   try {
-    await set(LOCAL_BANNER_KEY, safeDataUrl);
+    await set(LOCAL_BANNER_KEY, valueToPersist);
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(LOCAL_BANNER_SYNCED_AT_KEY, String(Date.now()));
     }
@@ -68,8 +73,8 @@ export async function saveStorefrontBanner(fileOrDataUrl: File | string): Promis
     // Ignore local cache failures
   }
 
-  broadcastBannerUpdate(safeDataUrl);
-  return safeDataUrl;
+  broadcastBannerUpdate(valueToPersist);
+  return valueToPersist;
 }
 
 export async function removeStorefrontBanner(): Promise<void> {
@@ -93,8 +98,7 @@ export async function removeStorefrontBanner(): Promise<void> {
 }
 
 /**
- * Loads the cloud-synced Storefront banner using local IndexedDB cache + TTL-throttled
- * one-time getDoc (avoiding costly live onSnapshot reads of a large banner on every mobile visit).
+ * Loads the Storefront banner using local IndexedDB cache -> Vercel Edge CDN (/api/banner) -> Firestore getDoc.
  */
 export function subscribeToStorefrontBanner(
   callback: (bannerUrl: string | null) => void
@@ -121,7 +125,7 @@ export function subscribeToStorefrontBanner(
       }
     } catch {}
 
-    // Skip server read if cached banner was synced recently
+    // Skip network fetch if cached banner was synced recently
     try {
       const lastSync = typeof window !== 'undefined' && window.localStorage
         ? Number(window.localStorage.getItem(LOCAL_BANNER_SYNCED_AT_KEY) || 0)
@@ -131,6 +135,37 @@ export function subscribeToStorefrontBanner(
       }
     } catch {}
 
+    // 1. Try CDN-cached /api/banner endpoint first (zero Firestore reads per mobile visitor)
+    try {
+      const resp = await fetch('/api/banner', { method: 'GET' });
+      if (resp.ok) {
+        const json = (await resp.json()) as { bannerUrl?: string | null };
+        if (!active) return;
+        const cdnBanner = (json?.bannerUrl || '').trim();
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try {
+            window.localStorage.setItem(LOCAL_BANNER_SYNCED_AT_KEY, String(Date.now()));
+          } catch {}
+        }
+        if (cdnBanner) {
+          callback(cdnBanner);
+          set(LOCAL_BANNER_KEY, cdnBanner).catch(() => {});
+          return;
+        }
+        if (!localCachedBanner) {
+          callback(null);
+        }
+        return;
+      }
+      if (resp.status === 429) {
+        // Quota exceeded — keep local cache without hitting Firestore directly
+        return;
+      }
+    } catch {
+      // Fall through to direct Firestore read if /api/banner is unavailable
+    }
+
+    // 2. Fallback to direct Firestore getDoc
     try {
       const snap = await getDoc(BANNER_DOC_REF());
       if (!active) return;
@@ -149,7 +184,6 @@ export function subscribeToStorefrontBanner(
         return;
       }
 
-      // Only migrate legacy local banner if an authenticated user is logged in
       if (localCachedBanner && !snap.exists() && auth.currentUser) {
         try {
           const migrated = await saveStorefrontBanner(localCachedBanner);
