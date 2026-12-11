@@ -43,7 +43,9 @@ import {
   Product,
   loadProductMediaFromFirestore,
   parsePriceNumber,
-  isLikelyValidImageSrc
+  isLikelyValidImageSrc,
+  isColorComboVariant,
+  getVariantSwatchStyle
 } from '../lib/products';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
 
@@ -1188,7 +1190,17 @@ export function ShowroomQrDetailPage({
                             return (
                               <tr key={v.id || idx} className="hover:bg-slate-50/70">
                                 <td className="py-2.5 px-4 font-semibold text-slate-900">
-                                  {v.name || v.groupName || `Option ${idx + 1}`}
+                                  <div className="flex items-center gap-2">
+                                    {v.imageData && (
+                                      <img
+                                        src={v.imageData}
+                                        alt={v.name || v.sideStorage || 'Variant'}
+                                        referrerPolicy="no-referrer"
+                                        className="w-9 h-6 rounded object-cover border border-slate-200 shrink-0"
+                                      />
+                                    )}
+                                    <span>{v.name || v.groupName || `Option ${idx + 1}`}</span>
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-4 text-slate-600">
                                   {v.size || v.sideStorage || v.electricOption || '-'}
@@ -1196,10 +1208,10 @@ export function ShowroomQrDetailPage({
                                 <td className="py-2.5 px-4 text-slate-600">
                                   {v.color ? (
                                     <span className="inline-flex items-center gap-1.5">
-                                      {v.colorCode && (
+                                      {(v.colorCode || isColorComboVariant(v)) && (
                                         <span
                                           className="w-3 h-3 rounded-sm border border-slate-300 inline-block"
-                                          style={{ backgroundColor: v.colorCode }}
+                                          style={getVariantSwatchStyle(v)}
                                         />
                                       )}
                                       {v.color}

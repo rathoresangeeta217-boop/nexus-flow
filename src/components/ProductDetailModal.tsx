@@ -25,7 +25,7 @@ import {
   Copy
 } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
-import { Product, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore } from '../lib/products';
+import { Product, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, TableFilterType, resolveProductTableType, TableStyleOption, TABLE_STYLE_OPTIONS, resolveProductTableStyles, isColorComboVariant, getVariantSwatchStyle } from '../lib/products';
 import { Vendor } from '../lib/vendors';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
 
@@ -35,9 +35,12 @@ interface ProductDetailModalProps {
   product: Product | null;
   vendor: Vendor | null;
   onAddToCart?: (product: Product, quantity: number, selectedVariant?: any) => void;
+  onToggleBestSeller?: (product: Product) => void | Promise<void>;
+  onChangeTableType?: (product: Product, tableType: TableFilterType) => void | Promise<void>;
+  onToggleTableStyle?: (product: Product, style: TableStyleOption) => void | Promise<void>;
 }
 
-export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCart }: ProductDetailModalProps) {
+export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCart, onToggleBestSeller, onChangeTableType, onToggleTableStyle }: ProductDetailModalProps) {
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [allImages, setAllImages] = useState<string[]>([]);
   const [selectedVariant, setSelectedVariant] = useState<any | null>(null);
@@ -282,9 +285,27 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
               
               {/* Top Category, Product Title & Share */}
               <div className="space-y-1.5 pr-8">
-                <span className="text-[11px] sm:text-xs font-bold tracking-widest text-slate-400 uppercase">
-                  {categoryName}
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] sm:text-xs font-bold tracking-widest text-slate-400 uppercase">
+                    {categoryName}
+                  </span>
+                  {product.isBestSeller && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                      <Star className="w-3 h-3 fill-amber-500 text-amber-600" />
+                      Best Seller
+                    </span>
+                  )}
+                  {resolveProductTableType(product) && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      {resolveProductTableType(product)}
+                    </span>
+                  )}
+                  {resolveProductTableStyles(product).map((st) => (
+                    <span key={st} className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                      {st}
+                    </span>
+                  ))}
+                </div>
 
                 <div className="flex items-start justify-between gap-3">
                   <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-800 tracking-tight">
@@ -299,6 +320,58 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
                     <Share2 className="w-4 h-4" />
                   </button>
                 </div>
+
+                {(onToggleBestSeller || onChangeTableType || onToggleTableStyle) && product.docId && (
+                  <div className="flex items-center gap-2 flex-wrap pt-1">
+                    {onToggleBestSeller && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleBestSeller(product)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                          product.isBestSeller
+                            ? 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800'
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${product.isBestSeller ? 'fill-white text-white' : 'text-amber-500'}`} />
+                        {product.isBestSeller ? 'Best Seller' : 'Mark as Best Seller'}
+                      </button>
+                    )}
+                    {onChangeTableType && (
+                      <select
+                        value={resolveProductTableType(product)}
+                        onChange={(e) => onChangeTableType(product, e.target.value as TableFilterType)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                        title="Select MD Table or Manager Table"
+                      >
+                        <option value="">Table Type: Standard</option>
+                        <option value="MD Table">MD Table</option>
+                        <option value="Manager Table">Manager Table</option>
+                      </select>
+                    )}
+                    {onToggleTableStyle && (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {TABLE_STYLE_OPTIONS.map((st) => {
+                          const active = resolveProductTableStyles(product).includes(st);
+                          return (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => onToggleTableStyle(product, st)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {st}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {copiedShare && (
                   <div className="text-[11px] text-emerald-600 font-bold flex items-center gap-1 animate-pulse">
@@ -368,10 +441,18 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
                               : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                           }`}
                         >
-                          {v.colorCode && (
+                          {v.imageData && (
+                            <img
+                              src={v.imageData}
+                              alt={v.name || v.sideStorage || 'Variant'}
+                              referrerPolicy="no-referrer"
+                              className="w-8 h-5 rounded object-cover border border-white/40 shrink-0"
+                            />
+                          )}
+                          {(v.colorCode || isColorComboVariant(v)) && (
                             <span 
                               className="w-3.5 h-3.5 rounded-full border border-white/50 shrink-0 shadow-2xs" 
-                              style={{ backgroundColor: v.colorCode }} 
+                              style={getVariantSwatchStyle(v)} 
                             />
                           )}
                           <span>{v.name || v.color || v.size || `Option ${i + 1}`}</span>

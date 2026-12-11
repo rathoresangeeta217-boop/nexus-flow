@@ -620,8 +620,12 @@ export function CreateQuotationModal({
           ci.selectedOptionsSummary ||
           wsSummary ||
           (variant
-            ? `${variant.size ? `Size: ${variant.size}` : ''} ${variant.color ? `Color: ${variant.color}` : ''}`.trim() ||
-              variant.name
+            ? [
+                variant.size ? `Size: ${variant.size}` : '',
+                variant.color ? `Color: ${variant.color}` : ''
+              ]
+                .filter(Boolean)
+                .join(' | ') || variant.name
             : prod.specification || 'Standard Spec');
 
         const imgData = await resolveBestItemImage(
@@ -673,8 +677,12 @@ export function CreateQuotationModal({
     }
 
     const summary = variant
-      ? `${variant.size ? `Size: ${variant.size}` : ''} ${variant.color ? `Color: ${variant.color}` : ''}`.trim() ||
-        variant.name
+      ? [
+          variant.size ? `Size: ${variant.size}` : '',
+          variant.color ? `Color: ${variant.color}` : ''
+        ]
+          .filter(Boolean)
+          .join(' | ') || variant.name
       : prod.specification || 'Standard Spec';
 
     const imgData = await resolveBestItemImage(prod, variant, variantIds, explicitImgSrc);
@@ -1094,7 +1102,7 @@ export function CreateQuotationModal({
           product: i.product || { name: i.productName, category: i.category },
           selectedVariant: i.selectedVariant,
           variantIds: i.variantIds,
-          selectedOptionsSummary: `[${i.category}] ${i.selectedOptionsSummary}`.trim(),
+          selectedOptionsSummary: (i.selectedOptionsSummary || '').trim(),
           imageSrc: i.imageSrc,
           unitPrice: i.unitPrice,
           quantity: i.quantity,

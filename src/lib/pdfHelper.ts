@@ -1296,11 +1296,204 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   });
 
   // 4. Items Table (186mm exact total width: 9 + 20 + 80 + 12 + 26 + 12 + 27 = 186mm)
+  interface ParsedSpecLine {
+    label?: string;
+    value: string;
+  }
+
+  interface RenderedSpecBlock {
+    labelText?: string;
+    labelWidth: number;
+    firstLineValue: string;
+    continuationLines: string[];
+  }
+
+  interface PreparedProductCell {
+    titleLines: string[];
+    specBlocks: RenderedSpecBlock[];
+    contentHeight: number;
+    minCellHeight: number;
+  }
+
+  const productColTextW = 73.6; // 80mm col width minus horizontal padding (3.2mm each side)
+  const bulletIndent = 3.2;
+
+  const parseRawSpecs = (rawInput: string): ParsedSpecLine[] => {
+    // Strip leading bracketed category tags like "[Table] "
+    const cleaned = (rawInput || '').replace(/^\[[^\]]+\]\s*/g, '').trim();
+    if (!cleaned || cleaned === '-') return [];
+
+    // Split on pipes, newlines, semicolons, bullets, and comma-before-Key:
+    const rawParts = cleaned
+      .split(/\s*\|\s*|\r?\n+|\s*;\s*|\s*[•·]\s*|,\s*(?=[A-Za-z][A-Za-z0-9\s/&().-]{1,24}:\s)/)
+      .map((s) => s.trim())
+      .filter((s) => s && s !== '-' && s.toLowerCase() !== 'n/a');
+
+    const seen = new Set<string>();
+    const parsed: ParsedSpecLine[] = [];
+
+    for (const part of rawParts) {
+      const dedupeKey = part.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const kvMatch = part.match(/^(?!https?:)([A-Za-z0-9][A-Za-z0-9\s/&().-]{1,26}):\s*(.+)$/);
+      if (kvMatch) {
+        const label = kvMatch[1].trim();
+        const value = kvMatch[2].trim();
+        if (value && value !== '-') {
+          parsed.push({ label, value });
+        }
+      } else {
+        parsed.push({ value: part });
+      }
+    }
+
+    // Avoid showing "Standard Specification" when more concrete specs exist
+    if (parsed.length > 1) {
+      return parsed.filter((p) => p.value.toLowerCase() !== 'standard specification');
+    }
+    return parsed;
+  };
+
+  // Keep dimension runs like "1800 x 450 x 650" intact on a single line during wrapping
+  const wrapPreservingDimensions = (
+    text: string,
+    firstLineMaxW: number,
+    nextLineMaxW: number
+  ): string[] => {
+    const tokens: string[] = [];
+    const dimRegex =
+      /\d+(?:\.\d+)?(?:\s*[x×*]\s*\d+(?:\.\d+)?){1,3}(?:\s*(?:mm|cm|ft|in))?|\S+/gi;
+    let m: RegExpExecArray | null;
+    while ((m = dimRegex.exec(text)) !== null) {
+      tokens.push(m[0].replace(/\s*([x×*])\s*/gi, ' $1 '));
+    }
+    if (tokens.length === 0) return [];
+
+    const lines: string[] = [];
+    let currentLine = '';
+    let maxW = firstLineMaxW;
+
+    for (const tok of tokens) {
+      const candidate = currentLine ? `${currentLine} ${tok}` : tok;
+      if (doc.getTextWidth(candidate) <= maxW) {
+        currentLine = candidate;
+      } else {
+        if (currentLine) {
+          lines.push(currentLine);
+          maxW = nextLineMaxW;
+          currentLine = tok;
+        } else {
+          // Single token wider than available line width: push or fallback-split
+          const splitFallback = doc.splitTextToSize(tok, maxW) as string[];
+          if (splitFallback.length > 1) {
+            for (let sIdx = 0; sIdx < splitFallback.length - 1; sIdx++) {
+              lines.push(splitFallback[sIdx]);
+              maxW = nextLineMaxW;
+            }
+            currentLine = splitFallback[splitFallback.length - 1];
+          } else {
+            currentLine = tok;
+          }
+        }
+      }
+    }
+    if (currentLine) lines.push(currentLine);
+    return lines;
+  };
+
+  const preparedProductCells: PreparedProductCell[] = [];
   const tableBody: any[][] = [];
+
   quote.items.forEach((item, index) => {
-    const prodName = item.product?.name || item.product?.productName || 'Custom Modular Product';
-    const rawSpec = item.selectedOptionsSummary || item.product?.specification || item.selectedVariant?.size || '';
-    const specLine = rawSpec && rawSpec !== '-' ? `\n${rawSpec}` : '';
+    const prodName = (
+      item.product?.name ||
+      item.product?.productName ||
+      'Custom Modular Product'
+    ).trim();
+    const rawSpec =
+      item.selectedOptionsSummary ||
+      item.product?.specification ||
+      item.selectedVariant?.size ||
+      '';
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    const titleLines = doc.splitTextToSize(prodName, productColTextW) as string[];
+
+    const parsedSpecs = parseRawSpecs(rawSpec);
+    const specBlocks: RenderedSpecBlock[] = [];
+
+    doc.setFontSize(7.5);
+    for (const sp of parsedSpecs) {
+      if (sp.label) {
+        const labelText = `${sp.label}: `;
+        doc.setFont('helvetica', 'bold');
+        const labelWidth = doc.getTextWidth(labelText);
+
+        doc.setFont('helvetica', 'normal');
+        const firstLineAvail = productColTextW - bulletIndent - labelWidth;
+        const contLineAvail = productColTextW - bulletIndent;
+
+        if (firstLineAvail >= 16) {
+          const wrapped = wrapPreservingDimensions(sp.value, firstLineAvail, contLineAvail);
+          specBlocks.push({
+            labelText,
+            labelWidth,
+            firstLineValue: wrapped[0] || '',
+            continuationLines: wrapped.slice(1)
+          });
+        } else {
+          const wrapped = wrapPreservingDimensions(sp.value, contLineAvail, contLineAvail);
+          specBlocks.push({
+            labelText,
+            labelWidth,
+            firstLineValue: '',
+            continuationLines: wrapped
+          });
+        }
+      } else {
+        doc.setFont('helvetica', 'normal');
+        const contLineAvail = productColTextW - bulletIndent;
+        const wrapped = wrapPreservingDimensions(sp.value, contLineAvail, contLineAvail);
+        specBlocks.push({
+          labelWidth: 0,
+          firstLineValue: wrapped[0] || '',
+          continuationLines: wrapped.slice(1)
+        });
+      }
+    }
+
+    // Exact baseline-to-baseline height math (matches didDrawCell)
+    const titleBaselineStart = 2.4;
+    const titleLineStep = 4.0;
+    const lastTitleBaseline =
+      titleBaselineStart + Math.max(0, titleLines.length - 1) * titleLineStep;
+
+    let lastBaseline = lastTitleBaseline;
+    if (specBlocks.length > 0) {
+      let curSpecY = lastTitleBaseline + 4.6;
+      specBlocks.forEach((blk, bIdx) => {
+        if (bIdx > 0) curSpecY += 4.1;
+        lastBaseline = curSpecY;
+        if (blk.continuationLines.length > 0) {
+          curSpecY += blk.continuationLines.length * 3.6;
+          lastBaseline = curSpecY;
+        }
+      });
+    }
+
+    const contentHeight = lastBaseline + 0.9;
+    const minCellHeight = Math.max(18, Math.ceil(contentHeight + 6));
+
+    preparedProductCells.push({
+      titleLines,
+      specBlocks,
+      contentHeight,
+      minCellHeight
+    });
+
     const unitP = item.unitPrice || 0;
     const discPct = item.discountPct || 0;
     const qty = item.quantity || 1;
@@ -1309,7 +1502,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     tableBody.push([
       (index + 1).toString(),
       '', // Thumbnail slot
-      `${prodName}${specLine}`,
+      prodName, // Custom-rendered in didDrawCell
       qty.toString(),
       `INR ${unitP.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       discPct > 0 ? `${discPct}%` : '-',
@@ -1348,11 +1541,20 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
       1: { cellWidth: 20, halign: 'center' },
-      2: { cellWidth: 80, halign: 'left' },
+      2: { cellWidth: 80, halign: 'left', cellPadding: { top: 3, right: 3.2, bottom: 3, left: 3.2 } },
       3: { cellWidth: 12, halign: 'center' },
       4: { cellWidth: 26, halign: 'right' },
       5: { cellWidth: 12, halign: 'center' },
       6: { cellWidth: 27, halign: 'right', fontStyle: 'bold' }
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.column.index === 2) {
+        const prepared = preparedProductCells[data.row.index];
+        if (prepared) {
+          data.cell.text = [''];
+          data.cell.styles.minCellHeight = prepared.minCellHeight;
+        }
+      }
     },
     didDrawCell: (data) => {
       if (data.section === 'body' && data.column.index === 1) {
@@ -1369,6 +1571,60 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
           } catch (e) {
             console.error('Error drawing image in quotation cell', e);
           }
+        }
+      } else if (data.section === 'body' && data.column.index === 2) {
+        const prepared = preparedProductCells[data.row.index];
+        if (!prepared) return;
+
+        const textX = data.cell.x + 3.2;
+        const topY = data.cell.y + Math.max(3, (data.cell.height - prepared.contentHeight) / 2);
+
+        // 1. Bold Product Title
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(15, 23, 42);
+        let curY = topY + 2.4;
+        prepared.titleLines.forEach((line, idx) => {
+          if (idx > 0) curY += 4.0;
+          doc.text(line, textX, curY);
+        });
+
+        // 2. Clean Bulleted Key-Value Specifications
+        if (prepared.specBlocks.length > 0) {
+          curY += 4.6;
+          prepared.specBlocks.forEach((blk, bIdx) => {
+            if (bIdx > 0) curY += 4.1;
+
+            // Crisp warm-brown dot bullet
+            doc.setFillColor(139, 69, 19);
+            doc.circle(textX + 0.9, curY - 0.85, 0.52, 'F');
+
+            doc.setFontSize(7.5);
+            if (blk.labelText) {
+              doc.setFont('helvetica', 'bold');
+              doc.setTextColor(51, 65, 85);
+              doc.text(blk.labelText, textX + bulletIndent, curY);
+
+              if (blk.firstLineValue) {
+                doc.setFont('helvetica', 'normal');
+                doc.setTextColor(71, 85, 105);
+                doc.text(blk.firstLineValue, textX + bulletIndent + blk.labelWidth, curY);
+              }
+            } else if (blk.firstLineValue) {
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(71, 85, 105);
+              doc.text(blk.firstLineValue, textX + bulletIndent, curY);
+            }
+
+            if (blk.continuationLines.length > 0) {
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(71, 85, 105);
+              blk.continuationLines.forEach((contLine) => {
+                curY += 3.6;
+                doc.text(contLine, textX + bulletIndent, curY);
+              });
+            }
+          });
         }
       }
     }

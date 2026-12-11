@@ -31,12 +31,25 @@ import {
   ensureExecutiveTableStandardVariants,
   EXECUTIVE_TABLE_STANDARD_SIZES,
   EXECUTIVE_TABLE_STANDARD_MATERIALS,
+  EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES,
   ExecutiveTablePriceMatrix,
   getProductEffectivePriceMatrix,
   countPricedExecutiveCells,
   normalizeExecutiveSizeKey,
   normalizeExecutiveMaterialKey,
-  getExecutiveTableReturnStorageSize
+  getExecutiveTableReturnStorageSize,
+  TableFilterType,
+  resolveProductTableType,
+  TableStyleOption,
+  TABLE_STYLE_OPTIONS,
+  resolveProductTableStyles,
+  toggleExclusiveTableStyle,
+  ColorComboStop,
+  POPULAR_COLOR_COMBOS,
+  getVariantComboColors,
+  isColorComboVariant,
+  formatColorComboName,
+  getVariantSwatchStyle
 } from '../lib/products';
 import { getVariantFile, compressImageFile, getProductImages, getProductFile } from '../lib/fileStorage';
 
@@ -145,6 +158,9 @@ export function NewProductModal({
   });
 
   const [selectedMainCategory, setSelectedMainCategory] = useState('Workstation');
+  const [isBestSeller, setIsBestSeller] = useState(false);
+  const [tableType, setTableType] = useState<TableFilterType>('');
+  const [tableStyles, setTableStyles] = useState<TableStyleOption[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [sizeMaterialPrices, setSizeMaterialPrices] = useState<ExecutiveTablePriceMatrix>({});
   const [specifications, setSpecifications] = useState<ProductSpecification[]>([
@@ -194,7 +210,8 @@ export function NewProductModal({
     type: 'color' | 'size' | 'side_storage' | 'electric',
     defaultName?: string,
     defaultPrice?: string,
-    defaultColorCode?: string
+    defaultColorCode?: string,
+    defaultImageData?: string
   ) => {
     const id = `var_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     let name = defaultName || '';
@@ -216,7 +233,7 @@ export function NewProductModal({
       electricOption: type === 'electric' ? name : undefined,
       price: defaultPrice || '0',
       priceMode: type === 'side_storage' || type === 'electric' ? 'addon' : 'total',
-      imageData: ''
+      imageData: defaultImageData || ''
     };
 
     setVariants(prev => [...prev, newVar]);
@@ -289,6 +306,227 @@ export function NewProductModal({
 
   const handleDeleteGroup = (groupName: string) => {
     setVariants(prev => prev.filter(v => (v.groupName || '') !== groupName));
+  };
+
+  // COLOUR COMBO MANAGEMENT (2–3 tone combinations)
+  const handleAddColorComboVariant = (
+    presetStops?: ColorComboStop[],
+    options?: {
+      target?: 'color' | 'custom';
+      groupName?: string;
+      priceMode?: 'total' | 'addon';
+      price?: string;
+    }
+  ) => {
+    const stops: ColorComboStop[] =
+      presetStops && presetStops.length >= 2
+        ? presetStops.map((s) => ({ name: s.name, colorCode: s.colorCode }))
+        : [
+            { name: 'Classic Walnut', colorCode: '#4E342E' },
+            { name: 'Frosty White', colorCode: '#F8FAFC' },
+          ];
+    const comboLabel = formatColorComboName(stops) || 'Dual-Tone Combo';
+    const target = options?.target || 'color';
+    const basePriceNum = parseFloat(formData.price || formData.totalUnitPrice || '0') || 0;
+    const defaultPrice =
+      options?.price !== undefined
+        ? options.price
+        : target === 'color' && isSittingSeries && basePriceNum > 0
+          ? String(Math.round(basePriceNum))
+          : '0';
+    const priceMode: 'total' | 'addon' =
+      options?.priceMode || (target === 'color' && isSittingSeries ? 'total' : 'addon');
+
+    const newVar: ProductVariant = {
+      id: `var_combo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      variantType: target,
+      ...(target === 'custom' ? { groupName: options?.groupName || 'Colour Combo' } : {}),
+      name: comboLabel,
+      color: comboLabel,
+      colorCode: stops[0].colorCode,
+      comboColors: stops,
+      isColorCombo: true,
+      price: defaultPrice,
+      priceMode,
+      imageData: '',
+    };
+
+    setVariants((prev) => [...prev, newVar]);
+  };
+
+  const handleConvertVariantToCombo = (variantId: string) => {
+    setVariants((prev) =>
+      prev.map((v) => {
+        if (v.id !== variantId) return v;
+        if (isColorComboVariant(v)) return v;
+        const firstHex = v.colorCode || '#4E342E';
+        const firstName = (v.color || v.name || 'Primary Finish').trim();
+        const isFirstLight = /^#f/i.test(firstHex) || /white/i.test(firstName);
+        const secondStop: ColorComboStop = isFirstLight
+          ? { name: 'Charcoal Black', colorCode: '#1E293B' }
+          : { name: 'Frosty White', colorCode: '#F8FAFC' };
+        const stops: ColorComboStop[] = [
+          { name: firstName, colorCode: firstHex },
+          secondStop,
+        ];
+        const comboLabel = formatColorComboName(stops);
+        return {
+          ...v,
+          isColorCombo: true,
+          comboColors: stops,
+          colorCode: firstHex,
+          color: comboLabel,
+          name: comboLabel,
+        };
+      })
+    );
+  };
+
+  const handleUpdateComboStop = (
+    variantId: string,
+    stopIdx: number,
+    patch: Partial<ColorComboStop>
+  ) => {
+    setVariants((prev) =>
+      prev.map((v) => {
+        if (v.id !== variantId) return v;
+        const currentStops = getVariantComboColors(v);
+        const nextStops = currentStops.map((st, idx) =>
+          idx === stopIdx ? { ...st, ...patch } : st
+        );
+        const prevAutoLabel = formatColorComboName(currentStops);
+        const nextAutoLabel = formatColorComboName(nextStops);
+        const currentDisplay = (v.color || v.name || '').trim();
+        const shouldSyncLabel =
+          !currentDisplay || currentDisplay === prevAutoLabel || currentDisplay === v.name;
+        const nextLabel = shouldSyncLabel ? nextAutoLabel : currentDisplay;
+
+        return {
+          ...v,
+          isColorCombo: nextStops.length >= 2,
+          comboColors: nextStops,
+          colorCode: nextStops[0]?.colorCode || v.colorCode,
+          color: nextLabel,
+          name: nextLabel,
+        };
+      })
+    );
+  };
+
+  const handleAddComboStop = (variantId: string) => {
+    setVariants((prev) =>
+      prev.map((v) => {
+        if (v.id !== variantId) return v;
+        const currentStops = getVariantComboColors(v);
+        if (currentStops.length >= 3) return v;
+        const nextStops: ColorComboStop[] = [
+          ...currentStops,
+          { name: 'Gothic Grey', colorCode: '#78909C' },
+        ];
+        const prevAutoLabel = formatColorComboName(currentStops);
+        const nextAutoLabel = formatColorComboName(nextStops);
+        const currentDisplay = (v.color || v.name || '').trim();
+        const nextLabel =
+          !currentDisplay || currentDisplay === prevAutoLabel ? nextAutoLabel : currentDisplay;
+        return {
+          ...v,
+          isColorCombo: true,
+          comboColors: nextStops,
+          color: nextLabel,
+          name: nextLabel,
+        };
+      })
+    );
+  };
+
+  const handleRemoveComboStop = (variantId: string, stopIdx: number) => {
+    setVariants((prev) =>
+      prev.map((v) => {
+        if (v.id !== variantId) return v;
+        const currentStops = getVariantComboColors(v);
+        const nextStops = currentStops.filter((_, idx) => idx !== stopIdx);
+        if (nextStops.length <= 1) {
+          const remaining = nextStops[0] || { name: 'Standard', colorCode: '#4E342E' };
+          return {
+            ...v,
+            isColorCombo: false,
+            comboColors: undefined,
+            colorCode: remaining.colorCode,
+            color: remaining.name,
+            name: remaining.name,
+          };
+        }
+        const prevAutoLabel = formatColorComboName(currentStops);
+        const nextAutoLabel = formatColorComboName(nextStops);
+        const currentDisplay = (v.color || v.name || '').trim();
+        const nextLabel =
+          !currentDisplay || currentDisplay === prevAutoLabel ? nextAutoLabel : currentDisplay;
+        return {
+          ...v,
+          isColorCombo: true,
+          comboColors: nextStops,
+          colorCode: nextStops[0].colorCode,
+          color: nextLabel,
+          name: nextLabel,
+        };
+      })
+    );
+  };
+
+  const renderComboStopsStrip = (v: ProductVariant) => {
+    const stops = getVariantComboColors(v);
+    if (stops.length === 0) return null;
+    return (
+      <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide shrink-0">
+          Combo Colours:
+        </span>
+        {stops.map((st, idx) => (
+          <div
+            key={idx}
+            className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1"
+          >
+            <input
+              type="color"
+              value={st.colorCode || '#4E342E'}
+              onChange={(e) =>
+                handleUpdateComboStop(v.id, idx, { colorCode: e.target.value })
+              }
+              className="w-6 h-6 rounded border border-slate-300 p-0 cursor-pointer shrink-0 bg-white"
+              title={`Pick colour ${idx + 1}`}
+            />
+            <input
+              type="text"
+              value={st.name}
+              onChange={(e) =>
+                handleUpdateComboStop(v.id, idx, { name: e.target.value })
+              }
+              placeholder={`Colour ${idx + 1}`}
+              className="w-28 px-2 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            />
+            {stops.length > 2 && (
+              <button
+                type="button"
+                onClick={() => handleRemoveComboStop(v.id, idx)}
+                className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
+                title="Remove this colour"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        ))}
+        {stops.length < 3 && (
+          <button
+            type="button"
+            onClick={() => handleAddComboStop(v.id)}
+            className="px-2 py-1 rounded-lg border border-dashed border-slate-300 hover:border-amber-500 text-[10px] font-bold text-slate-600 hover:text-amber-700 bg-white cursor-pointer"
+          >
+            + 3rd Colour
+          </button>
+        )}
+      </div>
+    );
   };
 
   // Stop camera stream cleanup
@@ -527,6 +765,9 @@ export function NewProductModal({
           ? existingSpecs.map((s: any) => ({ label: s.label || '', value: s.value || '' }))
           : [{ label: '', value: '' }]
       );
+      setIsBestSeller(Boolean(initialData.isBestSeller !== undefined ? initialData.isBestSeller : initialData.details?.isBestSeller));
+      setTableType(resolveProductTableType(initialData));
+      setTableStyles(resolveProductTableStyles(initialData));
     } else if (isOpen) {
       setFormData({
         productName: '',
@@ -540,6 +781,9 @@ export function NewProductModal({
         details: ''
       });
       setSpecifications([{ label: '', value: '' }]);
+      setIsBestSeller(false);
+      setTableType('');
+      setTableStyles([]);
     }
   }, [isOpen, initialData, defaultCategory, mode]);
 
@@ -718,6 +962,9 @@ export function NewProductModal({
           specifications: cleanSpecs,
           variants: variants,
           hasVariants: variants.length > 0,
+          isBestSeller,
+          tableType,
+          tableStyles,
           ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(sizeMaterialPrices) > 0
             ? { sizeMaterialPrices }
             : {}),
@@ -728,6 +975,9 @@ export function NewProductModal({
             specifications: cleanSpecs,
             productName: formData.productName.trim(),
             category: finalCategory,
+            isBestSeller,
+            tableType,
+            tableStyles,
             totalUnitPrice: formData.totalUnitPrice,
             perUnitPrice: formData.perUnitPrice,
             measuringMetric: formData.measuringMetric,
@@ -749,6 +999,9 @@ export function NewProductModal({
         details: ''
       });
       setSpecifications([{ label: '', value: '' }]);
+      setIsBestSeller(false);
+      setTableType('');
+      setTableStyles([]);
       setProductImages([]);
       setVariants([]);
       setCustomCategoryMode(false);
@@ -924,6 +1177,30 @@ export function NewProductModal({
             >
               + Wood Shades
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleAddColorComboVariant(POPULAR_COLOR_COMBOS[0].stops, {
+                  target: 'custom',
+                  groupName: 'Colour Combo',
+                  priceMode: 'addon',
+                  price: '0',
+                });
+                handleAddColorComboVariant(POPULAR_COLOR_COMBOS[1].stops, {
+                  target: 'custom',
+                  groupName: 'Colour Combo',
+                  priceMode: 'addon',
+                  price: '0',
+                });
+              }}
+              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-md text-[10px] font-bold text-amber-800 transition-colors cursor-pointer flex items-center gap-1"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                style={{ background: 'linear-gradient(135deg, #4E342E 50%, #F8FAFC 50%)' }}
+              />
+              + Colour Combo
+            </button>
           </div>
         </div>
 
@@ -975,7 +1252,22 @@ export function NewProductModal({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleAddColorComboVariant(POPULAR_COLOR_COMBOS[0].stops, {
+                          target: 'custom',
+                          groupName: gName,
+                          priceMode: 'addon',
+                          price: '0',
+                        })
+                      }
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
+                    >
+                      <Palette className="w-3 h-3" />
+                      <span>+ Add Colour Combo</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleAddSingleSubOption(gName)}
@@ -998,20 +1290,53 @@ export function NewProductModal({
                 {/* Sub Options Table / List */}
                 <div className="p-3 divide-y divide-slate-100 space-y-2.5">
                   {subOptions.map((v, subIndex) => (
-                    <div key={v.id} className="pt-2.5 first:pt-0 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                      {/* Sub-Option Name */}
-                      <div className="flex-1 min-w-[140px]">
-                        <label className="block text-[10px] font-extrabold text-slate-500 uppercase mb-1">
-                          Sub-Option {subIndex + 1} Name
-                        </label>
-                        <input 
-                          type="text"
-                          value={v.name || ''}
-                          onChange={(e) => handleUpdateVariant(v.id, { name: e.target.value })}
-                          placeholder="e.g. Sub-Option Name"
-                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                        />
-                      </div>
+                    <div key={v.id} className="pt-2.5 first:pt-0">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                        {/* Optional Swatch + Sub-Option Name */}
+                        <div className="flex-1 min-w-[140px]">
+                          <label className="block text-[10px] font-extrabold text-slate-500 uppercase mb-1">
+                            {isColorComboVariant(v) ? `Colour Combo ${subIndex + 1}` : `Sub-Option ${subIndex + 1} Name`}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            {(isColorComboVariant(v) || v.colorCode || /colou?r|finish|shade|combo/i.test(gName)) && (
+                              isColorComboVariant(v) ? (
+                                <span
+                                  className="w-7 h-7 rounded-full border border-slate-300 shrink-0 shadow-2xs"
+                                  style={getVariantSwatchStyle(v)}
+                                  title={v.name}
+                                />
+                              ) : (
+                                <input
+                                  type="color"
+                                  value={v.colorCode || '#4E342E'}
+                                  onChange={(e) => handleUpdateVariant(v.id, { colorCode: e.target.value })}
+                                  className="w-7 h-7 rounded-lg border border-slate-300 p-0.5 cursor-pointer shrink-0"
+                                  title="Pick color swatch"
+                                />
+                              )
+                            )}
+                            <input 
+                              type="text"
+                              value={v.name || ''}
+                              onChange={(e) => handleUpdateVariant(v.id, {
+                                name: e.target.value,
+                                ...(isColorComboVariant(v) || v.colorCode ? { color: e.target.value } : {})
+                              })}
+                              placeholder={isColorComboVariant(v) ? 'e.g. Classic Walnut + Frosty White' : 'e.g. Sub-Option Name'}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                            />
+                            {!isColorComboVariant(v) && (
+                              <button
+                                type="button"
+                                onClick={() => handleConvertVariantToCombo(v.id)}
+                                className="px-2 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                                title="Turn into a multi-colour combo"
+                              >
+                                + Combo
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
                       {/* Price (₹) with Total vs +Add-on toggle */}
                       <div className="sm:w-44 relative">
@@ -1105,6 +1430,8 @@ export function NewProductModal({
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
+                      </div>
+                      {isColorComboVariant(v) && renderComboStopsStrip(v)}
                     </div>
                   ))}
                 </div>
@@ -1284,6 +1611,80 @@ export function NewProductModal({
                         className="w-full pl-8 pr-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm font-bold text-slate-900"
                         placeholder={isSittingSeries ? '8500' : '15000'}
                       />
+                    </div>
+                  </div>
+
+                  {/* Best Seller Toggle & Table Type Selector */}
+                  <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Best Seller Highlight
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setIsBestSeller(prev => !prev)}
+                        className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between transition-colors cursor-pointer ${
+                          isBestSeller
+                            ? 'bg-amber-50 border-amber-400 text-amber-900'
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 text-sm font-semibold">
+                          <Star className={`w-4 h-4 ${isBestSeller ? 'text-amber-500 fill-amber-500' : 'text-slate-400'}`} />
+                          {isBestSeller ? 'Marked as Best Seller' : 'Mark as Best Seller'}
+                        </span>
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                          isBestSeller ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-500'
+                        }`}>
+                          {isBestSeller ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Table Type (MD / Manager Filter)
+                      </label>
+                      <select
+                        value={tableType}
+                        onChange={(e) => setTableType(e.target.value as TableFilterType)}
+                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium text-slate-800"
+                      >
+                        <option value="">Standard / Not Specified</option>
+                        <option value="MD Table">MD Table</option>
+                        <option value="Manager Table">Manager Table</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5 md:col-span-2">
+                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Table Style Filter (Either L-Shape or Simple + Optional Metal Base)
+                      </label>
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {TABLE_STYLE_OPTIONS.map((styleOpt) => {
+                          const checked = tableStyles.includes(styleOpt);
+                          return (
+                            <label
+                              key={styleOpt}
+                              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                                checked
+                                  ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setTableStyles((prev) => toggleExclusiveTableStyle(prev, styleOpt))
+                                }
+                                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
+                              />
+                              <span>{styleOpt}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 
@@ -1632,23 +2033,36 @@ export function NewProductModal({
                         </div>
                       </div>
 
-                      {/* 1. COLOUR OPTION */}
+                      {/* 1. COLOUR OPTION & COLOUR COMBOS */}
                       <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <h5 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
                             <Palette className="w-4 h-4 text-amber-600" />
-                            1. Colour Option (Upload Image)
+                            1. Colour Option &amp; Colour Combos (Upload Image)
                           </h5>
-                          <button
-                            type="button"
-                            onClick={() => handleAddOfficeStudioVariant('color')}
-                            className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer"
-                          >
-                            + Add Colour Option
-                          </button>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => handleAddOfficeStudioVariant('color')}
+                              className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                            >
+                              + Add Colour Option
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAddColorComboVariant(POPULAR_COLOR_COMBOS[0].stops, { target: 'color', priceMode: 'total', price: '0' })}
+                              className="px-3 py-1 bg-slate-900 hover:bg-black text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                                style={{ background: 'linear-gradient(135deg, #4E342E 50%, #F8FAFC 50%)' }}
+                              />
+                              <span>+ Create Colour Combo</span>
+                            </button>
+                          </div>
                         </div>
 
-                        {/* Quick Add Colours */}
+                        {/* Quick Add Single Colours */}
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[11px] font-bold text-slate-500 mr-1">Quick Add:</span>
                           {WORKSTATION_COLORS.map(c => (
@@ -1664,53 +2078,96 @@ export function NewProductModal({
                           ))}
                         </div>
 
-                        {/* List of Colour Variants */}
-                        {variants.filter(v => v.variantType === 'color' || v.colorCode).map((v) => (
-                          <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                            <input 
-                              type="color"
-                              value={v.colorCode || '#4E342E'}
-                              onChange={(e) => handleUpdateVariant(v.id, { colorCode: e.target.value })}
-                              className="w-8 h-8 rounded-lg border border-slate-300 p-0.5 cursor-pointer shrink-0"
-                              title="Choose color swatch"
-                            />
-                            <input 
-                              type="text"
-                              value={v.color || v.name || ''}
-                              onChange={(e) => handleUpdateVariant(v.id, { color: e.target.value, name: e.target.value })}
-                              placeholder="Colour Name (e.g. Classic Walnut)"
-                              className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                            />
-                            {/* Image Upload */}
-                            <div className="sm:w-52">
-                              <input 
-                                type="file" 
-                                id={`office-col-${v.id}`} 
-                                className="hidden" 
-                                accept="image/*"
-                                onChange={(e) => e.target.files?.[0] && handleVariantImageChange(v.id, e.target.files[0])}
+                        {/* Quick Add Colour Combos */}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-bold text-amber-700 mr-1">Quick Combos:</span>
+                          {POPULAR_COLOR_COMBOS.slice(0, 4).map((combo) => (
+                            <button
+                              key={combo.label}
+                              type="button"
+                              onClick={() => handleAddColorComboVariant(combo.stops, { target: 'color', priceMode: 'total', price: '0' })}
+                              className="px-2 py-0.5 bg-amber-50/70 border border-amber-200 rounded text-[11px] font-semibold text-slate-800 hover:bg-amber-100 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
+                                style={{ background: `linear-gradient(135deg, ${combo.stops[0].colorCode} 50%, ${combo.stops[1].colorCode} 50%)` }}
                               />
-                              {v.imageData ? (
-                                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 p-1 rounded-lg">
-                                  <img src={v.imageData} alt="Colour" className="w-7 h-7 object-cover rounded bg-white shrink-0 border border-slate-200" />
-                                  <span className="text-[10px] font-bold text-emerald-800 flex-1 truncate">Image Uploaded</span>
-                                  <button type="button" onClick={() => handleRemoveVariantImage(v.id)} className="text-[10px] text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
-                                </div>
-                              ) : (
-                                <button 
-                                  type="button" 
-                                  onClick={() => document.getElementById(`office-col-${v.id}`)?.click()} 
-                                  className="w-full py-1.5 border border-dashed border-slate-300 hover:border-amber-500 rounded-lg text-xs font-semibold text-slate-600 hover:text-amber-700 flex items-center justify-center gap-1.5 bg-slate-50 cursor-pointer"
-                                >
-                                  <Upload className="w-3 h-3 text-slate-400" /> Upload Colour Image
-                                </button>
-                              )}
-                            </div>
-                            <button type="button" onClick={() => handleDeleteVariant(v.id)} className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Delete">
-                              <Trash2 className="w-4 h-4" />
+                              {combo.label}
                             </button>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
+
+                        {/* List of Colour & Combo Variants */}
+                        {variants.filter(v => v.variantType === 'color' || Boolean((v.color || v.colorCode) && !v.sideStorage && !v.electricOption && v.variantType !== 'custom' && !v.groupName)).map((v) => {
+                          const isCombo = isColorComboVariant(v);
+                          return (
+                            <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200">
+                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                                {isCombo ? (
+                                  <span
+                                    className="w-8 h-8 rounded-full border border-slate-300 shadow-2xs shrink-0 self-start sm:self-center"
+                                    style={getVariantSwatchStyle(v)}
+                                    title={v.color || v.name}
+                                  />
+                                ) : (
+                                  <input 
+                                    type="color"
+                                    value={v.colorCode || '#4E342E'}
+                                    onChange={(e) => handleUpdateVariant(v.id, { colorCode: e.target.value })}
+                                    className="w-8 h-8 rounded-lg border border-slate-300 p-0.5 cursor-pointer shrink-0"
+                                    title="Choose color swatch"
+                                  />
+                                )}
+                                <input 
+                                  type="text"
+                                  value={v.color || v.name || ''}
+                                  onChange={(e) => handleUpdateVariant(v.id, { color: e.target.value, name: e.target.value })}
+                                  placeholder={isCombo ? 'Combo Name (e.g. Classic Walnut + Frosty White)' : 'Colour Name (e.g. Classic Walnut)'}
+                                  className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                                />
+                                {!isCombo && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleConvertVariantToCombo(v.id)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                                    title="Add a second colour to create a combo"
+                                  >
+                                    + Combo
+                                  </button>
+                                )}
+                                {/* Image Upload */}
+                                <div className="sm:w-52">
+                                  <input 
+                                    type="file" 
+                                    id={`office-col-${v.id}`} 
+                                    className="hidden" 
+                                    accept="image/*"
+                                    onChange={(e) => e.target.files?.[0] && handleVariantImageChange(v.id, e.target.files[0])}
+                                  />
+                                  {v.imageData ? (
+                                    <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 p-1 rounded-lg">
+                                      <img src={v.imageData} alt="Colour" className="w-7 h-7 object-cover rounded bg-white shrink-0 border border-slate-200" />
+                                      <span className="text-[10px] font-bold text-emerald-800 flex-1 truncate">Image Uploaded</span>
+                                      <button type="button" onClick={() => handleRemoveVariantImage(v.id)} className="text-[10px] text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
+                                    </div>
+                                  ) : (
+                                    <button 
+                                      type="button" 
+                                      onClick={() => document.getElementById(`office-col-${v.id}`)?.click()} 
+                                      className="w-full py-1.5 border border-dashed border-slate-300 hover:border-amber-500 rounded-lg text-xs font-semibold text-slate-600 hover:text-amber-700 flex items-center justify-center gap-1.5 bg-slate-50 cursor-pointer"
+                                    >
+                                      <Upload className="w-3 h-3 text-slate-400" /> Upload Colour Image
+                                    </button>
+                                  )}
+                                </div>
+                                <button type="button" onClick={() => handleDeleteVariant(v.id)} className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Delete">
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                              {isCombo && renderComboStopsStrip(v)}
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {/* 2. SIZES OPTION */}
@@ -1881,25 +2338,36 @@ export function NewProductModal({
                         )}
                       </div>
 
-                      {/* 3. SIDE STORAGE OPTION */}
+                      {/* 3. RETURN / SIDE STORAGE OPTION */}
                       <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <h5 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
                             <Compass className="w-4 h-4 text-emerald-600" />
-                            3. Side Storage Option (Upload Image + Price)
+                            3. Return / Side Storage Option (Image + Name + Price)
                           </h5>
                           <button
                             type="button"
                             onClick={() => handleAddOfficeStudioVariant('side_storage')}
                             className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer"
                           >
-                            + Add Side Storage Option
+                            + Add Return Storage
                           </button>
                         </div>
 
-                        {/* Quick Add Side Storage */}
+                        {/* Quick Add Return / Side Storage */}
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[11px] font-bold text-slate-500 mr-1">Quick Add:</span>
+                          {EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES.map(ret => (
+                            <button
+                              key={ret.key}
+                              type="button"
+                              onClick={() => handleAddOfficeStudioVariant('side_storage', ret.name, '0', undefined, ret.imageData)}
+                              className="px-2 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700 hover:bg-emerald-50 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <img src={ret.imageData} alt={ret.name} className="w-4 h-3 object-cover rounded-2xs border border-slate-200" />
+                              + {ret.name}
+                            </button>
+                          ))}
                           {['Left Side Storage (LHS)', 'Right Side Storage (RHS)', 'Mobile Pedestal 3-Drawer', 'None'].map(st => (
                             <button
                               key={st}
@@ -2055,25 +2523,38 @@ export function NewProductModal({
                     ) : isSittingSeries ? (
                     /* SITTING SERIES: COLOR OPTIONS + CUSTOM VARIANTS */
                     <div className="space-y-6">
-                      {/* Color Variants with per-color Photo Upload */}
+                      {/* Color Variants & Colour Combos with per-color Photo Upload */}
                       <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
                             <h5 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
                               <Palette className="w-4 h-4 text-amber-600" />
-                              Color Options (Upload Photo per Color)
+                              Color Options &amp; Colour Combos (Upload Photo per Option)
                             </h5>
                             <p className="text-[11px] text-slate-500 mt-0.5">
-                              Attach a separate photo for each chair color so customers see the matching photo when switching colors.
+                              Attach single colors or multi-tone colour combos (e.g. Black + Gray) with a matching photo for each.
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleAddSittingColorVariant()}
-                            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer shrink-0"
-                          >
-                            + Add Color Option
-                          </button>
+                          <div className="flex items-center gap-2 flex-wrap shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleAddSittingColorVariant()}
+                              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer shrink-0"
+                            >
+                              + Add Color Option
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAddColorComboVariant(POPULAR_COLOR_COMBOS[4].stops, { target: 'color', priceMode: 'total' })}
+                              className="px-3 py-1.5 bg-slate-900 hover:bg-black text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5 shrink-0"
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                                style={{ background: 'linear-gradient(135deg, #18181B 50%, #71717A 50%)' }}
+                              />
+                              <span>+ Create Colour Combo</span>
+                            </button>
+                          </div>
                         </div>
 
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -2096,6 +2577,24 @@ export function NewProductModal({
                           ))}
                         </div>
 
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-bold text-amber-700 mr-1">Quick Combos:</span>
+                          {[POPULAR_COLOR_COMBOS[4], POPULAR_COLOR_COMBOS[5], POPULAR_COLOR_COMBOS[0], POPULAR_COLOR_COMBOS[3]].map((combo) => (
+                            <button
+                              key={combo.label}
+                              type="button"
+                              onClick={() => handleAddColorComboVariant(combo.stops, { target: 'color', priceMode: 'total' })}
+                              className="px-2 py-0.5 bg-amber-50/70 border border-amber-200 rounded text-[11px] font-semibold text-slate-800 hover:bg-amber-100 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <span
+                                className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
+                                style={{ background: `linear-gradient(135deg, ${combo.stops[0].colorCode} 50%, ${combo.stops[1].colorCode} 50%)` }}
+                              />
+                              {combo.label}
+                            </button>
+                          ))}
+                        </div>
+
                         {(() => {
                           const seatColorVars = variants.filter(v =>
                             v.variantType === 'color' ||
@@ -2104,66 +2603,90 @@ export function NewProductModal({
                           if (seatColorVars.length === 0) {
                             return (
                               <div className="p-3 border border-dashed border-slate-200 rounded-xl bg-white/70 text-center text-xs text-slate-500">
-                                No color options added yet. Click &quot;+ Add Color Option&quot; or a color chip above.
+                                No color options added yet. Click &quot;+ Add Color Option&quot;, &quot;+ Create Colour Combo&quot;, or a chip above.
                               </div>
                             );
                           }
-                          return seatColorVars.map((v) => (
-                            <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                              <input
-                                type="color"
-                                value={v.colorCode || '#475569'}
-                                onChange={(e) => handleUpdateVariant(v.id, { colorCode: e.target.value })}
-                                className="w-8 h-8 rounded-lg border border-slate-300 p-0.5 cursor-pointer shrink-0"
-                                title="Choose color swatch"
-                              />
-                              <input
-                                type="text"
-                                value={v.color || v.name || ''}
-                                onChange={(e) => handleUpdateVariant(v.id, { color: e.target.value, name: e.target.value })}
-                                placeholder="Color Name (e.g. Gray, Black, Pink)"
-                                className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                              />
-                              <div className="sm:w-32 relative">
-                                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
-                                <input
-                                  type="number"
-                                  value={v.price || ''}
-                                  onChange={(e) => handleUpdateVariant(v.id, { price: e.target.value, priceMode: 'total' })}
-                                  placeholder="Price (₹)"
-                                  className="w-full pl-6 pr-2 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                                />
-                              </div>
-                              <div className="sm:w-52">
-                                <input
-                                  type="file"
-                                  id={`seat-col-${v.id}`}
-                                  className="hidden"
-                                  accept="image/*"
-                                  onChange={(e) => e.target.files?.[0] && handleVariantImageChange(v.id, e.target.files[0])}
-                                />
-                                {v.imageData ? (
-                                  <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 p-1 rounded-lg">
-                                    <img src={v.imageData} alt={v.color || v.name} className="w-7 h-7 object-cover rounded bg-white shrink-0 border border-slate-200" />
-                                    <span className="text-[10px] font-bold text-emerald-800 flex-1 truncate">Photo Uploaded</span>
-                                    <button type="button" onClick={() => document.getElementById(`seat-col-${v.id}`)?.click()} className="text-[10px] text-indigo-600 font-bold hover:underline cursor-pointer">Change</button>
-                                    <button type="button" onClick={() => handleRemoveVariantImage(v.id)} className="text-[10px] text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
+                          return seatColorVars.map((v) => {
+                            const isCombo = isColorComboVariant(v);
+                            return (
+                              <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200">
+                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                                  {isCombo ? (
+                                    <span
+                                      className="w-8 h-8 rounded-full border border-slate-300 shadow-2xs shrink-0 self-start sm:self-center"
+                                      style={getVariantSwatchStyle(v)}
+                                      title={v.color || v.name}
+                                    />
+                                  ) : (
+                                    <input
+                                      type="color"
+                                      value={v.colorCode || '#475569'}
+                                      onChange={(e) => handleUpdateVariant(v.id, { colorCode: e.target.value })}
+                                      className="w-8 h-8 rounded-lg border border-slate-300 p-0.5 cursor-pointer shrink-0"
+                                      title="Choose color swatch"
+                                    />
+                                  )}
+                                  <input
+                                    type="text"
+                                    value={v.color || v.name || ''}
+                                    onChange={(e) => handleUpdateVariant(v.id, { color: e.target.value, name: e.target.value })}
+                                    placeholder={isCombo ? 'Combo Name (e.g. Black + Gray)' : 'Color Name (e.g. Gray, Black, Pink)'}
+                                    className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                                  />
+                                  {!isCombo && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleConvertVariantToCombo(v.id)}
+                                      className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                                      title="Add a second colour to create a combo"
+                                    >
+                                      + Combo
+                                    </button>
+                                  )}
+                                  <div className="sm:w-32 relative">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
+                                    <input
+                                      type="number"
+                                      value={v.price || ''}
+                                      onChange={(e) => handleUpdateVariant(v.id, { price: e.target.value, priceMode: 'total' })}
+                                      placeholder="Price (₹)"
+                                      className="w-full pl-6 pr-2 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                                    />
                                   </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => document.getElementById(`seat-col-${v.id}`)?.click()}
-                                    className="w-full py-1.5 border border-dashed border-slate-300 hover:border-amber-500 rounded-lg text-xs font-semibold text-slate-600 hover:text-amber-700 flex items-center justify-center gap-1.5 bg-slate-50 cursor-pointer"
-                                  >
-                                    <Upload className="w-3 h-3 text-slate-400" /> Upload Color Photo
+                                  <div className="sm:w-52">
+                                    <input
+                                      type="file"
+                                      id={`seat-col-${v.id}`}
+                                      className="hidden"
+                                      accept="image/*"
+                                      onChange={(e) => e.target.files?.[0] && handleVariantImageChange(v.id, e.target.files[0])}
+                                    />
+                                    {v.imageData ? (
+                                      <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 p-1 rounded-lg">
+                                        <img src={v.imageData} alt={v.color || v.name} className="w-7 h-7 object-cover rounded bg-white shrink-0 border border-slate-200" />
+                                        <span className="text-[10px] font-bold text-emerald-800 flex-1 truncate">Photo Uploaded</span>
+                                        <button type="button" onClick={() => document.getElementById(`seat-col-${v.id}`)?.click()} className="text-[10px] text-indigo-600 font-bold hover:underline cursor-pointer">Change</button>
+                                        <button type="button" onClick={() => handleRemoveVariantImage(v.id)} className="text-[10px] text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => document.getElementById(`seat-col-${v.id}`)?.click()}
+                                        className="w-full py-1.5 border border-dashed border-slate-300 hover:border-amber-500 rounded-lg text-xs font-semibold text-slate-600 hover:text-amber-700 flex items-center justify-center gap-1.5 bg-slate-50 cursor-pointer"
+                                      >
+                                        <Upload className="w-3 h-3 text-slate-400" /> Upload Color Photo
+                                      </button>
+                                    )}
+                                  </div>
+                                  <button type="button" onClick={() => handleDeleteVariant(v.id)} className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Delete">
+                                    <Trash2 className="w-4 h-4" />
                                   </button>
-                                )}
+                                </div>
+                                {isCombo && renderComboStopsStrip(v)}
                               </div>
-                              <button type="button" onClick={() => handleDeleteVariant(v.id)} className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Delete">
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          ));
+                            );
+                          });
                         })()}
                       </div>
 

@@ -18,6 +18,11 @@ import {
   compressDataUrl
 } from './fileStorage';
 
+export interface ColorComboStop {
+  name: string;
+  colorCode: string;
+}
+
 export interface ProductVariant {
   id: string;
   variantType?: 'color' | 'size' | 'side_storage' | 'electric' | 'custom' | string;
@@ -27,6 +32,8 @@ export interface ProductVariant {
   returnStorageSize?: string;
   color?: string;
   colorCode?: string;
+  comboColors?: ColorComboStop[];
+  isColorCombo?: boolean;
   sideStorage?: string;
   electricOption?: string;
   price: string | number;
@@ -36,6 +43,93 @@ export interface ProductVariant {
   imageData?: string;
   sku?: string;
 }
+
+export const POPULAR_COLOR_COMBOS: Array<{ label: string; stops: ColorComboStop[] }> = [
+  {
+    label: 'Walnut + White',
+    stops: [
+      { name: 'Classic Walnut', colorCode: '#4E342E' },
+      { name: 'Frosty White', colorCode: '#F8FAFC' },
+    ],
+  },
+  {
+    label: 'Teak + Charcoal',
+    stops: [
+      { name: 'Natural Teak', colorCode: '#8D6E63' },
+      { name: 'Charcoal Black', colorCode: '#1E293B' },
+    ],
+  },
+  {
+    label: 'Walnut + Grey',
+    stops: [
+      { name: 'Classic Walnut', colorCode: '#4E342E' },
+      { name: 'Gothic Grey', colorCode: '#78909C' },
+    ],
+  },
+  {
+    label: 'White + Grey',
+    stops: [
+      { name: 'Frosty White', colorCode: '#F8FAFC' },
+      { name: 'Gothic Grey', colorCode: '#78909C' },
+    ],
+  },
+  {
+    label: 'Black + Gray',
+    stops: [
+      { name: 'Black', colorCode: '#18181B' },
+      { name: 'Gray', colorCode: '#71717A' },
+    ],
+  },
+  {
+    label: 'Black + Blue',
+    stops: [
+      { name: 'Black', colorCode: '#18181B' },
+      { name: 'Royal Blue', colorCode: '#2563EB' },
+    ],
+  },
+];
+
+export const getVariantComboColors = (
+  variant?: Partial<ProductVariant> | null
+): ColorComboStop[] => {
+  if (!variant || !Array.isArray(variant.comboColors)) return [];
+  return variant.comboColors
+    .filter((c): c is ColorComboStop => Boolean(c && (c.colorCode || c.name)))
+    .map((c) => ({
+      name: String(c.name || '').trim() || 'Finish',
+      colorCode: String(c.colorCode || '#94A3B8').trim(),
+    }));
+};
+
+export const isColorComboVariant = (variant?: Partial<ProductVariant> | null): boolean => {
+  if (!variant) return false;
+  const stops = getVariantComboColors(variant);
+  return Boolean(variant.isColorCombo && stops.length >= 1) || stops.length >= 2;
+};
+
+export const formatColorComboName = (stops: ColorComboStop[]): string =>
+  stops
+    .map((s) => String(s.name || '').trim())
+    .filter(Boolean)
+    .join(' + ');
+
+export const getVariantSwatchStyle = (
+  variant?: Partial<ProductVariant> | null,
+  fallbackHex = '#CBD5E1'
+): { background?: string; backgroundColor?: string } => {
+  const stops = getVariantComboColors(variant);
+  if (stops.length === 2) {
+    return {
+      background: `linear-gradient(135deg, ${stops[0].colorCode} 50%, ${stops[1].colorCode} 50%)`,
+    };
+  }
+  if (stops.length >= 3) {
+    return {
+      background: `linear-gradient(135deg, ${stops[0].colorCode} 33.33%, ${stops[1].colorCode} 33.33% 66.66%, ${stops[2].colorCode} 66.66%)`,
+    };
+  }
+  return { backgroundColor: variant?.colorCode || stops[0]?.colorCode || fallbackHex };
+};
 
 export const parsePriceNumber = (val: string | number | undefined | null): number => {
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
@@ -96,6 +190,24 @@ export const EXECUTIVE_TABLE_STANDARD_MATERIALS = [
   'HDHMR',
   'PLY LAMINATE',
   'PVC',
+] as const;
+
+export const EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES = [
+  {
+    key: '1_drawer_1_shutter_open_shelf',
+    name: '1 Drawer, 1 Shutter & Open Shelf',
+    imageData: '/assets/aistudio/Modern_Oak_and_Charcoal_Storage_Cabinet_a1e2a369.png',
+  },
+  {
+    key: '2_drawer_1_shutter_open_shelf',
+    name: '2 Drawer, 1 Shutter & Open Shelf',
+    imageData: '/assets/aistudio/Modern_Charcoal_Credenza_with_Open_Shelving_7f6f29ff.png',
+  },
+  {
+    key: '3_drawer_1_shutter_open_shelf',
+    name: '3 Drawer, 1 Shutter & Open Shelf',
+    imageData: '/assets/aistudio/Modern_Gray_and_Wood_Office_Credenza_0742926b.png',
+  },
 ] as const;
 
 export type ExecutiveTablePriceMatrix = Record<string, Record<string, number>>;
@@ -454,6 +566,13 @@ const normalizeMaterialKey = (val?: string): string =>
     .toLowerCase()
     .replace(/\s+/g, ' ');
 
+const normalizeReturnStorageKey = (val?: string): string =>
+  String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
 export const ensureExecutiveTableStandardVariants = (
   existingVariants: ProductVariant[] | undefined | null,
   category?: string,
@@ -465,13 +584,36 @@ export const ensureExecutiveTableStandardVariants = (
   }
 
   const prefix = (productKey || 'exec').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'exec';
-  const result: ProductVariant[] = base.map((v) => {
-    if (v.variantType === 'size' || Boolean(v.size)) {
-      const mappedReturn = v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name);
-      return mappedReturn ? { ...v, returnStorageSize: mappedReturn } : v;
-    }
-    return v;
-  });
+  const stdReturnByKey = new Map<string, (typeof EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES)[number]>(
+    EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES.map((item) => [normalizeReturnStorageKey(item.name), item])
+  );
+
+  const isRemovedLegacyReturnStorage = (v: ProductVariant) => {
+    if (v.variantType !== 'side_storage' && !v.sideStorage) return false;
+    const rKey = normalizeReturnStorageKey(v.sideStorage || v.name);
+    return (
+      rKey === '1 drawer 1 shutter cpu return' ||
+      String(v.id || '').includes('1_drawer_1_shutter_cpu_return') ||
+      String(v.imageData || '').includes('WhatsApp_Image_2026-12-11_at_13.43.50_edc77180')
+    );
+  };
+
+  const result: ProductVariant[] = base
+    .filter((v) => !isRemovedLegacyReturnStorage(v))
+    .map((v) => {
+      if (v.variantType === 'size' || Boolean(v.size)) {
+        const mappedReturn = v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name);
+        return mappedReturn ? { ...v, returnStorageSize: mappedReturn } : v;
+      }
+      if (v.variantType === 'side_storage' || Boolean(v.sideStorage)) {
+        const rKey = normalizeReturnStorageKey(v.sideStorage || v.name);
+        const matchedStd = stdReturnByKey.get(rKey);
+        if (matchedStd && !v.imageData) {
+          return { ...v, imageData: matchedStd.imageData };
+        }
+      }
+      return v;
+    });
 
   const existingColorKeys = new Set(
     result
@@ -544,6 +686,29 @@ export const ensureExecutiveTableStandardVariants = (
     }
   }
 
+  const existingReturnStorageKeys = new Set(
+    result
+      .filter((v) => v.variantType === 'side_storage' || Boolean(v.sideStorage))
+      .map((v) => normalizeReturnStorageKey(v.sideStorage || v.name))
+      .filter(Boolean)
+  );
+
+  for (const ret of EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES) {
+    const key = normalizeReturnStorageKey(ret.name);
+    if (!existingReturnStorageKeys.has(key)) {
+      result.push({
+        id: `exec_ret_${prefix}_${ret.key}`,
+        variantType: 'side_storage',
+        name: ret.name,
+        sideStorage: ret.name,
+        imageData: ret.imageData,
+        price: '0',
+        priceMode: 'addon',
+      });
+      existingReturnStorageKeys.add(key);
+    }
+  }
+
   return result;
 };
 
@@ -551,6 +716,10 @@ export interface ProductSpecification {
   label: string;
   value: string;
 }
+
+export type TableFilterType = 'MD Table' | 'Manager Table' | '';
+export type TableStyleOption = 'L-Shape' | 'Simple' | 'Metal Base';
+export const TABLE_STYLE_OPTIONS: TableStyleOption[] = ['L-Shape', 'Simple', 'Metal Base'];
 
 export interface ProductDetails {
   productName?: string;
@@ -569,6 +738,9 @@ export interface ProductDetails {
   totalUnitPrice?: string;
   perUnitPrice?: string;
   category?: string;
+  isBestSeller?: boolean;
+  tableType?: TableFilterType;
+  tableStyles?: TableStyleOption[];
 }
 
 export interface Product {
@@ -585,6 +757,9 @@ export interface Product {
   vendorName: string;
   details?: ProductDetails;
   category?: string;
+  isBestSeller?: boolean;
+  tableType?: TableFilterType;
+  tableStyles?: TableStyleOption[];
   variants?: ProductVariant[];
   hasVariants?: boolean;
   sizeMaterialPrices?: ExecutiveTablePriceMatrix;
@@ -598,6 +773,96 @@ export interface Product {
   customizedProjectName?: string;
   createdAt: any;
 }
+
+export const resolveProductTableType = (p?: Partial<Product> | null): TableFilterType => {
+  const raw = String(p?.tableType ?? (p?.details as any)?.tableType ?? '').trim().toLowerCase();
+  if (raw === 'md table' || raw === 'md') return 'MD Table';
+  if (raw === 'manager table' || raw === 'manager') return 'Manager Table';
+  return '';
+};
+
+export const resolveProductTableStyles = (p?: Partial<Product> | null): TableStyleOption[] => {
+  const rawList =
+    p?.tableStyles !== undefined
+      ? p.tableStyles
+      : (p?.details as any)?.tableStyles;
+  if (!Array.isArray(rawList)) return [];
+  const normalized = new Set<TableStyleOption>();
+  rawList.forEach((item) => {
+    const val = String(item || '').trim().toLowerCase();
+    if (val === 'l-shape' || val === 'l shape') {
+      normalized.delete('Simple');
+      normalized.add('L-Shape');
+    } else if (val === 'simple') {
+      normalized.delete('L-Shape');
+      normalized.add('Simple');
+    } else if (val === 'metal base') {
+      normalized.add('Metal Base');
+    }
+  });
+  return Array.from(normalized);
+};
+
+export const toggleExclusiveTableStyle = (
+  current: TableStyleOption[],
+  styleOption: TableStyleOption
+): TableStyleOption[] => {
+  const exists = current.includes(styleOption);
+  if (exists) {
+    return current.filter((s) => s !== styleOption);
+  }
+  if (styleOption === 'L-Shape') {
+    return [...current.filter((s) => s !== 'Simple'), 'L-Shape'];
+  }
+  if (styleOption === 'Simple') {
+    return [...current.filter((s) => s !== 'L-Shape'), 'Simple'];
+  }
+  return [...current, styleOption];
+};
+
+export const matchesTableTypeFilter = (
+  p: Partial<Product> | null | undefined,
+  targetType: 'MD Table' | 'Manager Table'
+): boolean => {
+  if (!p) return false;
+  const explicit = resolveProductTableType(p);
+  if (explicit) return explicit === targetType;
+
+  const pName = p.name || p.productName || '';
+  const pSpec = p.specification || '';
+  const specText = (p.specifications || []).map((s) => `${s?.label || ''} ${s?.value || ''}`).join(' ');
+  const fullText = `${pName} ${pSpec} ${p.description || ''} ${p.details?.details || ''} ${specText}`.toLowerCase();
+
+  if (targetType === 'MD Table') {
+    return /\bmd\b/.test(fullText) || fullText.includes('md table') || fullText.includes('director') || fullText.includes('managing');
+  }
+  return fullText.includes('manager') || /\bmgr\b/.test(fullText);
+};
+
+export const matchesTableStyleFilter = (
+  p: Partial<Product> | null | undefined,
+  targetStyle: TableStyleOption
+): boolean => {
+  if (!p) return false;
+  const explicitStyles = resolveProductTableStyles(p);
+  if (explicitStyles.length > 0) {
+    return explicitStyles.includes(targetStyle);
+  }
+
+  const pName = p.name || p.productName || '';
+  const pSpec = p.specification || '';
+  const specText = (p.specifications || []).map((s) => `${s?.label || ''} ${s?.value || ''}`).join(' ');
+  const fullText = `${pName} ${pSpec} ${p.description || ''} ${p.details?.details || ''} ${specText}`.toLowerCase();
+
+  const isLShape = /\bl[\s-]*shape\b/i.test(fullText);
+  if (targetStyle === 'L-Shape') {
+    return isLShape;
+  }
+  if (targetStyle === 'Metal Base') {
+    return /\bmetal[\s-]*base\b/i.test(fullText);
+  }
+  return /\bsimple\b/i.test(fullText) && !isLShape;
+};
 
 const getProductsCollection = () => collection(db, 'products');
 
@@ -646,8 +911,22 @@ const mapProductDocSnap = (docSnap: { id: string; data: () => any }): Product =>
     variants,
     hasVariants: Boolean(variants && variants.length > 0),
     images,
-    spin360Images: baseSpin360
+    spin360Images: baseSpin360,
+    isBestSeller: Boolean(data.isBestSeller !== undefined ? data.isBestSeller : data.details?.isBestSeller),
+    tableType: (data.tableType !== undefined ? data.tableType : (data.details?.tableType || '')) as TableFilterType,
+    tableStyles: resolveProductTableStyles(data),
   } as Product;
+};
+
+export const sortBestSellersFirst = <T extends { isBestSeller?: boolean; details?: { isBestSeller?: boolean } }>(
+  list: T[]
+): T[] => {
+  if (!Array.isArray(list) || list.length <= 1) return list;
+  return [...list].sort((a, b) => {
+    const aBest = Boolean(a?.isBestSeller !== undefined ? a.isBestSeller : a?.details?.isBestSeller);
+    const bBest = Boolean(b?.isBestSeller !== undefined ? b.isBestSeller : b?.details?.isBestSeller);
+    return Number(bBest) - Number(aBest);
+  });
 };
 
 export const isLikelyValidImageSrc = (src?: string | null): boolean => {
@@ -818,7 +1097,10 @@ async function syncProductMediaToFirestore(
   const stamp = Date.now();
   const writes: Promise<void>[] = [];
 
-  const firstVariantImg = (payload.variants || []).find(v => v?.imageData)?.imageData;
+  const firstNonStorageVariantImg = (payload.variants || []).find(
+    v => v?.imageData && v.variantType !== 'side_storage'
+  )?.imageData;
+  const firstVariantImg = firstNonStorageVariantImg || (payload.variants || []).find(v => v?.imageData)?.imageData;
   const primaryCandidate = payload.primaryImage || payload.images?.[0] || firstVariantImg;
 
   let storedPrimaryUrl: string | undefined;
@@ -866,6 +1148,10 @@ async function syncProductMediaToFirestore(
 
   for (const v of payload.variants || []) {
     if (v?.id && v.imageData) {
+      const isStaticLocalAsset = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/');
+      if (isStaticLocalAsset) {
+        continue;
+      }
       const safeVarImg = await ensureFirestoreSafeDataUrl(v.imageData, 1200, 0.88);
       if (safeVarImg) {
         const cleanVid = String(v.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'var';
@@ -1172,12 +1458,16 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
 
   // 1. Save variant images to IndexedDB and create lightweight variants for Firestore
   const cleanVariants = await Promise.all(enrichedVariants.map(async (v: any) => {
-    if (v.id && v.imageData) {
+    const isStaticAssetUrl = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/') && v.imageData.length <= 400;
+    if (v.id && v.imageData && !isStaticAssetUrl) {
       try {
         await saveVariantFile(v.id, v.imageData);
       } catch (err) {
         console.warn("Error saving variant file to IndexedDB:", err);
       }
+    }
+    if (isStaticAssetUrl) {
+      return v;
     }
     const { imageData, ...lightweightVariant } = v;
     return lightweightVariant;
@@ -1209,10 +1499,12 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
         }))
     : [];
 
-  const firstVariantImage = (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
+  const firstVariantImage =
+    (finalData.variants || []).find((v: any) => v?.imageData && v.variantType !== 'side_storage')?.imageData ||
+    (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
   const docRef = doc(getProductsCollection());
   const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage, docRef.id);
-  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData));
+  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData && !(typeof v.imageData === 'string' && v.imageData.startsWith('/assets/'))));
 
   // 4. Save heavy images to IndexedDB + Firestore media subcollection FIRST so onSnapshot consumers see them immediately
   if (primaryImage) {
@@ -1452,11 +1744,12 @@ export const subscribeToProducts = (
 
   const emitProducts = (list: Product[]) => {
     if (!active) return;
-    if (list.length > 0) {
+    const sorted = sortBestSellersFirst(list);
+    if (sorted.length > 0) {
       hasEmittedProducts = true;
-      latestProductsCache = list;
+      latestProductsCache = sorted;
     }
-    callback(list);
+    callback(sorted);
   };
 
   // 1. Immediately emit in-memory cache if available (0ms SPA route switch)
@@ -1755,12 +2048,16 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   let cleanVariants: any[] | undefined = undefined;
   if (Array.isArray(finalData.variants)) {
     cleanVariants = await Promise.all(finalData.variants.map(async (v: any) => {
-      if (v.id && v.imageData) {
+      const isStaticAssetUrl = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/') && v.imageData.length <= 400;
+      if (v.id && v.imageData && !isStaticAssetUrl) {
         try {
           await saveVariantFile(v.id, v.imageData);
         } catch (err) {
           console.warn("Error saving variant file to IndexedDB:", err);
         }
+      }
+      if (isStaticAssetUrl) {
+        return v;
       }
       const { imageData, ...lightweightVariant } = v;
       return lightweightVariant;
@@ -1814,9 +2111,11 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     };
   }
   
-  const firstVariantImage = (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
+  const firstVariantImage =
+    (finalData.variants || []).find((v: any) => v?.imageData && v.variantType !== 'side_storage')?.imageData ||
+    (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
   const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage, docId);
-  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData));
+  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData && !(typeof v.imageData === 'string' && v.imageData.startsWith('/assets/'))));
 
   if (thumbnailData) {
     updates.thumbnailData = thumbnailData;

@@ -123,7 +123,7 @@ export function QuotationsTab({
             product: matchedProduct || { name: it.productName, category: it.category },
             selectedVariant: matchedVariant,
             variantIds: it.variantIds,
-            selectedOptionsSummary: `[${it.category}] ${it.defaultSpecs || ''}`.trim(),
+            selectedOptionsSummary: (it.defaultSpecs || '').trim(),
             unitPrice: it.unitPrice,
             quantity: it.quantity,
             discountPct: it.discountPct || 0,

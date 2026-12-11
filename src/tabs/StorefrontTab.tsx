@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle, sortBestSellersFirst } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Truck, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle } from 'lucide-react';
+import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
@@ -156,9 +156,8 @@ export function StorefrontTab({
   const [selectedFilterOptions, setSelectedFilterOptions] = useState<Record<string, string[]>>({});
   const [selectedPriceRanges, setSelectedPriceRanges] = useState<string[]>([]);
   const [selectedSizeFilters, setSelectedSizeFilters] = useState<string[]>([]);
+  const [bestSellerOnly, setBestSellerOnly] = useState(false);
   const [copiedShareToast, setCopiedShareToast] = useState(false);
-  const [deliveryPincode, setDeliveryPincode] = useState('122008');
-  const [checkedPincode, setCheckedPincode] = useState('122008');
   const { user, profile, isAdminSession } = useAuth();
   const isStaffOrAdmin = profile?.role === 'admin' || profile?.role === 'super_admin' || profile?.role === 'sales_executive' || profile?.role === 'employee';
   const canManageStorefront = Boolean(user && profile?.isActive && isStaffOrAdmin && isAdminSession);
@@ -605,12 +604,14 @@ export function StorefrontTab({
   const hasActiveSidebarFilters =
     Object.values(selectedFilterOptions).some((arr) => arr.length > 0) ||
     selectedPriceRanges.length > 0 ||
-    selectedSizeFilters.length > 0;
+    selectedSizeFilters.length > 0 ||
+    bestSellerOnly;
 
   const clearSidebarFilters = () => {
     setSelectedFilterOptions({});
     setSelectedPriceRanges([]);
     setSelectedSizeFilters([]);
+    setBestSellerOnly(false);
   };
 
   let filteredProducts = displayProducts.filter(p => {
@@ -623,25 +624,40 @@ export function StorefrontTab({
     const matchesCategory = selectedCategory === 'All' || isCategoryMatch(c, selectedCategory);
     if (!matchesSearch || !matchesCategory) return false;
 
+    if (bestSellerOnly && !p.isBestSeller) return false;
+
     const specText = (p.specifications || []).map(s => `${s.label} ${s.value}`).join(' ');
     const fullText = `${pName} ${pSpec} ${p.description || ''} ${p.details?.details || ''} ${specText}`.toLowerCase();
 
     // Active checkbox groups (Type, Style, etc.)
     for (const [groupTitle, chosen] of Object.entries(selectedFilterOptions)) {
       if (!chosen || chosen.length === 0) continue;
-      const groupMatched = chosen.some((opt) => {
+      const matchOption = (opt: string) => {
         const norm = opt.toLowerCase().trim();
         if (groupTitle === 'Type' && norm === 'md table') {
-          return /\bmd\b/.test(fullText) || fullText.includes('md table') || fullText.includes('director') || fullText.includes('managing');
+          return matchesTableTypeFilter(p, 'MD Table');
         }
         if (groupTitle === 'Type' && norm === 'manager table') {
-          return fullText.includes('manager') || /\bmgr\b/.test(fullText);
+          return matchesTableTypeFilter(p, 'Manager Table');
+        }
+        if (groupTitle === 'Style' && norm === 'l-shape') {
+          return matchesTableStyleFilter(p, 'L-Shape');
+        }
+        if (groupTitle === 'Style' && norm === 'simple') {
+          return matchesTableStyleFilter(p, 'Simple');
+        }
+        if (groupTitle === 'Style' && norm === 'metal base') {
+          return matchesTableStyleFilter(p, 'Metal Base');
         }
         if (norm === 'l-shape') {
           return fullText.includes('l-shape') || fullText.includes('l shape');
         }
         return fullText.includes(norm);
-      });
+      };
+      const groupMatched =
+        groupTitle === 'Style' && isExecutiveTableCategory(c)
+          ? chosen.every(matchOption)
+          : chosen.some(matchOption);
       if (!groupMatched) return false;
     }
 
@@ -687,6 +703,7 @@ export function StorefrontTab({
 
     return true;
   });
+  filteredProducts = sortBestSellersFirst(filteredProducts);
 
   const searchMatchingCategories = searchQuery 
     ? Array.from(new Set([
@@ -748,7 +765,7 @@ export function StorefrontTab({
           }
         }
 
-        const firstVar = firstSize || firstStorage || firstElectric || firstColor || defaultCustomVars[0] || all[0];
+        const firstVar = firstSize || firstColor || defaultCustomVars[0] || firstElectric || firstStorage || all[0];
 
         if (isDifferentProduct) {
           setSelectedSizeVariantId(firstSize ? firstSize.id : null);
@@ -759,14 +776,13 @@ export function StorefrontTab({
           setSelectedVariantId(firstVar ? firstVar.id : null);
         }
 
+        // Do not let side_storage (Return Storage) images override the main table photo on initial open
         const initCandidates = [
-          firstVar,
+          ...(firstVar && firstVar.variantType !== 'side_storage' ? [firstVar] : []),
           ...defaultCustomVars,
           firstColor,
           firstSize,
-          firstStorage,
           firstElectric,
-          all[0]
         ].filter((v): v is ProductVariant => Boolean(v));
 
         (async () => {
@@ -1538,9 +1554,17 @@ export function StorefrontTab({
                 const summaryParts: string[] = [];
                 if (activeSizeVar) summaryParts.push(`Size: ${activeSizeVar.size || activeSizeVar.name}`);
                 if (activeReturnStorageSize) summaryParts.push(`Return Storage: ${activeReturnStorageSize}`);
-                if (activeStorageVar) summaryParts.push(`Storage: ${activeStorageVar.sideStorage || activeStorageVar.name}`);
+                if (activeStorageVar) {
+                  summaryParts.push(
+                    `${isSelectedExecutiveTable ? 'Return Storage Model' : 'Storage'}: ${activeStorageVar.sideStorage || activeStorageVar.name}`
+                  );
+                }
                 if (activeElectricVar) summaryParts.push(`Electric: ${activeElectricVar.electricOption || activeElectricVar.name}`);
-                if (activeColorVar) summaryParts.push(`Top Finish: ${activeColorVar.color || activeColorVar.name}`);
+                if (activeColorVar) {
+                  summaryParts.push(
+                    `${isColorComboVariant(activeColorVar) ? 'Colour Combo' : 'Top Finish'}: ${activeColorVar.color || activeColorVar.name}`
+                  );
+                }
                 if (isWorkstation) {
                   summaryParts.push(`Thickness: ${selectedThickness}`);
                   summaryParts.push(`Leg: ${selectedLegStyle} (${selectedLegColor})`);
@@ -1561,29 +1585,37 @@ export function StorefrontTab({
                 const selectedVariantIds = Array.from(new Set(allSelectedVariants.map(v => v.id).filter(Boolean)));
                 const imageVariant =
                   allSelectedVariants.find(v => v.id === lastImageVariantId) ||
-                  allSelectedVariants.find(v => v.id === lastSelectedVariantId) ||
-                  allSelectedVariants.find(v => Boolean(v.imageData)) ||
+                  allSelectedVariants.find(v => v.id === lastSelectedVariantId && v.variantType !== 'side_storage') ||
+                  allSelectedVariants.find(v => Boolean(v.imageData) && v.variantType !== 'side_storage') ||
                   activeVariant;
                 const restoredSelectedHd = resolveRestoredHdImage(
                   selectedProduct.name,
                   selectedProduct.specification || selectedProduct.details?.specification
                 );
-                const resolvedCurrentImageSrc =
+                const tableHeroImageSrc =
                   restoredSelectedHd ||
-                  activeImageSrc ||
-                  imageVariant?.imageData ||
-                  (imageVariant?.id ? selectedProductCloudMedia?.variantImages?.[imageVariant.id] : undefined) ||
                   selectedProductCloudMedia?.primaryImage ||
                   selectedProduct.productImageData ||
                   selectedProduct.images?.[0] ||
                   selectedProduct.thumbnailData ||
                   undefined;
+                const resolvedCurrentImageSrc =
+                  restoredSelectedHd ||
+                  activeImageSrc ||
+                  (imageVariant && imageVariant.variantType !== 'side_storage'
+                    ? imageVariant.imageData || (imageVariant.id ? selectedProductCloudMedia?.variantImages?.[imageVariant.id] : undefined)
+                    : undefined) ||
+                  tableHeroImageSrc;
+                const quotationDisplayImageSrc =
+                  isSelectedExecutiveTable && lastImageVariantId && activeStorageVar?.id === lastImageVariantId
+                    ? tableHeroImageSrc || resolvedCurrentImageSrc
+                    : resolvedCurrentImageSrc;
                 const quotationResolvedVariant: ProductVariant | null = imageVariant
                   ? {
                       ...imageVariant,
                       name: optionsSummary || imageVariant.name,
                       price: currentPrice,
-                      ...(resolvedCurrentImageSrc ? { imageData: resolvedCurrentImageSrc } : {})
+                      ...(quotationDisplayImageSrc ? { imageData: quotationDisplayImageSrc } : {})
                     }
                   : null;
 
@@ -1609,13 +1641,6 @@ export function StorefrontTab({
                   sideStorage: activeStorageVar?.sideStorage || activeStorageVar?.name || 'Without Side Storage',
                   calculatedPrice: currentPrice
                 };
-
-                const cleanPin = checkedPincode.replace(/\D/g, '');
-                const dispatchDays = cleanPin.startsWith('12') || cleanPin.startsWith('11')
-                  ? '2–3 business days'
-                  : ['40', '56', '60', '50', '30', '41'].some(p => cleanPin.startsWith(p))
-                  ? '3–5 business days'
-                  : '5–7 business days';
 
                 return (
                   <>
@@ -1983,12 +2008,28 @@ export function StorefrontTab({
                     {/* Right: Clean Editorial D2C Purchase Column */}
                     <div className="w-full lg:w-[46%] flex flex-col min-w-0">
                       {/* Rating Line + Promo Badge */}
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-1.5 text-xs sm:text-[13px] text-slate-600">
+                      <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 text-xs sm:text-[13px] text-slate-600 flex-wrap">
                           <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
                           <span className="font-semibold text-slate-800">4.9</span>
                           <span className="text-slate-400">(18)</span>
                           <CheckCircle2 className="w-4 h-4 text-emerald-500 fill-emerald-500/15" />
+                          {selectedProduct.isBestSeller && (
+                            <span className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                              <Star className="w-3 h-3 fill-amber-500 text-amber-600" />
+                              Best Seller
+                            </span>
+                          )}
+                          {resolveProductTableType(selectedProduct) && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                              {resolveProductTableType(selectedProduct)}
+                            </span>
+                          )}
+                          {resolveProductTableStyles(selectedProduct).map((st) => (
+                            <span key={st} className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                              {st}
+                            </span>
+                          ))}
                         </div>
                         <button
                           type="button"
@@ -2014,6 +2055,30 @@ export function StorefrontTab({
                         <div className="flex items-center gap-1.5 shrink-0">
                           {canManageStorefront && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
                             <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextVal = !selectedProduct.isBestSeller;
+                                  try {
+                                    await updateProductData(selectedProduct.docId!, {
+                                      isBestSeller: nextVal,
+                                      details: { ...(selectedProduct.details || {}), isBestSeller: nextVal }
+                                    });
+                                    setSelectedProduct({ ...selectedProduct, isBestSeller: nextVal });
+                                  } catch (err) {
+                                    console.error('Failed to update Best Seller:', err);
+                                  }
+                                }}
+                                title={selectedProduct.isBestSeller ? 'Remove from Best Sellers' : 'Mark as Best Seller'}
+                                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                  selectedProduct.isBestSeller
+                                    ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600'
+                                    : 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                <Star className={`w-3.5 h-3.5 ${selectedProduct.isBestSeller ? 'fill-white text-white' : 'text-amber-500'}`} />
+                                <span className="hidden sm:inline">{selectedProduct.isBestSeller ? 'Best Seller' : 'Mark Best'}</span>
+                              </button>
                               {isSelectedExecutiveTable && (
                                 <button
                                   type="button"
@@ -2144,7 +2209,7 @@ export function StorefrontTab({
                             setQuotationCartItems(null);
                             setQuotationProduct(selectedProduct);
                             setQuotationVariant(quotationResolvedVariant);
-                            setQuotationImageSrc(resolvedCurrentImageSrc || null);
+                            setQuotationImageSrc(quotationDisplayImageSrc || null);
                             setQuotationVariantIds(selectedVariantIds);
                             setIsQuotationModalOpen(true);
                           }}
@@ -2164,8 +2229,16 @@ export function StorefrontTab({
                             const usePhotoSwatches = distinctImgs.size > 1;
                             return (
                               <div className="mb-5">
-                                <p className="text-sm font-normal text-slate-900 mb-2.5">
-                                  <span className="font-bold">Choose your color :</span>{' '}
+                                <p className="text-sm font-normal text-slate-900 mb-2.5 flex items-center gap-2 flex-wrap">
+                                  <span className="font-bold">
+                                    {activeColorVar && isColorComboVariant(activeColorVar) ? 'Colour combo :' : 'Choose your color :'}
+                                  </span>
+                                  {activeColorVar && (isColorComboVariant(activeColorVar) || activeColorVar.colorCode) && (
+                                    <span
+                                      className="w-3.5 h-3.5 rounded-full border border-slate-300 inline-block shrink-0"
+                                      style={getVariantSwatchStyle(activeColorVar, resolveColorSwatchHex(activeColorVar.color || activeColorVar.name, activeColorVar.colorCode))}
+                                    />
+                                  )}
                                   <span className="font-medium text-slate-700 capitalize">{activeColorVar ? (activeColorVar.color || activeColorVar.name) : 'Standard'}</span>
                                 </p>
                                 <div className="flex flex-wrap gap-3">
@@ -2173,6 +2246,7 @@ export function StorefrontTab({
                                     const colorLabel = v.color || v.name;
                                     const isSelected = selectedColorVariantId === v.id;
                                     const swatchHex = resolveColorSwatchHex(colorLabel, v.colorCode);
+                                    const swatchStyle = getVariantSwatchStyle(v, swatchHex);
                                     const swatchImg = getVarImg(v);
                                     if (usePhotoSwatches && swatchImg) {
                                       return (
@@ -2193,7 +2267,7 @@ export function StorefrontTab({
                                         >
                                           <img src={swatchImg} alt={colorLabel} className="w-11 h-11 lg:w-12 lg:h-12 object-contain rounded" />
                                           <span className="flex items-center gap-1 text-[11px] font-medium text-slate-700 capitalize">
-                                            <span className="w-2.5 h-2.5 rounded-full border border-slate-300" style={{ backgroundColor: swatchHex }} />
+                                            <span className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0" style={swatchStyle} />
                                             {colorLabel}
                                           </span>
                                         </button>
@@ -2215,7 +2289,7 @@ export function StorefrontTab({
                                           isSelected ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-slate-400'
                                         }`}
                                       >
-                                        <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={{ backgroundColor: swatchHex }} />
+                                        <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={swatchStyle} />
                                         <span className="capitalize">{colorLabel}</span>
                                       </button>
                                     );
@@ -2241,22 +2315,30 @@ export function StorefrontTab({
                             return Object.entries(grouped).map(([gName, vList]) => {
                               const selId = selectedCustomVariantIds[gName];
                               const selVar = vList.find(v => v.id === selId) || vList[0];
-                              const isColorGroup = /colou?r|finish|shade/i.test(gName);
+                              const isColorGroup = /colou?r|finish|shade|combo/i.test(gName) || vList.some(v => isColorComboVariant(v));
 
                               if (isColorGroup) {
                                 const getCustomImg = (v: ProductVariant) => v.imageData || selectedProductCloudMedia?.variantImages?.[v.id];
                                 const distinctImgs = new Set(vList.map(getCustomImg).filter(Boolean));
                                 const usePhotoSwatches = distinctImgs.size > 1;
+                                const groupTitleLabel = /combo/i.test(gName) ? `${gName} :` : 'Choose your color :';
                                 return (
                                   <div key={gName} className="mb-5">
-                                    <p className="text-sm text-slate-900 mb-2.5">
-                                      <span className="font-bold">Choose your color :</span>{' '}
+                                    <p className="text-sm text-slate-900 mb-2.5 flex items-center gap-2 flex-wrap">
+                                      <span className="font-bold">{groupTitleLabel}</span>
+                                      {selVar && (isColorComboVariant(selVar) || selVar.colorCode) && (
+                                        <span
+                                          className="w-3.5 h-3.5 rounded-full border border-slate-300 inline-block shrink-0"
+                                          style={getVariantSwatchStyle(selVar, resolveColorSwatchHex(selVar.name, selVar.colorCode))}
+                                        />
+                                      )}
                                       <span className="font-medium text-slate-700 capitalize">{selVar ? selVar.name : 'Default'}</span>
                                     </p>
                                     <div className="flex flex-wrap gap-3">
                                       {vList.map(v => {
                                         const isSel = selId === v.id || (!selId && v.id === vList[0]?.id);
                                         const swatchHex = resolveColorSwatchHex(v.name, v.colorCode);
+                                        const swatchStyle = getVariantSwatchStyle(v, swatchHex);
                                         const vPrice = parsePriceNumber(v.price);
                                         const vMode = resolveVariantPriceMode(v, baseProductPrice);
                                         const pricePrefix = vMode === 'addon' ? '+₹' : '₹';
@@ -2280,7 +2362,7 @@ export function StorefrontTab({
                                             >
                                               <img src={customSwatchImg} alt={v.name} className="w-11 h-11 lg:w-12 lg:h-12 object-contain rounded" />
                                               <span className="flex items-center gap-1 text-[11px] font-medium text-slate-700 capitalize">
-                                                <span className="w-2.5 h-2.5 rounded-full border border-slate-300" style={{ backgroundColor: swatchHex }} />
+                                                <span className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0" style={swatchStyle} />
                                                 {v.name}
                                               </span>
                                             </button>
@@ -2302,7 +2384,7 @@ export function StorefrontTab({
                                               isSel ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-slate-400'
                                             }`}
                                           >
-                                            <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={{ backgroundColor: swatchHex }} />
+                                            <span className="w-4 h-4 rounded-full border border-slate-300 shrink-0" style={swatchStyle} />
                                             <span className="capitalize">{v.name}</span>
                                           </button>
                                         );
@@ -2441,58 +2523,164 @@ export function StorefrontTab({
                             </div>
                           )}
 
-                          {/* 2. Side Storage Option */}
-                          {sideStorageVariants.length > 0 && (
-                            <div className="mb-4">
-                              <p className="text-[13px] text-slate-900 mb-2">
-                                <span className="font-bold">Side Storage :</span>{' '}
-                                <span className="font-medium text-slate-700">{activeStorageVar ? (activeStorageVar.sideStorage || activeStorageVar.name) : 'Without Side Storage'}</span>
-                              </p>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedSideStorageVariantId(null)}
-                                  className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
-                                    !selectedSideStorageVariantId
-                                      ? 'border-slate-900 bg-slate-900 text-white'
-                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
-                                  }`}
-                                >
-                                  <span>Without Side Storage</span>
-                                  {!selectedSideStorageVariantId && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
-                                </button>
-
-                                {sideStorageVariants.map(v => {
-                                  const storageLabel = v.sideStorage || v.name;
-                                  const isSelected = selectedSideStorageVariantId === v.id;
-                                  const vPrice = parseFloat(String(v.price).replace(/[^0-9.]/g, '')) || 0;
-                                  return (
+                          {/* 2. Return / Side Storage Option */}
+                          {sideStorageVariants.length > 0 && (() => {
+                            const getStorageImg = (v: ProductVariant) =>
+                              v.imageData || selectedProductCloudMedia?.variantImages?.[v.id] || '';
+                            const hasStorageImages = sideStorageVariants.some((v) => Boolean(getStorageImg(v)));
+                            const isPreviewingStorage = Boolean(
+                              lastImageVariantId && sideStorageVariants.some((v) => v.id === lastImageVariantId)
+                            );
+                            const noneLabel = isSelectedExecutiveTable ? 'Without Return Storage' : 'Without Side Storage';
+                            return (
+                              <div className="mb-5">
+                                <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+                                  <p className="text-[13px] text-slate-900">
+                                    <span className="font-bold">
+                                      {isSelectedExecutiveTable ? 'Return Storage :' : 'Side Storage :'}
+                                    </span>{' '}
+                                    <span className="font-medium text-slate-700">
+                                      {activeStorageVar ? (activeStorageVar.sideStorage || activeStorageVar.name) : noneLabel}
+                                    </span>
+                                  </p>
+                                  {isPreviewingStorage && tableHeroImageSrc && (
                                     <button
-                                      key={v.id}
                                       type="button"
                                       onClick={() => {
-                                        setSelectedSideStorageVariantId(v.id);
-                                        void activateVariantImage(v);
+                                        setLastImageVariantId(null);
+                                        setActiveImageSrc(tableHeroImageSrc);
+                                        setVisualizerView('photo');
                                       }}
-                                      className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
-                                        isSelected
+                                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+                                    >
+                                      Show Table Photo
+                                    </button>
+                                  )}
+                                </div>
+
+                                {hasStorageImages ? (
+                                  <div className="space-y-2.5">
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                      {sideStorageVariants.map((v) => {
+                                        const storageLabel = v.sideStorage || v.name;
+                                        const isSelected = selectedSideStorageVariantId === v.id;
+                                        const vPrice = parseFloat(String(v.price).replace(/[^0-9.]/g, '')) || 0;
+                                        const storageImg = getStorageImg(v);
+                                        return (
+                                          <button
+                                            key={v.id}
+                                            type="button"
+                                            onClick={() => {
+                                              setSelectedSideStorageVariantId(v.id);
+                                              void activateVariantImage(v);
+                                            }}
+                                            title={storageLabel}
+                                            className={`group rounded-xl border text-left transition-all duration-150 overflow-hidden flex flex-col cursor-pointer ${
+                                              isSelected
+                                                ? 'border-slate-900 bg-slate-900 text-white ring-1 ring-slate-900 shadow-sm'
+                                                : 'border-slate-200 bg-white text-slate-800 hover:border-slate-400 hover:shadow-xs'
+                                            }`}
+                                          >
+                                            <div className="w-full aspect-[16/10] bg-slate-100 relative overflow-hidden shrink-0">
+                                              {storageImg ? (
+                                                <img
+                                                  src={storageImg}
+                                                  alt={storageLabel}
+                                                  referrerPolicy="no-referrer"
+                                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                                />
+                                              ) : (
+                                                <div className="w-full h-full flex items-center justify-center text-slate-400">
+                                                  <Layers className="w-6 h-6 opacity-50" />
+                                                </div>
+                                              )}
+                                              {isSelected && (
+                                                <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-slate-900/90 text-white flex items-center justify-center shadow-xs">
+                                                  <Check className="w-3 h-3" />
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="p-2.5 flex-1 flex flex-col justify-between gap-1">
+                                              <span className="text-xs font-semibold leading-snug line-clamp-2">
+                                                {storageLabel}
+                                              </span>
+                                              <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
+                                                <span className={isSelected ? 'text-slate-300 font-medium' : 'text-slate-500 font-medium'}>
+                                                  {vPrice > 0 ? `+₹${vPrice.toLocaleString()}` : isSelectedExecutiveTable ? 'Included' : 'Standard'}
+                                                </span>
+                                              </div>
+                                            </div>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedSideStorageVariantId(null);
+                                        if (isPreviewingStorage && tableHeroImageSrc) {
+                                          setLastImageVariantId(null);
+                                          setActiveImageSrc(tableHeroImageSrc);
+                                        }
+                                      }}
+                                      className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
+                                        !selectedSideStorageVariantId
                                           ? 'border-slate-900 bg-slate-900 text-white'
                                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
                                       }`}
                                     >
-                                      <span className="truncate">{storageLabel}</span>
-                                      <div className="shrink-0 flex items-center gap-1.5 tabular-nums">
-                                        {vPrice > 0 && (
-                                          <span className={`font-bold text-xs ${isSelected ? 'text-slate-200' : 'text-slate-900'}`}>+₹{vPrice.toLocaleString()}</span>
-                                        )}
-                                        {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
-                                      </div>
+                                      <span>{noneLabel}</span>
+                                      {!selectedSideStorageVariantId && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
                                     </button>
-                                  );
-                                })}
+                                  </div>
+                                ) : (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedSideStorageVariantId(null)}
+                                      className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
+                                        !selectedSideStorageVariantId
+                                          ? 'border-slate-900 bg-slate-900 text-white'
+                                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                                      }`}
+                                    >
+                                      <span>{noneLabel}</span>
+                                      {!selectedSideStorageVariantId && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
+                                    </button>
+
+                                    {sideStorageVariants.map(v => {
+                                      const storageLabel = v.sideStorage || v.name;
+                                      const isSelected = selectedSideStorageVariantId === v.id;
+                                      const vPrice = parseFloat(String(v.price).replace(/[^0-9.]/g, '')) || 0;
+                                      return (
+                                        <button
+                                          key={v.id}
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedSideStorageVariantId(v.id);
+                                            void activateVariantImage(v);
+                                          }}
+                                          className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
+                                            isSelected
+                                              ? 'border-slate-900 bg-slate-900 text-white'
+                                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                                          }`}
+                                        >
+                                          <span className="truncate">{storageLabel}</span>
+                                          <div className="shrink-0 flex items-center gap-1.5 tabular-nums">
+                                            {vPrice > 0 && (
+                                              <span className={`font-bold text-xs ${isSelected ? 'text-slate-200' : 'text-slate-900'}`}>+₹{vPrice.toLocaleString()}</span>
+                                            )}
+                                            {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
+                                          </div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
-                            </div>
-                          )}
+                            );
+                          })()}
 
                           {/* 3. Electric & Cabling */}
                           {electricVariants.length > 0 && (
@@ -2534,76 +2722,6 @@ export function StorefrontTab({
                         </>
                       )}
 
-                      {/* Check Delivery Box (D2C Pincode & Dispatch Timeline) */}
-                      {!isWorkstation && (
-                        <>
-                          <div className="mb-5 bg-[#F7F9FA] rounded-xl p-4 sm:p-5">
-                            <h3 className="text-sm font-bold text-slate-900 mb-3">Check Delivery</h3>
-                            <div className="flex items-center gap-3">
-                              <div className="flex-1 bg-white border border-slate-200/80 rounded-lg px-3.5 py-2 flex items-center justify-between gap-2">
-                                <input
-                                  type="text"
-                                  maxLength={6}
-                                  value={deliveryPincode}
-                                  onChange={(e) => setDeliveryPincode(e.target.value.replace(/\D/g, ''))}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' && deliveryPincode.length === 6) {
-                                      setCheckedPincode(deliveryPincode);
-                                    }
-                                  }}
-                                  placeholder="Enter 6-digit pincode"
-                                  className="w-full text-sm font-medium text-slate-900 bg-transparent focus:outline-none tabular-nums"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (deliveryPincode.length >= 4) setCheckedPincode(deliveryPincode);
-                                  }}
-                                  className="px-4 py-1.5 bg-[#1A2024] hover:bg-black text-white text-xs sm:text-[13px] font-semibold rounded-md transition-colors cursor-pointer shrink-0"
-                                >
-                                  Change
-                                </button>
-                              </div>
-                              <Truck className="w-5 h-5 text-slate-600 shrink-0" />
-                            </div>
-                            <p className="text-xs sm:text-[13px] mt-2.5 font-medium">
-                              <span className="text-emerald-700 font-semibold">Free delivery</span>{' '}
-                              <span className="text-slate-600">| Dispatches in {dispatchDays} ({checkedPincode})</span>
-                            </p>
-                          </div>
-
-                          {/* Active Offers Tier Cards */}
-                          <div className="mb-6">
-                            <h3 className="text-sm font-bold text-slate-900 mb-3.5">Active Offers</h3>
-                            <div className="grid grid-cols-3 gap-3">
-                              {[
-                                { tag: 'MOST POPULAR', label: 'Buy 2 or more', discount: '5% off', qty: 2, tagBg: 'bg-emerald-600' },
-                                { tag: 'BEST VALUE', label: 'Buy 5 or more', discount: '10% off', qty: 5, tagBg: 'bg-[#1A2024]' },
-                                { tag: 'MOST SAVINGS', label: 'Buy 10 or more', discount: '15% off', qty: 10, tagBg: 'bg-[#1A2024]' },
-                              ].map((offer) => (
-                                <button
-                                  key={offer.qty}
-                                  type="button"
-                                  onClick={() => {
-                                    for (let i = 0; i < offer.qty; i++) {
-                                      addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, resolvedCurrentImageSrc, selectedVariantIds);
-                                    }
-                                    setIsCartOpen(true);
-                                  }}
-                                  className="relative pt-4 pb-3 px-2.5 rounded-xl border border-emerald-200/90 bg-[#F3FAF6] hover:border-emerald-400 transition-colors text-center cursor-pointer flex flex-col items-center"
-                                >
-                                  <span className={`absolute -top-2.5 left-1/2 -translate-x-1/2 ${offer.tagBg} text-white text-[10px] font-bold tracking-wide px-2.5 py-0.5 rounded whitespace-nowrap`}>
-                                    {offer.tag}
-                                  </span>
-                                  <span className="text-xs sm:text-[13px] font-semibold text-slate-800 leading-tight mt-0.5">{offer.label}</span>
-                                  <span className="text-xs sm:text-[13px] font-bold text-emerald-700 mt-0.5">{offer.discount}</span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </>
-                      )}
-
                       {/* Alfa Modular Workstation Pro - Full CAD Configurator */}
                       {isWorkstation && (
                         <WorkstationSetup
@@ -2624,38 +2742,13 @@ export function StorefrontTab({
                       )}
 
                       {/* Action Buttons */}
-                      <div className={`mt-auto pt-2 grid grid-cols-1 ${canManageStorefront ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
+                      <div className="mt-auto pt-2">
                         <button 
-                          onClick={() => addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, resolvedCurrentImageSrc, selectedVariantIds)}
-                          className="h-12 px-4 rounded-xl bg-[#1A2024] text-white font-semibold hover:bg-black transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
+                          onClick={() => addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, quotationDisplayImageSrc, selectedVariantIds)}
+                          className="w-full h-12 px-4 rounded-xl bg-[#1A2024] text-white font-semibold hover:bg-black transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
                         >
                           <ShoppingCart className="w-4 h-4 shrink-0" />
                           <span>Add To Quote</span>
-                        </button>
-                        {canManageStorefront && (
-                          <button 
-                            onClick={() => {
-                              addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, resolvedCurrentImageSrc, selectedVariantIds);
-                              setIsCartOpen(true);
-                            }}
-                            className="h-12 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold transition-colors flex items-center justify-center cursor-pointer text-sm whitespace-nowrap"
-                          >
-                            Buy Now
-                          </button>
-                        )}
-                        <button 
-                          onClick={() => {
-                            setQuotationCartItems(null);
-                            setQuotationProduct(selectedProduct);
-                            setQuotationVariant(quotationResolvedVariant);
-                            setQuotationImageSrc(resolvedCurrentImageSrc || null);
-                            setQuotationVariantIds(selectedVariantIds);
-                            setIsQuotationModalOpen(true);
-                          }}
-                          className="h-12 px-4 rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold hover:bg-slate-50 transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
-                        >
-                          <FileText className="w-4 h-4 shrink-0" />
-                          <span>Create Quotation</span>
                         </button>
                       </div>
                       {isSelectedExecutiveTable && canManageStorefront && (
@@ -2850,6 +2943,23 @@ export function StorefrontTab({
                     )}
                   </div>
 
+                  {/* Best Seller Filter */}
+                  <div className="mb-6">
+                    <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Featured</h4>
+                    <label className="flex items-center gap-3 cursor-pointer group">
+                      <input
+                        type="checkbox"
+                        checked={bestSellerOnly}
+                        onChange={() => setBestSellerOnly(prev => !prev)}
+                        className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
+                      />
+                      <span className={`text-sm transition-colors flex items-center gap-1.5 ${bestSellerOnly ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                        Best Seller
+                      </span>
+                    </label>
+                  </div>
+
                   {/* Dynamic Category Filters */}
                   {(() => {
                     const isExecFilterView = isExecutiveTableCategory(selectedCategory);
@@ -2882,6 +2992,12 @@ export function StorefrontTab({
                             <div className="space-y-2.5">
                               {filterGroup.options.map(option => {
                                 const activeList = selectedFilterOptions[filterGroup.title] || [];
+                                const isStyleGroup = filterGroup.title === 'Style' && isExecFilterView;
+                                const isLShapeActive = activeList.includes('L-Shape');
+                                const isSimpleActive = activeList.includes('Simple');
+                                if (isStyleGroup && isLShapeActive && option === 'Simple') return null;
+                                if (isStyleGroup && isSimpleActive && option === 'L-Shape') return null;
+
                                 const isChecked = activeList.includes(option);
                                 return (
                                   <label key={option} className="flex items-center gap-3 cursor-pointer group">
@@ -2891,9 +3007,16 @@ export function StorefrontTab({
                                       onChange={() => {
                                         setSelectedFilterOptions((prev) => {
                                           const curr = prev[filterGroup.title] || [];
-                                          const next = curr.includes(option)
+                                          let next = curr.includes(option)
                                             ? curr.filter((x) => x !== option)
                                             : [...curr, option];
+                                          if (isStyleGroup) {
+                                            if (option === 'L-Shape' && next.includes('L-Shape')) {
+                                              next = next.filter((x) => x !== 'Simple');
+                                            } else if (option === 'Simple' && next.includes('Simple')) {
+                                              next = next.filter((x) => x !== 'L-Shape');
+                                            }
+                                          }
                                           return { ...prev, [filterGroup.title]: next };
                                         });
                                       }}
@@ -3113,6 +3236,12 @@ export function StorefrontTab({
                                 className="w-full h-full object-contain"
                               />
                             </div>
+                            {product.isBestSeller && (
+                              <span className="absolute top-2 left-2 bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-md shadow-xs inline-flex items-center gap-1 z-10">
+                                <Star className="w-3 h-3 fill-white text-white" />
+                                Best Seller
+                              </span>
+                            )}
                             {hasVariants && (
                               <span className="absolute top-2 right-2 bg-indigo-600/90 backdrop-blur-xs text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-xs">
                                 {validVariants.length} Options
@@ -3121,7 +3250,21 @@ export function StorefrontTab({
                           </div>
                           
                           <div className="p-4 flex flex-col flex-1 bg-white">
-                            <h3 className="font-medium text-slate-900 mb-1 line-clamp-2">{product.name}</h3>
+                            <div className="flex items-start justify-between gap-2 mb-1">
+                              <h3 className="font-medium text-slate-900 line-clamp-2">{product.name}</h3>
+                              <div className="flex items-center gap-1 flex-wrap justify-end shrink-0">
+                                {resolveProductTableType(product) && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                                    {resolveProductTableType(product)}
+                                  </span>
+                                )}
+                                {resolveProductTableStyles(product).map((st) => (
+                                  <span key={st} className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                    {st}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
                             <div className="flex items-center gap-1 mb-2">
                               <div className="flex">
                                 {[1, 2, 3, 4, 5].map(star => (
@@ -3133,20 +3276,30 @@ export function StorefrontTab({
                             
                             {hasVariants ? (
                               <div className="flex items-center gap-1.5 mb-2 mt-1">
-                                {Array.from(new Set(validVariants.map(v => v?.colorCode || v?.color).filter(Boolean))).slice(0, 4).map((c, ci) => {
-                                  const vMatch = validVariants.find(v => v && (v.colorCode === c || v.color === c));
-                                  return (
-                                    <span 
-                                      key={ci} 
-                                      className="w-3.5 h-3.5 rounded-full border border-slate-300 shadow-2xs" 
-                                      style={{ backgroundColor: vMatch?.colorCode || '#CBD5E1' }}
-                                      title={vMatch?.color || ''}
-                                    />
+                                {(() => {
+                                  const colorSwatches = validVariants.filter(
+                                    v => v && (isColorComboVariant(v) || v.colorCode || v.color)
                                   );
-                                })}
-                                {validVariants.length > 4 && (
-                                  <span className="text-[10px] text-slate-400 font-medium">+{validVariants.length - 4}</span>
-                                )}
+                                  const uniqueColorSwatches = colorSwatches.filter((v, idx, arr) => {
+                                    const key = (v.color || v.name || v.colorCode || '').toLowerCase();
+                                    return arr.findIndex(o => (o.color || o.name || o.colorCode || '').toLowerCase() === key) === idx;
+                                  });
+                                  return (
+                                    <>
+                                      {uniqueColorSwatches.slice(0, 4).map((vMatch, ci) => (
+                                        <span
+                                          key={vMatch.id || ci}
+                                          className="w-3.5 h-3.5 rounded-full border border-slate-300 shadow-2xs"
+                                          style={getVariantSwatchStyle(vMatch)}
+                                          title={vMatch.color || vMatch.name || ''}
+                                        />
+                                      ))}
+                                      {uniqueColorSwatches.length > 4 && (
+                                        <span className="text-[10px] text-slate-400 font-medium">+{uniqueColorSwatches.length - 4}</span>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
                             ) : (
                               <div className="flex items-center gap-2 mb-3 mt-1">
@@ -3290,8 +3443,8 @@ export function StorefrontTab({
                                 </span>
                                 {item.selectedVariant.color && (
                                   <span className="flex items-center gap-1 bg-slate-50 px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-                                    {item.selectedVariant.colorCode && (
-                                      <span className="w-2.5 h-2.5 rounded-full border border-slate-300" style={{ backgroundColor: item.selectedVariant.colorCode }} />
+                                    {(item.selectedVariant.colorCode || isColorComboVariant(item.selectedVariant)) && (
+                                      <span className="w-2.5 h-2.5 rounded-full border border-slate-300" style={getVariantSwatchStyle(item.selectedVariant)} />
                                     )}
                                     {item.selectedVariant.color}
                                   </span>

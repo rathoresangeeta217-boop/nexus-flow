@@ -49,7 +49,9 @@ import {
   updateProductData,
   deleteProduct,
   parsePriceNumber,
-  loadProductMediaFromFirestore
+  loadProductMediaFromFirestore,
+  isColorComboVariant,
+  getVariantSwatchStyle
 } from '../lib/products';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
@@ -321,10 +323,10 @@ function CustomProductDetailModal({
                       key={v.id || idx}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700"
                     >
-                      {v.colorCode && (
+                      {(v.colorCode || isColorComboVariant(v)) && (
                         <span
                           className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
-                          style={{ backgroundColor: v.colorCode }}
+                          style={getVariantSwatchStyle(v)}
                         />
                       )}
                       <span>{v.size || v.color || v.sideStorage || v.electricOption || v.name}</span>
