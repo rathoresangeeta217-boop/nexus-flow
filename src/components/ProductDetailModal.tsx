@@ -25,7 +25,7 @@ import {
   Copy
 } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
-import { Product, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, TableFilterType, resolveProductTableType, TableStyleOption, TABLE_STYLE_OPTIONS, resolveProductTableStyles, isColorComboVariant, getVariantSwatchStyle } from '../lib/products';
+import { Product, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, TableFilterType, resolveProductTableType, TableStyleOption, TABLE_STYLE_OPTIONS, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle } from '../lib/products';
 import { Vendor } from '../lib/vendors';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
 
@@ -419,13 +419,19 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
               </div>
 
               {/* Variant Selector (if variants exist) */}
-              {product.variants && product.variants.length > 0 && (
+              {(() => {
+                const isSimpleTableStyle = matchesTableStyleFilter(product, 'Simple');
+                const visibleVariants = (product.variants || []).filter(
+                  (v) => v && !(isSimpleTableStyle && (v.variantType === 'side_storage' || Boolean(v.sideStorage)))
+                );
+                if (visibleVariants.length === 0) return null;
+                return (
                 <div className="mt-4 pt-3 border-t border-slate-100">
                   <div className="text-xs font-bold text-slate-700 mb-2 uppercase tracking-wide">
                     Select Variant:
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    {product.variants.map((v, i) => {
+                    {visibleVariants.map((v, i) => {
                       const isSelected = selectedVariant?.id ? selectedVariant.id === v.id : selectedVariant?.name === v.name;
                       return (
                         <button
@@ -466,7 +472,8 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
                     })}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* CARD 1: Customization, Quantity, Add to Cart & Buy It Now */}
               <div className="mt-5 border border-slate-300/80 rounded-2xl p-4 sm:p-5 bg-white space-y-4 shadow-2xs">

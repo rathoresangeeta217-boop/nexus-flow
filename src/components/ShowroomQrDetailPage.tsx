@@ -45,7 +45,8 @@ import {
   parsePriceNumber,
   isLikelyValidImageSrc,
   isColorComboVariant,
-  getVariantSwatchStyle
+  getVariantSwatchStyle,
+  matchesTableStyleFilter
 } from '../lib/products';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
 
@@ -335,7 +336,11 @@ export function ShowroomQrDetailPage({
     pushIfValid(resolvedCat.details?.productImageData);
     (resolvedCat.images || []).forEach(pushIfValid);
     (resolvedCat.details?.images || []).forEach(pushIfValid);
-    (resolvedCat.variants || []).forEach((v) => pushIfValid(v?.imageData));
+    const isCatSimple = matchesTableStyleFilter(resolvedCat, 'Simple');
+    (resolvedCat.variants || []).forEach((v) => {
+      if (isCatSimple && (v?.variantType === 'side_storage' || Boolean(v?.sideStorage))) return;
+      pushIfValid(v?.imageData);
+    });
 
     if (extras.length > 0) {
       setGalleryImages((prev) => Array.from(new Set([...prev, ...extras])));
@@ -459,7 +464,10 @@ export function ShowroomQrDetailPage({
     return list;
   }, [dimensions, finishColor, floorZone, productCategory, catalogProduct]);
 
-  const variants = catalogProduct?.variants || [];
+  const isSimpleTableStyle = matchesTableStyleFilter(catalogProduct, 'Simple');
+  const variants = (catalogProduct?.variants || []).filter(
+    (v) => v && !(isSimpleTableStyle && (v.variantType === 'side_storage' || Boolean(v.sideStorage)))
+  );
 
   // Primary Action: Complete Stocking (verifies availability for current week, +0 qty added)
   const handleCompleteStocking = async (e?: React.FormEvent) => {

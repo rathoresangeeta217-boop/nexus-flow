@@ -36,7 +36,8 @@ import {
   parsePriceNumber,
   resolveVariantPriceMode,
   loadProductMediaFromFirestore,
-  subscribeToProducts
+  subscribeToProducts,
+  matchesTableStyleFilter
 } from '../lib/products';
 import {
   CustomizedProject,
@@ -195,6 +196,7 @@ const CATEGORY_META: Record<
       { key: 'baseType', label: 'Understructure / Base', type: 'select', options: ['CRCA Metal Powder-Coated Frame', 'Wooden Gable End Legs', 'Pedestal + Side Runner'] },
       { key: 'powerBox', label: 'Flip / Power Box', type: 'select', options: ['None', 'Single Flip Box', 'Dual Pop-Up Power Box'] },
       { key: 'credenza', label: 'Side Return / Credenza', type: 'select', options: ['None', 'Included (Side Storage Return)'] },
+      { key: 'sideUnitPosition', label: 'Side Unit (Seating Position)', type: 'select', options: ['Right Side', 'Left Side'] },
       { key: 'color', label: 'Finish / Color', type: 'select', options: ['Classic Walnut', 'Natural Teak', 'Frosty White', 'Charcoal Black'] }
     ]
   }
@@ -1169,7 +1171,10 @@ export function CreateQuotationModal({
   const selectedFullProductForDraft = draftProductId
     ? effectiveProducts.find((p) => p.id === draftProductId || p.docId === draftProductId) || null
     : null;
-  const draftProductVariants = (selectedFullProductForDraft?.variants || []).filter(Boolean);
+  const isDraftSimpleTable = matchesTableStyleFilter(selectedFullProductForDraft, 'Simple');
+  const draftProductVariants = (selectedFullProductForDraft?.variants || []).filter(
+    (v) => v && !(isDraftSimpleTable && (v.variantType === 'side_storage' || Boolean(v.sideStorage)))
+  );
 
   const activeCategoryMeta = CATEGORY_META[draftCategory];
 

@@ -29,6 +29,7 @@ import { WorkstationTechnicalInfographicModal } from '../components/WorkstationT
 import { CreateQuotationModal, QuotationCheckoutCartItem } from '../components/CreateQuotationModal';
 import { CollectionTab } from './CollectionTab';
 import { CataloguesSection } from '../components/CataloguesSection';
+import { ProductDetailsInfoSection } from '../components/ProductDetailsInfoSection';
 
 export interface StorefrontCartItem {
   id: string;
@@ -116,6 +117,7 @@ export function StorefrontTab({
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [selectedSizeVariantId, setSelectedSizeVariantId] = useState<string | null>(null);
   const [selectedSideStorageVariantId, setSelectedSideStorageVariantId] = useState<string | null>(null);
+  const [selectedSideUnitPosition, setSelectedSideUnitPosition] = useState<'Left Side' | 'Right Side'>('Right Side');
   const [selectedElectricVariantId, setSelectedElectricVariantId] = useState<string | null>(null);
   const [selectedColorVariantId, setSelectedColorVariantId] = useState<string | null>(null);
   const [selectedCustomVariantIds, setSelectedCustomVariantIds] = useState<Record<string, string>>({});
@@ -125,7 +127,7 @@ export function StorefrontTab({
   const [activeImageSrc, setActiveImageSrc] = useState<string | null>(null);
   const [selectedProductCloudMedia, setSelectedProductCloudMedia] = useState<LoadedProductMedia | null>(null);
   const [currentWorkstationSetup, setCurrentWorkstationSetup] = useState<any>(null);
-  const [visualizerView, setVisualizerView] = useState<'3d' | 'photo'>('3d');
+  const [visualizerView, setVisualizerView] = useState<'3d' | 'photo'>('photo');
   const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
   const [isInfographicOpen, setIsInfographicOpen] = useState(false);
   const [storeMiddlePartition, setStoreMiddlePartition] = useState<'Included' | 'None'>('Included');
@@ -163,9 +165,19 @@ export function StorefrontTab({
   const canManageStorefront = Boolean(user && profile?.isActive && isStaffOrAdmin && isAdminSession);
 
   const handleCaptureSnapshotPicture = () => {
-    // If in 3D mode, export current WebGL canvas as a crisp high-resolution PNG
+    const isCurrentWorkstation = Boolean(
+      selectedProduct &&
+      !selectedProduct.customizedProjectId &&
+      (
+        isCategoryMatch(selectedProduct.category, 'Workstation') ||
+        (selectedProduct.name || '').toLowerCase().includes('workstation') ||
+        (selectedProduct.name || '').toLowerCase().includes('alfa') ||
+        (selectedProduct.name || '').toLowerCase().includes('alpha')
+      )
+    );
+    // If in 3D mode on a workstation, export current WebGL canvas as a crisp high-resolution PNG
     const canvas = document.querySelector('canvas') as HTMLCanvasElement | null;
-    if (canvas && visualizerView === '3d') {
+    if (canvas && isCurrentWorkstation && visualizerView === '3d') {
       try {
         const dataUrl = canvas.toDataURL('image/png', 1.0);
         const link = document.createElement('a');
@@ -726,11 +738,20 @@ export function StorefrontTab({
       setLastSelectedVariantId(null);
       setLastImageVariantId(null);
       setSelectedProductCloudMedia(null);
+      setIsPhotoFullscreen(false);
     }
 
     if (selectedProduct) {
       if (isDifferentProduct) {
-        setVisualizerView(selectedProduct.customizedProjectId ? 'photo' : '3d');
+        const isProdWorkstation =
+          !selectedProduct.customizedProjectId &&
+          (
+            isCategoryMatch(selectedProduct.category, 'Workstation') ||
+            (selectedProduct.name || '').toLowerCase().includes('workstation') ||
+            (selectedProduct.name || '').toLowerCase().includes('alfa') ||
+            (selectedProduct.name || '').toLowerCase().includes('alpha')
+          );
+        setVisualizerView(isProdWorkstation ? '3d' : 'photo');
       }
       const prodDocId = selectedProduct.docId || selectedProduct.id;
       const immediateProductFallback =
@@ -770,6 +791,7 @@ export function StorefrontTab({
         if (isDifferentProduct) {
           setSelectedSizeVariantId(firstSize ? firstSize.id : null);
           setSelectedSideStorageVariantId(firstStorage ? firstStorage.id : null);
+          setSelectedSideUnitPosition('Right Side');
           setSelectedElectricVariantId(firstElectric ? firstElectric.id : null);
           setSelectedColorVariantId(firstColor ? firstColor.id : null);
           setSelectedCustomVariantIds(initialCustomMap);
@@ -1433,8 +1455,11 @@ export function StorefrontTab({
                   return list;
                 })();
 
+                const isSimpleTableStyle = matchesTableStyleFilter(selectedProduct, 'Simple');
                 const activeSizeVar = sizeVariants.find(v => v.id === selectedSizeVariantId) || sizeVariants[0];
-                const activeStorageVar = sideStorageVariants.find(v => v.id === selectedSideStorageVariantId);
+                const activeStorageVar = isSimpleTableStyle
+                  ? undefined
+                  : sideStorageVariants.find(v => v.id === selectedSideStorageVariantId);
                 const activeElectricVar = electricVariants.find(v => v.id === selectedElectricVariantId);
                 const activeColorVar = colorVariants.find(v => v.id === selectedColorVariantId);
 
@@ -1545,11 +1570,12 @@ export function StorefrontTab({
                   currentPrice = resolvedBase + addonTotal;
                 }
 
-                const activeReturnStorageSize =
-                  activeSizeVar?.returnStorageSize ||
-                  (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
-                    ? getExecutiveTableReturnStorageSize(activeSizeVar?.size || activeSizeVar?.name)
-                    : null);
+                const activeReturnStorageSize = !isSimpleTableStyle
+                  ? activeSizeVar?.returnStorageSize ||
+                    (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
+                      ? getExecutiveTableReturnStorageSize(activeSizeVar?.size || activeSizeVar?.name)
+                      : null)
+                  : null;
 
                 const summaryParts: string[] = [];
                 if (activeSizeVar) summaryParts.push(`Size: ${activeSizeVar.size || activeSizeVar.name}`);
@@ -1558,6 +1584,9 @@ export function StorefrontTab({
                   summaryParts.push(
                     `${isSelectedExecutiveTable ? 'Return Storage Model' : 'Storage'}: ${activeStorageVar.sideStorage || activeStorageVar.name}`
                   );
+                  if (isSelectedExecutiveTable || matchesTableStyleFilter(selectedProduct, 'L-Shape')) {
+                    summaryParts.push(`Side Unit (Seating Position): ${selectedSideUnitPosition}`);
+                  }
                 }
                 if (activeElectricVar) summaryParts.push(`Electric: ${activeElectricVar.electricOption || activeElectricVar.name}`);
                 if (activeColorVar) {
@@ -1599,15 +1628,18 @@ export function StorefrontTab({
                   selectedProduct.images?.[0] ||
                   selectedProduct.thumbnailData ||
                   undefined;
+                const isPreviewingStorageImage = Boolean(
+                  lastImageVariantId && sideStorageVariants.some((v) => v.id === lastImageVariantId)
+                );
                 const resolvedCurrentImageSrc =
                   restoredSelectedHd ||
-                  activeImageSrc ||
+                  (isSimpleTableStyle && isPreviewingStorageImage ? undefined : activeImageSrc) ||
                   (imageVariant && imageVariant.variantType !== 'side_storage'
                     ? imageVariant.imageData || (imageVariant.id ? selectedProductCloudMedia?.variantImages?.[imageVariant.id] : undefined)
                     : undefined) ||
                   tableHeroImageSrc;
                 const quotationDisplayImageSrc =
-                  isSelectedExecutiveTable && lastImageVariantId && activeStorageVar?.id === lastImageVariantId
+                  isSelectedExecutiveTable && isPreviewingStorageImage
                     ? tableHeroImageSrc || resolvedCurrentImageSrc
                     : resolvedCurrentImageSrc;
                 const quotationResolvedVariant: ProductVariant | null = imageVariant
@@ -1674,6 +1706,9 @@ export function StorefrontTab({
                         if (Array.isArray(selectedProduct.details?.images)) angleImages.push(...selectedProduct.details.images);
                         if (Array.isArray(selectedProduct.variants)) {
                           selectedProduct.variants.forEach(v => {
+                            if (isSimpleTableStyle && (v.variantType === 'side_storage' || Boolean(v.sideStorage))) {
+                              return;
+                            }
                             const vImg = v.imageData || selectedProductCloudMedia?.variantImages?.[v.id];
                             if (vImg && !angleImages.includes(vImg)) {
                               angleImages.push(vImg);
@@ -1978,14 +2013,16 @@ export function StorefrontTab({
                                     className="w-full max-w-[min(85vh,85vw)] aspect-square flex items-center justify-center p-4"
                                     onClick={e => e.stopPropagation()}
                                   >
-                                    {visualizerView === '3d' ? (
+                                    {isWorkstation && visualizerView === '3d' ? (
                                       <div className="w-full h-full bg-slate-900 rounded-2xl overflow-hidden shadow-2xl">
                                         <Workstation3DViewer setup={effectiveSetup} />
                                       </div>
+                                    ) : restoredSelectedHd && (!activeImageSrc || activeImageSrc === selectedProduct.productImageData || activeImageSrc === selectedProduct.thumbnailData || activeImageSrc === selectedProductCloudMedia?.primaryImage) ? (
+                                      <img src={restoredSelectedHd} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain rounded-xl shadow-2xl" />
                                     ) : activeImageSrc ? (
-                                      <img src={activeImageSrc} alt={selectedProduct.name} className="w-full h-full object-contain rounded-xl shadow-2xl" />
+                                      <img src={activeImageSrc} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain rounded-xl shadow-2xl" />
                                     ) : activeVariant?.imageData ? (
-                                      <img src={activeVariant.imageData} alt={activeVariant.name} className="w-full h-full object-contain rounded-xl shadow-2xl" />
+                                      <img src={activeVariant.imageData} alt={activeVariant.name} referrerPolicy="no-referrer" className="w-full h-full object-contain rounded-xl shadow-2xl" />
                                     ) : (
                                       <StorefrontProductImage 
                                         variantId={activeVariant?.id} 
@@ -2460,11 +2497,12 @@ export function StorefrontTab({
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 {sizeVariants.map(v => {
                                   const sizeLabel = v.size || v.name;
-                                  const returnSize =
-                                    v.returnStorageSize ||
-                                    (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
-                                      ? getExecutiveTableReturnStorageSize(sizeLabel)
-                                      : null);
+                                  const returnSize = !isSimpleTableStyle
+                                    ? v.returnStorageSize ||
+                                      (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
+                                        ? getExecutiveTableReturnStorageSize(sizeLabel)
+                                        : null)
+                                    : null;
                                   const isSelected = selectedSizeVariantId === v.id || (!selectedSizeVariantId && activeSizeVar?.id === v.id);
                                   const matrixSizePrice = isSelectedExecutiveTable
                                     ? resolveExecutiveTableMatrixPrice(
@@ -2524,7 +2562,7 @@ export function StorefrontTab({
                           )}
 
                           {/* 2. Return / Side Storage Option */}
-                          {sideStorageVariants.length > 0 && (() => {
+                          {!isSimpleTableStyle && sideStorageVariants.length > 0 && (() => {
                             const getStorageImg = (v: ProductVariant) =>
                               v.imageData || selectedProductCloudMedia?.variantImages?.[v.id] || '';
                             const hasStorageImages = sideStorageVariants.some((v) => Boolean(getStorageImg(v)));
@@ -2682,6 +2720,134 @@ export function StorefrontTab({
                             );
                           })()}
 
+                          {/* 2B. Side Unit (According to Seating Position) */}
+                          {!isSimpleTableStyle &&
+                            Boolean(activeStorageVar) &&
+                            (isSelectedExecutiveTable || matchesTableStyleFilter(selectedProduct, 'L-Shape')) && (
+                              <div className="mb-5">
+                                <div className="mb-2.5">
+                                  <p className="text-[13px] text-slate-900 font-bold leading-snug">
+                                    Side Unit (According to Seating Position){' '}
+                                    <span className="text-rose-500">*</span>
+                                  </p>
+                                  <p className="text-[13px] font-medium text-slate-700 mt-0.5">
+                                    {selectedSideUnitPosition}
+                                  </p>
+                                </div>
+                                <div className="flex items-start gap-3 flex-wrap">
+                                  {(['Left Side', 'Right Side'] as const).map((pos) => {
+                                    const isSelected = selectedSideUnitPosition === pos;
+                                    const isLeft = pos === 'Left Side';
+                                    return (
+                                      <button
+                                        key={pos}
+                                        type="button"
+                                        onClick={() => setSelectedSideUnitPosition(pos)}
+                                        aria-pressed={isSelected}
+                                        title={`${pos} (Return unit on your ${isLeft ? 'left' : 'right'} while seated)`}
+                                        className="group flex flex-col items-center gap-1.5 cursor-pointer focus:outline-none"
+                                      >
+                                        <div
+                                          className={`w-24 h-24 sm:w-28 sm:h-28 rounded-md bg-white p-2 flex items-center justify-center transition-all ${
+                                            isSelected
+                                              ? 'border-2 border-[#6B4226] ring-1 ring-[#6B4226]/20 shadow-xs'
+                                              : 'border border-slate-200 hover:border-slate-400'
+                                          }`}
+                                        >
+                                          <svg
+                                            viewBox="0 0 120 110"
+                                            className="w-full h-full"
+                                            aria-hidden="true"
+                                          >
+                                            {/* Main horizontal desk top */}
+                                            <rect
+                                              x="10"
+                                              y="18"
+                                              width="100"
+                                              height="30"
+                                              rx="1.5"
+                                              fill="#826D5E"
+                                            />
+                                            {/* Dark charcoal desk pad / front inlay */}
+                                            <rect
+                                              x={isLeft ? 38 : 10}
+                                              y="30"
+                                              width="72"
+                                              height="18"
+                                              fill="#2F3337"
+                                            />
+                                            {/* Side return storage unit (Left or Right from seated view) */}
+                                            <rect
+                                              x={isLeft ? 10 : 82}
+                                              y="48"
+                                              width="28"
+                                              height="46"
+                                              rx="1.5"
+                                              fill="#745F51"
+                                            />
+                                            <rect
+                                              x={isLeft ? 12 : 84}
+                                              y="50"
+                                              width="24"
+                                              height="42"
+                                              fill="#8D7768"
+                                              opacity="0.55"
+                                            />
+                                            {/* Desk wire grommet on top of return */}
+                                            <rect
+                                              x={isLeft ? 21 : 94}
+                                              y="27"
+                                              width="5"
+                                              height="9"
+                                              rx="1"
+                                              fill="#E2E8F0"
+                                            />
+                                            {/* Circular cable port on main desk */}
+                                            <circle
+                                              cx={isLeft ? 85 : 35}
+                                              cy="39"
+                                              r="2.2"
+                                              fill="#F1F5F9"
+                                            />
+                                            {/* Keyboard / laptop pad facing chair */}
+                                            <rect
+                                              x={isLeft ? 54 : 50}
+                                              y="37"
+                                              width="16"
+                                              height="10"
+                                              rx="1.5"
+                                              fill="#1E293B"
+                                              stroke="#CBD5E1"
+                                              strokeWidth="1.2"
+                                            />
+                                            {/* Office chair facing desk */}
+                                            <g transform={`translate(${isLeft ? 62 : 58}, 74)`}>
+                                              {/* Armrests */}
+                                              <rect x="-12" y="-7" width="3" height="12" rx="1.5" fill="#18181B" />
+                                              <rect x="9" y="-7" width="3" height="12" rx="1.5" fill="#18181B" />
+                                              {/* Seat cushion */}
+                                              <rect x="-9" y="-9" width="18" height="15" rx="3.5" fill="#27272A" />
+                                              {/* Backrest (on user side) */}
+                                              <rect x="-10" y="5" width="20" height="5.5" rx="2.5" fill="#09090B" />
+                                              {/* Headrest / center support */}
+                                              <rect x="-5" y="9" width="10" height="3" rx="1.5" fill="#3F3F46" />
+                                            </g>
+                                          </svg>
+                                        </div>
+                                        <span
+                                          className={`text-[11px] font-semibold leading-none ${
+                                            isSelected ? 'text-slate-900' : 'text-slate-500 group-hover:text-slate-800'
+                                          }`}
+                                        >
+                                          {pos}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
                           {/* 3. Electric & Cabling */}
                           {electricVariants.length > 0 && (
                             <div className="mb-4">
@@ -2744,6 +2910,7 @@ export function StorefrontTab({
                       {/* Action Buttons */}
                       <div className="mt-auto pt-2">
                         <button 
+                          data-add-to-quote-btn="true"
                           onClick={() => addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, quotationDisplayImageSrc, selectedVariantIds)}
                           className="w-full h-12 px-4 rounded-xl bg-[#1A2024] text-white font-semibold hover:bg-black transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
                         >
@@ -2780,31 +2947,44 @@ export function StorefrontTab({
               })()}
             </div>
 
-            {/* Structured Product Specifications Section */}
-            {(() => {
-              const specs = (selectedProduct.specifications || selectedProduct.details?.specifications || [])
-                .filter(s => s && (s.label?.trim() || s.value?.trim()));
-              if (specs.length === 0) return null;
-              return (
-                <section className="mt-12 pt-8 border-t border-slate-200/80">
-                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 mb-6">
-                    Specifications
-                  </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-16 gap-y-6 max-w-4xl">
-                    {specs.map((spec, sIdx) => (
-                      <div key={sIdx} className="min-w-0">
-                        <div className="text-xs sm:text-[13px] text-slate-500 font-normal mb-1">
-                          {spec.label || 'Specification'}
-                        </div>
-                        <div className="text-sm sm:text-base font-bold text-slate-900">
-                          {spec.value || '-'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              );
-            })()}
+            {/* Comprehensive Tabbed Product Information, Reviews, Why SRK Modular, Customization & FAQ */}
+            <ProductDetailsInfoSection
+              product={selectedProduct}
+              selectedSizeVariantId={selectedSizeVariantId}
+              selectedSideStorageVariantId={selectedSideStorageVariantId}
+              selectedColorVariantId={selectedColorVariantId}
+              selectedElectricVariantId={selectedElectricVariantId}
+              selectedCustomVariantIds={selectedCustomVariantIds}
+              selectedSideUnitPosition={selectedSideUnitPosition}
+              workstationSetup={currentWorkstationSetup}
+              displayImageSrc={
+                resolveRestoredHdImage(
+                  selectedProduct.name,
+                  selectedProduct.specification || selectedProduct.details?.specification
+                ) ||
+                activeImageSrc ||
+                selectedProductCloudMedia?.primaryImage ||
+                selectedProduct.productImageData ||
+                selectedProduct.details?.productImageData ||
+                selectedProduct.images?.[0] ||
+                selectedProduct.thumbnailData ||
+                null
+              }
+              fallbackImage={
+                <StorefrontProductImage
+                  productId={selectedProduct.docId || selectedProduct.id}
+                  docId={selectedProduct.docId}
+                  customSrc={selectedProduct.productImageData || selectedProduct.images?.[0] || selectedProduct.thumbnailData}
+                  productName={selectedProduct.name}
+                  className="w-full h-full object-contain"
+                />
+              }
+              onImageClick={() => setIsPhotoFullscreen(true)}
+              onAddToQuote={() => {
+                const btn = document.querySelector('[data-add-to-quote-btn="true"]') as HTMLButtonElement | null;
+                if (btn) btn.click();
+              }}
+            />
 
           </div>
         ) : selectedCategory === 'Collection' ? (

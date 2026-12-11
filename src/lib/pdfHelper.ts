@@ -16,6 +16,177 @@ const addPageBorder = (doc: any) => {
   }
 };
 
+export interface PreparedPdfImage {
+  dataUrl: string;
+  format: 'JPEG' | 'PNG' | 'WEBP';
+  width: number;
+  height: number;
+}
+
+const detectPdfImageFormat = (dataUrl: string): 'JPEG' | 'PNG' | 'WEBP' => {
+  if (dataUrl.includes('image/png')) return 'PNG';
+  if (dataUrl.includes('image/webp')) return 'WEBP';
+  return 'JPEG';
+};
+
+export const preparePdfCellImage = async (src: string): Promise<PreparedPdfImage | null> => {
+  if (!src || typeof document === 'undefined') return null;
+
+  let workingSrc = src.trim();
+  if (!workingSrc) return null;
+
+  // Convert local asset paths or CORS-allowed remote URLs into a data URL first so canvas readback never taints
+  if (!workingSrc.startsWith('data:image')) {
+    try {
+      const resp = await fetch(workingSrc);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        workingSrc = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () =>
+            typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Invalid data URL'));
+          reader.onerror = () => reject(new Error('FileReader error'));
+          reader.readAsDataURL(blob);
+        });
+      }
+    } catch {
+      // Fall back to direct Image load below
+    }
+  }
+
+  const loadImg = (url: string, useCors: boolean) =>
+    new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      if (useCors) img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+
+  const img = (await loadImg(workingSrc, !workingSrc.startsWith('data:image'))) || null;
+  if (!img || !img.naturalWidth || !img.naturalHeight) {
+    if (workingSrc.startsWith('data:image')) {
+      return { dataUrl: workingSrc, format: detectPdfImageFormat(workingSrc), width: 1, height: 1 };
+    }
+    return null;
+  }
+
+  try {
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const scanCanvas = document.createElement('canvas');
+    scanCanvas.width = w;
+    scanCanvas.height = h;
+    const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+    if (!scanCtx) {
+      return workingSrc.startsWith('data:image')
+        ? { dataUrl: workingSrc, format: detectPdfImageFormat(workingSrc), width: img.naturalWidth, height: img.naturalHeight }
+        : null;
+    }
+
+    scanCtx.fillStyle = '#ffffff';
+    scanCtx.fillRect(0, 0, w, h);
+    scanCtx.drawImage(img, 0, 0, w, h);
+
+    let cropX = 0;
+    let cropY = 0;
+    let cropW = w;
+    let cropH = h;
+
+    try {
+      const { data } = scanCtx.getImageData(0, 0, w, h);
+      const isBgPixel = (idx: number) => {
+        const a = data[idx + 3];
+        if (a <= 15) return true;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        return r >= 245 && g >= 245 && b >= 245;
+      };
+
+      const isRowUniform = (y: number) => {
+        let nonBg = 0;
+        const maxAllowed = Math.floor(w * 0.02);
+        for (let x = 0; x < w; x++) {
+          if (!isBgPixel((y * w + x) * 4)) {
+            nonBg++;
+            if (nonBg > maxAllowed) return false;
+          }
+        }
+        return true;
+      };
+
+      const isColUniform = (x: number, yStart: number, yEnd: number) => {
+        let nonBg = 0;
+        const span = Math.max(1, yEnd - yStart + 1);
+        const maxAllowed = Math.floor(span * 0.02);
+        for (let y = yStart; y <= yEnd; y++) {
+          if (!isBgPixel((y * w + x) * 4)) {
+            nonBg++;
+            if (nonBg > maxAllowed) return false;
+          }
+        }
+        return true;
+      };
+
+      let top = 0;
+      while (top < h - 1 && isRowUniform(top)) top++;
+      let bottom = h - 1;
+      while (bottom > top && isRowUniform(bottom)) bottom--;
+      let left = 0;
+      while (left < w - 1 && isColUniform(left, top, bottom)) left++;
+      let right = w - 1;
+      while (right > left && isColUniform(right, top, bottom)) right--;
+
+      const pad = Math.max(2, Math.round(Math.min(w, h) * 0.01));
+      top = Math.max(0, top - pad);
+      bottom = Math.min(h - 1, bottom + pad);
+      left = Math.max(0, left - pad);
+      right = Math.min(w - 1, right + pad);
+
+      const candW = right - left + 1;
+      const candH = bottom - top + 1;
+      if (candW >= 24 && candH >= 24 && candW * candH >= w * h * 0.15) {
+        cropX = left;
+        cropY = top;
+        cropW = candW;
+        cropH = candH;
+      }
+    } catch {
+      // Ignore pixel scan errors and keep full un-cropped dimensions
+    }
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = cropW;
+    outCanvas.height = cropH;
+    const outCtx = outCanvas.getContext('2d');
+    if (!outCtx) {
+      return workingSrc.startsWith('data:image')
+        ? { dataUrl: workingSrc, format: detectPdfImageFormat(workingSrc), width: img.naturalWidth, height: img.naturalHeight }
+        : null;
+    }
+
+    outCtx.fillStyle = '#ffffff';
+    outCtx.fillRect(0, 0, cropW, cropH);
+    outCtx.drawImage(scanCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+
+    const outDataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
+    return {
+      dataUrl: outDataUrl,
+      format: 'JPEG',
+      width: cropW,
+      height: cropH
+    };
+  } catch {
+    return workingSrc.startsWith('data:image')
+      ? { dataUrl: workingSrc, format: detectPdfImageFormat(workingSrc), width: img.naturalWidth, height: img.naturalHeight }
+      : null;
+  }
+};
+
 export const addSignatureToPDF = async (doc: any, x: number, y: number) => {
   try {
     const response = await fetch('/signature.png');
@@ -1071,15 +1242,17 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     logoBase64 = null;
   }
 
-  const images: Record<number, string> = {};
+  const images: Record<number, PreparedPdfImage> = {};
   for (let i = 0; i < quote.items.length; i++) {
     const item = quote.items[i];
     if (item.imageSrc) {
-      images[i] = item.imageSrc;
+      const prepared = await preparePdfCellImage(item.imageSrc);
+      if (prepared) images[i] = prepared;
       continue;
     }
     if (item.selectedVariant?.imageData) {
-      images[i] = item.selectedVariant.imageData;
+      const prepared = await preparePdfCellImage(item.selectedVariant.imageData);
+      if (prepared) images[i] = prepared;
       continue;
     }
 
@@ -1157,7 +1330,8 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
       }
 
       if (resolvedImg) {
-        images[i] = resolvedImg;
+        const prepared = await preparePdfCellImage(resolvedImg);
+        if (prepared) images[i] = prepared;
       }
     } catch (e) {
       console.error('Could not fetch quotation item image', e);
@@ -1295,7 +1469,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     my += 4.5;
   });
 
-  // 4. Items Table (186mm exact total width: 9 + 20 + 80 + 12 + 26 + 12 + 27 = 186mm)
+  // 4. Items Table (186mm exact total width: 8 + 34 + 72 + 11 + 25 + 10 + 26 = 186mm)
   interface ParsedSpecLine {
     label?: string;
     value: string;
@@ -1315,7 +1489,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     minCellHeight: number;
   }
 
-  const productColTextW = 73.6; // 80mm col width minus horizontal padding (3.2mm each side)
+  const productColTextW = 65.6; // 72mm col width minus horizontal padding (3.2mm each side)
   const bulletIndent = 3.2;
 
   const parseRawSpecs = (rawInput: string): ParsedSpecLine[] => {
@@ -1485,7 +1659,8 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     }
 
     const contentHeight = lastBaseline + 0.9;
-    const minCellHeight = Math.max(18, Math.ceil(contentHeight + 6));
+    const baseMinRowH = images[index] ? 28 : 18;
+    const minCellHeight = Math.max(baseMinRowH, Math.ceil(contentHeight + 6));
 
     preparedProductCells.push({
       titleLines,
@@ -1537,15 +1712,15 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     alternateRowStyles: {
       fillColor: [250, 251, 252]
     },
-    bodyStyles: { minCellHeight: 18 },
+    bodyStyles: { minCellHeight: Object.keys(images).length > 0 ? 28 : 18 },
     columnStyles: {
-      0: { cellWidth: 9, halign: 'center' },
-      1: { cellWidth: 20, halign: 'center' },
-      2: { cellWidth: 80, halign: 'left', cellPadding: { top: 3, right: 3.2, bottom: 3, left: 3.2 } },
-      3: { cellWidth: 12, halign: 'center' },
-      4: { cellWidth: 26, halign: 'right' },
-      5: { cellWidth: 12, halign: 'center' },
-      6: { cellWidth: 27, halign: 'right', fontStyle: 'bold' }
+      0: { cellWidth: 8, halign: 'center' },
+      1: { cellWidth: 34, halign: 'center' },
+      2: { cellWidth: 72, halign: 'left', cellPadding: { top: 3, right: 3.2, bottom: 3, left: 3.2 } },
+      3: { cellWidth: 11, halign: 'center' },
+      4: { cellWidth: 25, halign: 'right' },
+      5: { cellWidth: 10, halign: 'center' },
+      6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' }
     },
     didParseCell: (data) => {
       if (data.section === 'body' && data.column.index === 2) {
@@ -1558,16 +1733,20 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     },
     didDrawCell: (data) => {
       if (data.section === 'body' && data.column.index === 1) {
-        const imgData = images[data.row.index];
-        if (imgData && imgData.startsWith('data:image')) {
-          const imgSize = 14;
-          const x = data.cell.x + (data.cell.width - imgSize) / 2;
-          const y = data.cell.y + (data.cell.height - imgSize) / 2;
+        const preparedImg = images[data.row.index];
+        if (preparedImg && preparedImg.dataUrl) {
+          const pad = 1.2;
+          const availW = Math.max(6, data.cell.width - pad * 2);
+          const availH = Math.max(6, data.cell.height - pad * 2);
+          const natW = Math.max(1, preparedImg.width);
+          const natH = Math.max(1, preparedImg.height);
+          const scale = Math.min(availW / natW, availH / natH);
+          const drawW = natW * scale;
+          const drawH = natH * scale;
+          const x = data.cell.x + (data.cell.width - drawW) / 2;
+          const y = data.cell.y + (data.cell.height - drawH) / 2;
           try {
-            let format = 'JPEG';
-            if (imgData.includes('image/png')) format = 'PNG';
-            else if (imgData.includes('image/webp')) format = 'WEBP';
-            doc.addImage(imgData, format, x, y, imgSize, imgSize);
+            doc.addImage(preparedImg.dataUrl, preparedImg.format, x, y, drawW, drawH, undefined, 'FAST');
           } catch (e) {
             console.error('Error drawing image in quotation cell', e);
           }

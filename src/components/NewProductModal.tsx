@@ -2219,14 +2219,16 @@ export function NewProductModal({
                               placeholder="Table Size (e.g. 1800 x 750 x 750)"
                               className="flex-1 min-w-[160px] px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                             />
-                            <input
-                              type="text"
-                              value={v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name) || ''}
-                              onChange={(e) => handleUpdateVariant(v.id, { returnStorageSize: e.target.value })}
-                              placeholder="Return Storage (e.g. 1800 x 450 x 650)"
-                              title="Return Storage Size"
-                              className="sm:w-44 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                            />
+                            {!tableStyles.includes('Simple') && (
+                              <input
+                                type="text"
+                                value={v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name) || ''}
+                                onChange={(e) => handleUpdateVariant(v.id, { returnStorageSize: e.target.value })}
+                                placeholder="Return Storage (e.g. 1800 x 450 x 650)"
+                                title="Return Storage Size"
+                                className="sm:w-44 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                              />
+                            )}
                             {/* Price */}
                             <div className="sm:w-32 relative">
                               <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
@@ -2286,7 +2288,7 @@ export function NewProductModal({
                               <table className="w-full text-left border-collapse min-w-[640px]">
                                 <thead>
                                   <tr className="bg-slate-100 text-[10px] font-bold text-slate-600 uppercase">
-                                    <th className="py-2 px-3">Size &amp; Return</th>
+                                    <th className="py-2 px-3">{tableStyles.includes('Simple') ? 'Size' : 'Size & Return'}</th>
                                     {EXECUTIVE_TABLE_STANDARD_MATERIALS.map(mat => (
                                       <th key={mat} className="py-2 px-2 text-center">{mat}</th>
                                     ))}
@@ -2295,7 +2297,7 @@ export function NewProductModal({
                                 <tbody className="divide-y divide-slate-100">
                                   {EXECUTIVE_TABLE_STANDARD_SIZES.map(sizeLabel => {
                                     const sKey = normalizeExecutiveSizeKey(sizeLabel);
-                                    const retSize = getExecutiveTableReturnStorageSize(sizeLabel);
+                                    const retSize = !tableStyles.includes('Simple') ? getExecutiveTableReturnStorageSize(sizeLabel) : null;
                                     return (
                                       <tr key={sizeLabel}>
                                         <td className="py-2 px-3">
@@ -2338,7 +2340,8 @@ export function NewProductModal({
                         )}
                       </div>
 
-                      {/* 3. RETURN / SIDE STORAGE OPTION */}
+                      {/* 3. RETURN / SIDE STORAGE OPTION (Hidden when table style is Simple) */}
+                      {!tableStyles.includes('Simple') && (
                       <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <h5 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
@@ -2432,6 +2435,7 @@ export function NewProductModal({
                           </div>
                         ))}
                       </div>
+                      )}
 
                       {/* 4. ELECTRIC OPTION */}
                       <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
