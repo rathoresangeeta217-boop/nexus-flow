@@ -36,6 +36,9 @@ interface BulkProductUploadModalProps {
   vendors: Vendor[];
   existingProducts: Product[];
   defaultCategory?: string;
+  customizedProjectId?: string;
+  projectContextName?: string;
+  onUploaded?: () => void;
 }
 
 type DuplicateMode = 'skip' | 'update' | 'add_new';
@@ -220,7 +223,10 @@ export function BulkProductUploadModal({
   isOpen,
   onClose,
   existingProducts,
-  defaultCategory = 'Ready to Ship'
+  defaultCategory = 'Ready to Ship',
+  customizedProjectId,
+  projectContextName,
+  onUploaded
 }: BulkProductUploadModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bulkImagesInputRef = useRef<HTMLInputElement | null>(null);
@@ -1029,10 +1035,7 @@ export function BulkProductUploadModal({
 
     setIsUploading(true);
     setSummary(null);
-
-    // Final duplicate check pass right before uploading (catches both catalog & same-sheet duplicates)
-    const toProcess = await annotateRowsWithDuplicates(selectedRows, existingImageIndex, duplicateMatchBy);
-    setUploadProgress({ current: 0, total: toProcess.length });
+    setUploadProgress({ current: 0, total: selectedRows.length });
 
     let added = 0;
     let updated = 0;
@@ -1040,98 +1043,118 @@ export function BulkProductUploadModal({
     let withImages = 0;
     const failed: { rowNumber: number; name: string; reason: string }[] = [];
 
-    const BATCH_SIZE = 3;
-    let completed = 0;
+    try {
+      // Skip redundant re-hashing when adding all rows as new; otherwise ensure duplicate flags are up to date
+      const toProcess =
+        duplicateMode === 'add_new'
+          ? selectedRows
+          : await annotateRowsWithDuplicates(selectedRows, existingImageIndex, duplicateMatchBy);
+      setUploadProgress({ current: 0, total: toProcess.length });
 
-    for (let i = 0; i < toProcess.length; i += BATCH_SIZE) {
-      const chunk = toProcess.slice(i, i + BATCH_SIZE);
+      const BATCH_SIZE = 5;
+      let completed = 0;
 
-      await Promise.all(
-        chunk.map(async (row) => {
-          try {
-            const isDuplicate = Boolean(row.duplicateReason || row.matchedExistingDocId);
-            if (isDuplicate && duplicateMode === 'skip') {
-              skipped += 1;
-              return;
-            }
-            // If update mode is selected and row is a duplicate of another row in the same sheet (no existing catalog doc), skip it
-            if (row.duplicateOfRowNumber && !row.matchedExistingDocId && duplicateMode === 'update') {
-              skipped += 1;
-              return;
-            }
+      for (let i = 0; i < toProcess.length; i += BATCH_SIZE) {
+        const chunk = toProcess.slice(i, i + BATCH_SIZE);
 
-            const validImages = row.images.filter(Boolean);
-            const primaryImage = validImages[0] || undefined;
-            const qtyClean = row.qty.trim();
-            const qtyNum = parseInt(qtyClean.replace(/[^0-9]/g, ''), 10);
-            const specifications: ProductSpecification[] = qtyClean
-              ? [{ label: 'Qty', value: qtyClean }]
-              : [];
+        await Promise.all(
+          chunk.map(async (row) => {
+            try {
+              const isDuplicate = Boolean(row.duplicateReason || row.matchedExistingDocId);
+              if (isDuplicate && duplicateMode === 'skip') {
+                skipped += 1;
+                return;
+              }
+              // If update mode is selected and row is a duplicate of another row in the same sheet (no existing catalog doc), skip it
+              if (row.duplicateOfRowNumber && !row.matchedExistingDocId && duplicateMode === 'update') {
+                skipped += 1;
+                return;
+              }
 
-            const productPayload: any = {
-              name: row.item,
-              productName: row.item,
-              category: resolvedTargetCategory,
-              price: '0',
-              vendorId: '',
-              vendorName: '',
-              description: row.description,
-              specification: row.description,
-              specifications,
-              ...(Number.isFinite(qtyNum) ? { qty: qtyNum } : {}),
-              ...(qtyClean ? { quantity: qtyClean } : {}),
-              variants: [],
-              hasVariants: false,
-              ...(row.imageFingerprint?.dHash ? { imageHash: row.imageFingerprint.dHash } : {}),
-              ...(primaryImage
-                ? {
-                    productImageName: `${row.item.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.jpg`,
-                    productImageData: primaryImage,
-                    images: validImages
-                  }
-                : {}),
-              details: {
+              const validImages = row.images.filter(Boolean);
+              const primaryImage = validImages[0] || undefined;
+              const qtyClean = row.qty.trim();
+              const qtyNum = parseInt(qtyClean.replace(/[^0-9]/g, ''), 10);
+              const specifications: ProductSpecification[] = qtyClean
+                ? [{ label: 'Qty', value: qtyClean }]
+                : [];
+
+              const productPayload: any = {
+                name: row.item,
                 productName: row.item,
                 category: resolvedTargetCategory,
-                totalUnitPrice: '0',
-                perUnitPrice: '',
-                measuringMetric: 'pcs',
-                details: row.description,
+                price: '0',
+                vendorId: '',
+                vendorName: '',
                 description: row.description,
                 specification: row.description,
                 specifications,
-                ...(qtyClean ? { qty: qtyClean } : {}),
-                vendorId: '',
-                vendorName: '',
-                ...(validImages.length > 0 ? { images: validImages } : {})
+                ...(Number.isFinite(qtyNum) ? { qty: qtyNum } : {}),
+                ...(qtyClean ? { quantity: qtyClean } : {}),
+                variants: [],
+                hasVariants: false,
+                ...(customizedProjectId ? { customizedProjectId, customizedProjectName: projectContextName || 'Customized Project' } : {}),
+                ...(row.imageFingerprint?.dHash ? { imageHash: row.imageFingerprint.dHash } : {}),
+                ...(primaryImage
+                  ? {
+                      productImageName: `${row.item.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.jpg`,
+                      productImageData: primaryImage,
+                      images: validImages
+                    }
+                  : {}),
+                details: {
+                  productName: row.item,
+                  category: resolvedTargetCategory,
+                  totalUnitPrice: '0',
+                  perUnitPrice: '',
+                  measuringMetric: 'pcs',
+                  details: row.description,
+                  description: row.description,
+                  specification: row.description,
+                  specifications,
+                  ...(qtyClean ? { qty: qtyClean } : {}),
+                  vendorId: '',
+                  vendorName: '',
+                  ...(validImages.length > 0 ? { images: validImages } : {})
+                }
+              };
+
+              if (row.matchedExistingDocId && duplicateMode === 'update') {
+                await updateProductData(row.matchedExistingDocId, productPayload);
+                updated += 1;
+                if (validImages.length > 0) withImages += 1;
+              } else {
+                await saveProduct(productPayload);
+                added += 1;
+                if (validImages.length > 0) withImages += 1;
               }
-            };
-
-            if (row.matchedExistingDocId && duplicateMode === 'update') {
-              await updateProductData(row.matchedExistingDocId, productPayload);
-              updated += 1;
-              if (validImages.length > 0) withImages += 1;
-            } else {
-              await saveProduct(productPayload);
-              added += 1;
-              if (validImages.length > 0) withImages += 1;
+            } catch (err: any) {
+              failed.push({
+                rowNumber: row.rowNumber,
+                name: row.item,
+                reason: err?.message || 'Failed to save product'
+              });
+            } finally {
+              completed += 1;
+              setUploadProgress({ current: completed, total: toProcess.length });
             }
-          } catch (err: any) {
-            failed.push({
-              rowNumber: row.rowNumber,
-              name: row.item,
-              reason: err?.message || 'Failed to save product'
-            });
-          } finally {
-            completed += 1;
-            setUploadProgress({ current: completed, total: toProcess.length });
-          }
-        })
-      );
-    }
+          })
+        );
+      }
 
-    setSummary({ added, updated, skipped, withImages, failed });
-    setIsUploading(false);
+      if (added > 0 || updated > 0) {
+        onUploaded?.();
+      }
+    } catch (outerErr: any) {
+      failed.push({
+        rowNumber: 0,
+        name: 'Bulk Upload',
+        reason: outerErr?.message || 'Unexpected upload error'
+      });
+    } finally {
+      setSummary({ added, updated, skipped, withImages, failed });
+      setIsUploading(false);
+    }
   };
 
   return (

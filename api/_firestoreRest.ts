@@ -1,7 +1,33 @@
-import firebaseConfig from '../firebase-applet-config.json';
+import fs from 'node:fs';
+import path from 'node:path';
 
-const FIRESTORE_PROJECT_ID = firebaseConfig.projectId;
-const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
+function loadFirestoreIdentifiers(): { projectId: string; databaseId: string } {
+  let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
+  let databaseId =
+    process.env.FIREBASE_DATABASE_ID ||
+    'ai-studio-nexusflowenterpr-71986131-a5cc-4eb8-8637-e19c6c912d2c';
+
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+        projectId = parsed.projectId.trim();
+      }
+      if (typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
+        databaseId = parsed.firestoreDatabaseId.trim();
+      }
+    }
+  } catch {
+    // Use fallback identifiers if config file is not bundled in cwd
+  }
+
+  return { projectId, databaseId };
+}
+
+const { projectId: FIRESTORE_PROJECT_ID, databaseId: FIRESTORE_DATABASE_ID } =
+  loadFirestoreIdentifiers();
+
 const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
   FIRESTORE_PROJECT_ID
 )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents`;
@@ -54,7 +80,6 @@ function decodeFirestoreDocument(docObj: any): Record<string, any> | null {
   };
 }
 
-// Warm-instance in-memory caches to protect against quota spikes & repeated requests
 interface WarmCache<T> {
   data: T;
   fetchedAt: number;
@@ -64,9 +89,9 @@ let catalogWarmCache: WarmCache<any[]> | null = null;
 let bannerWarmCache: WarmCache<string | null> | null = null;
 const mediaWarmCache = new Map<string, WarmCache<any>>();
 
-const CATALOG_WARM_TTL_MS = 5 * 60 * 1000; // 5 minutes per server instance
-const MEDIA_WARM_TTL_MS = 15 * 60 * 1000; // 15 minutes per server instance
-const BANNER_WARM_TTL_MS = 15 * 60 * 1000; // 15 minutes per server instance
+const CATALOG_WARM_TTL_MS = 5 * 60 * 1000;
+const MEDIA_WARM_TTL_MS = 15 * 60 * 1000;
+const BANNER_WARM_TTL_MS = 15 * 60 * 1000;
 
 function toMillis(val: any): number {
   if (!val) return 0;
@@ -94,7 +119,7 @@ export async function fetchCatalogFromFirestoreRest(force = false): Promise<{
   try {
     const collected: any[] = [];
     let pageToken: string | undefined;
-    const maxPages = 3; // Up to 300 products
+    const maxPages = 3;
 
     for (let page = 0; page < maxPages; page++) {
       const url = new URL(`${FIRESTORE_BASE_URL}/products`);
@@ -231,7 +256,6 @@ export async function fetchProductMediaFromFirestoreRest(productId: string): Pro
       variantImages,
     };
 
-    // Cap warm map size to prevent unbounded memory growth
     if (mediaWarmCache.size > 120) {
       const oldestKey = mediaWarmCache.keys().next().value;
       if (oldestKey) mediaWarmCache.delete(oldestKey);

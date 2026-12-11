@@ -35,14 +35,17 @@ import {
   upsertShowroomStockItem,
   recordShowroomScan,
   SHOWROOM_FLOOR_ZONES,
-  renderQrLabelPngDataUrl
+  renderQrLabelPngDataUrl,
+  extractProductIdFromShowroomRecord,
+  findMatchingStockOrCatalogForQr
 } from '../lib/showroom';
 import {
   Product,
   loadProductMediaFromFirestore,
-  parsePriceNumber
+  parsePriceNumber,
+  isLikelyValidImageSrc
 } from '../lib/products';
-import { getProductFile } from '../lib/fileStorage';
+import { getProductFile, getProductImages } from '../lib/fileStorage';
 
 interface ShowroomQrDetailPageProps {
   qrCode: string;
@@ -98,6 +101,7 @@ export function ShowroomQrDetailPage({
   const [catalogProduct, setCatalogProduct] = useState<Product | null>(null);
   const [unitScans, setUnitScans] = useState<ShowroomScanLog[]>([]);
   const [galleryImages, setGalleryImages] = useState<string[]>([]);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [qrDataUrl, setQrDataUrl] = useState('');
 
@@ -226,11 +230,14 @@ export function ShowroomQrDetailPage({
         setCatalogProduct(res.catalogProduct);
         setUnitScans(resolvedScans);
 
-        // Gather all available product images (immediate + lazy cloud media)
+        // Gather all valid available product images (immediate + lazy local & cloud media)
         const initialImgs: string[] = [];
         const addImg = (src?: string) => {
-          if (src && typeof src === 'string' && !initialImgs.includes(src)) {
-            initialImgs.push(src);
+          if (src && isLikelyValidImageSrc(src)) {
+            const clean = src.trim();
+            if (!initialImgs.includes(clean)) {
+              initialImgs.push(clean);
+            }
           }
         };
         addImg(res.catalogProduct?.productImageData);
@@ -238,17 +245,36 @@ export function ShowroomQrDetailPage({
         addImg(res.catalogProduct?.details?.productImageData);
         (res.catalogProduct?.images || []).forEach(addImg);
         (res.catalogProduct?.details?.images || []).forEach(addImg);
+        (res.catalogProduct?.variants || []).forEach((v) => addImg(v?.imageData));
         addImg(res.stockItem?.imageData);
         addImg(resolvedUnit?.imageData);
+        setFailedImages({});
         setGalleryImages(initialImgs);
 
-        const prodId =
-          resolvedUnit?.productId || res.stockItem?.productId || res.catalogProduct?.docId;
+        const prodId = extractProductIdFromShowroomRecord(
+          resolvedUnit,
+          res.stockItem,
+          res.catalogProduct
+        );
         if (prodId) {
+          const appendImages = (extras: Array<string | undefined>, prepend = false) => {
+            const validExtras = extras
+              .filter((u): u is string => Boolean(u && isLikelyValidImageSrc(u)))
+              .map((u) => u.trim());
+            if (validExtras.length === 0) return;
+            setGalleryImages((prev) => {
+              const merged = prepend ? [...validExtras, ...prev] : [...prev, ...validExtras];
+              return Array.from(new Set(merged));
+            });
+          };
+
           try {
-            const localImg = await getProductFile(prodId);
-            if (!cancelled && localImg) {
-              setGalleryImages((prev) => (prev.includes(localImg) ? prev : [localImg, ...prev]));
+            const [localImg, localGallery] = await Promise.all([
+              getProductFile(prodId).catch(() => undefined),
+              getProductImages(prodId).catch(() => [] as string[])
+            ]);
+            if (!cancelled) {
+              appendImages([localImg, ...(Array.isArray(localGallery) ? localGallery : [])], true);
             }
           } catch {
             // ignore local cache miss
@@ -256,20 +282,11 @@ export function ShowroomQrDetailPage({
           try {
             const cloudMedia = await loadProductMediaFromFirestore(prodId);
             if (!cancelled) {
-              const extra: string[] = [];
-              if (cloudMedia.primaryImage) extra.push(cloudMedia.primaryImage);
-              (cloudMedia.images || []).forEach((im) => {
-                if (im && !extra.includes(im)) extra.push(im);
-              });
-              if (extra.length > 0) {
-                setGalleryImages((prev) => {
-                  const merged = [...prev];
-                  extra.forEach((im) => {
-                    if (!merged.includes(im)) merged.push(im);
-                  });
-                  return merged;
-                });
-              }
+              appendImages([
+                cloudMedia.primaryImage,
+                ...(cloudMedia.images || []),
+                ...Object.values(cloudMedia.variantImages || {})
+              ]);
             }
           } catch {
             // ignore cloud media miss
@@ -288,6 +305,59 @@ export function ShowroomQrDetailPage({
       cancelled = true;
     };
   }, [qrCode, targetWeek, autoVerifyOnOpen]);
+
+  // If catalogProducts arrive asynchronously after initial mount, match and hydrate missing images
+  useEffect(() => {
+    if (!catalogProducts || catalogProducts.length === 0) return;
+    if (catalogProduct && galleryImages.length > 0) return;
+    const match = findMatchingStockOrCatalogForQr(qrCode, stockItems || [], catalogProducts);
+    const resolvedCat =
+      catalogProduct ||
+      match?.catalogProduct ||
+      (() => {
+        const pid = extractProductIdFromShowroomRecord(unit, stockItem, null);
+        return pid ? catalogProducts.find((p) => (p.docId || p.id) === pid) || null : null;
+      })();
+    if (!resolvedCat) return;
+    if (!catalogProduct) setCatalogProduct(resolvedCat);
+
+    const extras: string[] = [];
+    const pushIfValid = (src?: string) => {
+      if (src && isLikelyValidImageSrc(src)) {
+        const clean = src.trim();
+        if (!extras.includes(clean)) extras.push(clean);
+      }
+    };
+    pushIfValid(resolvedCat.productImageData);
+    pushIfValid(resolvedCat.thumbnailData);
+    pushIfValid(resolvedCat.details?.productImageData);
+    (resolvedCat.images || []).forEach(pushIfValid);
+    (resolvedCat.details?.images || []).forEach(pushIfValid);
+    (resolvedCat.variants || []).forEach((v) => pushIfValid(v?.imageData));
+
+    if (extras.length > 0) {
+      setGalleryImages((prev) => Array.from(new Set([...prev, ...extras])));
+    } else {
+      const pid = resolvedCat.docId || resolvedCat.id;
+      if (pid) {
+        void loadProductMediaFromFirestore(pid).then((cloudMedia) => {
+          const cloudImgs = [
+            cloudMedia.primaryImage,
+            ...(cloudMedia.images || []),
+            ...Object.values(cloudMedia.variantImages || {})
+          ].filter((u): u is string => Boolean(u && isLikelyValidImageSrc(u)));
+          if (cloudImgs.length > 0) {
+            setGalleryImages((prev) => Array.from(new Set([...prev, ...cloudImgs])));
+          }
+        });
+      }
+    }
+  }, [catalogProducts, stockItems, qrCode, catalogProduct, unit, stockItem, galleryImages.length]);
+
+  const visibleGalleryImages = useMemo(
+    () => galleryImages.filter((src) => !failedImages[src]),
+    [galleryImages, failedImages]
+  );
 
   const productName =
     String(catalogProduct?.name || catalogProduct?.productName || '').trim() ||
@@ -836,13 +906,22 @@ export function ShowroomQrDetailPage({
               {/* LEFT: Product Image Gallery */}
               <div className="lg:col-span-6 space-y-3">
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden aspect-[4/3] flex items-center justify-center p-6">
-                  {galleryImages.length > 0 ? (
-                    <img
-                      src={galleryImages[activeImageIdx] || galleryImages[0]}
-                      alt={productName}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain"
-                    />
+                  {visibleGalleryImages.length > 0 ? (
+                    (() => {
+                      const activeSrc = visibleGalleryImages[activeImageIdx] || visibleGalleryImages[0];
+                      return (
+                        <img
+                          src={activeSrc}
+                          alt={productName}
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            setFailedImages((prev) => ({ ...prev, [activeSrc]: true }));
+                            setActiveImageIdx(0);
+                          }}
+                          className="w-full h-full object-contain"
+                        />
+                      );
+                    })()
                   ) : (
                     <div className="text-center space-y-2 text-slate-400">
                       <Package className="w-12 h-12 mx-auto text-slate-300" />
@@ -851,9 +930,9 @@ export function ShowroomQrDetailPage({
                   )}
                 </div>
 
-                {galleryImages.length > 1 && (
+                {visibleGalleryImages.length > 1 && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {galleryImages.map((src, idx) => (
+                    {visibleGalleryImages.map((src, idx) => (
                       <button
                         key={`${idx}-${src.slice(0, 24)}`}
                         type="button"
@@ -868,6 +947,9 @@ export function ShowroomQrDetailPage({
                           src={src}
                           alt={`${productName} view ${idx + 1}`}
                           referrerPolicy="no-referrer"
+                          onError={() => {
+                            setFailedImages((prev) => ({ ...prev, [src]: true }));
+                          }}
                           className="w-full h-full object-contain"
                         />
                       </button>

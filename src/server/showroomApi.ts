@@ -245,7 +245,12 @@ export function createShowroomApiRouter() {
       minStockLevel: minLevel,
       unitPrice: cleanNum(body.unitPrice, 0, 0),
       costPrice: cleanNum(body.costPrice, 0, 0),
-      imageData: cleanStr(body.imageData, 350000),
+      imageData: (() => {
+        const raw = typeof body.imageData === 'string' ? body.imageData.trim() : '';
+        if (!raw) return '';
+        if (raw.startsWith('data:image/') && raw.length > 340000) return '';
+        return raw.length <= 340000 ? raw : '';
+      })(),
       status: computeStatus(qty, minLevel, explicitStatus),
       lastScannedAt: cleanStr(body.lastScannedAt, 64),
       notes: cleanStr(body.notes, 1000),
@@ -298,7 +303,13 @@ export function createShowroomApiRouter() {
       minStockLevel: minLevel,
       unitPrice: cleanNum(body.unitPrice ?? existing?.unitPrice, 0, 0),
       costPrice: cleanNum(body.costPrice ?? existing?.costPrice, 0, 0),
-      imageData: cleanStr(body.imageData ?? existing?.imageData, 350000),
+      imageData: (() => {
+        const candidate = body.imageData ?? existing?.imageData;
+        const raw = typeof candidate === 'string' ? candidate.trim() : '';
+        if (!raw) return '';
+        if (raw.startsWith('data:image/') && raw.length > 340000) return '';
+        return raw.length <= 340000 ? raw : '';
+      })(),
       status: computeStatus(qty, minLevel, explicitStatus),
       lastScannedAt: cleanStr(body.lastScannedAt ?? existing?.lastScannedAt, 64),
       notes: cleanStr(body.notes ?? existing?.notes, 1000),
@@ -347,7 +358,7 @@ export function createShowroomApiRouter() {
       ...(body.finishColor !== undefined ? { finishColor: cleanStr(body.finishColor, 120) } : {}),
       ...(body.unitPrice !== undefined ? { unitPrice: cleanNum(body.unitPrice, 0, 0) } : {}),
       ...(body.costPrice !== undefined ? { costPrice: cleanNum(body.costPrice, 0, 0) } : {}),
-      ...(body.imageData !== undefined ? { imageData: cleanStr(body.imageData, 350000) } : {}),
+      ...(body.imageData !== undefined ? { imageData: typeof body.imageData === 'string' && body.imageData.trim().length <= 340000 ? body.imageData.trim() : '' } : {}),
       ...(body.lastScannedAt !== undefined ? { lastScannedAt: cleanStr(body.lastScannedAt, 64) } : {}),
       ...(body.notes !== undefined ? { notes: cleanStr(body.notes, 1000) } : {}),
       quantity: nextQty,
@@ -398,7 +409,7 @@ export function createShowroomApiRouter() {
       category: cleanStr(body.category, 120, 'Ready to Ship'),
       floorZone: cleanStr(body.floorZone, 120, 'Floor Display — Zone A'),
       unitPrice: cleanNum(body.unitPrice, 0, 0),
-      imageData: cleanStr(body.imageData, 350000),
+      imageData: typeof body.imageData === 'string' && body.imageData.trim().length <= 340000 ? body.imageData.trim() : '',
       status: ALLOWED_UNIT_STATUSES.has(body.status) ? body.status : 'available',
       generatedAt: cleanStr(body.generatedAt, 64, nowIso),
       generatedBy: cleanStr(body.generatedBy, 160, 'staff'),

@@ -2,6 +2,7 @@ import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { storage } from './firebase';
 
 let storageDisabledForSession = false;
+let inflightStorageProbe: Promise<boolean> | null = null;
 
 function dataUrlToBlob(dataUrl: string): { blob: Blob; contentType: string } | null {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -23,7 +24,7 @@ function dataUrlToBlob(dataUrl: string): { blob: Blob; contentType: string } | n
 /**
  * Uploads an image data URL to Firebase Cloud Storage and returns its short HTTPS download URL,
  * keeping Firestore documents tiny (<1 KB) so Firestore Enterprise 4 KiB read-unit usage drops ~50x.
- * Falls back cleanly to null if Firebase Storage is unavailable or blocked.
+ * Falls back cleanly to null if Firebase Storage is unavailable, unprovisioned, or slow.
  */
 export async function uploadImageToCloudStorage(
   storagePath: string,
@@ -33,8 +34,22 @@ export async function uploadImageToCloudStorage(
   if (/^https?:\/\//i.test(source)) return source;
   if (!source.startsWith('data:image') || storageDisabledForSession) return null;
 
+  // If another concurrent upload is currently probing Storage availability, wait for it first
+  // so 55 bulk-uploaded items don't each hang when the bucket is missing (404).
+  if (inflightStorageProbe) {
+    const available = await inflightStorageProbe;
+    if (!available || storageDisabledForSession) return null;
+  }
+
   const decoded = dataUrlToBlob(source);
   if (!decoded) return null;
+
+  let resolveProbe: ((ok: boolean) => void) | null = null;
+  if (!inflightStorageProbe) {
+    inflightStorageProbe = new Promise<boolean>((res) => {
+      resolveProbe = res;
+    });
+  }
 
   try {
     const storageRef = ref(storage, storagePath);
@@ -44,23 +59,23 @@ export async function uploadImageToCloudStorage(
     }).then((snap) => getDownloadURL(snap.ref));
 
     const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Firebase Storage upload timed out')), 10000)
+      setTimeout(() => reject(new Error('Firebase Storage upload timed out')), 3000)
     );
 
     const url = await Promise.race([uploadPromise, timeoutPromise]);
-    return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null;
+    const valid = typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null;
+    resolveProbe?.(Boolean(valid));
+    return valid;
   } catch (err: any) {
-    const code = String(err?.code || '').toLowerCase();
-    // Avoid stalling subsequent images in a batch if Storage bucket is not provisioned/authorized
-    if (
-      code.includes('unauthorized') ||
-      code.includes('unauthenticated') ||
-      code.includes('bucket-not-found') ||
-      code.includes('project-not-found')
-    ) {
-      storageDisabledForSession = true;
-    }
+    // Disable Storage for the session on ANY failure or timeout so bulk uploads
+    // never stall 10s+ per image on an unprovisioned/CORS-blocked bucket.
+    storageDisabledForSession = true;
+    resolveProbe?.(false);
     console.warn(`[CloudMedia] Storage upload skipped for ${storagePath}, using fallback:`, err);
     return null;
+  } finally {
+    if (resolveProbe) {
+      inflightStorageProbe = null;
+    }
   }
 }

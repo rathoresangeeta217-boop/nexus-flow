@@ -9,7 +9,7 @@ import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
 import JSZip from 'jszip';
 import { db, auth } from './firebase';
-import { Product, parsePriceNumber } from './products';
+import { Product, parsePriceNumber, getCatalogProductsSnapshot, isLikelyValidImageSrc } from './products';
 
 export type ShowroomStockStatus = 'in_stock' | 'low_stock' | 'out_of_stock' | 'reserved';
 
@@ -632,7 +632,7 @@ export const createShowroomStockItem = async (
     minStockLevel: minLevel,
     unitPrice: Math.max(0, Number(data.unitPrice) || 0),
     costPrice: Math.max(0, Number(data.costPrice) || 0),
-    imageData: typeof data.imageData === 'string' ? data.imageData.slice(0, 350000) : '',
+    imageData: sanitizeShowroomImageData(data.imageData),
     status,
     notes: data.notes?.trim().slice(0, 1000) || '',
     createdBy: data.createdBy || auth.currentUser?.email || 'staff'
@@ -688,7 +688,7 @@ export const upsertShowroomStockItem = async (
     minStockLevel: minLevel,
     unitPrice: Math.max(0, Number(data.unitPrice) || 0),
     costPrice: Math.max(0, Number(data.costPrice) || 0),
-    imageData: typeof data.imageData === 'string' ? data.imageData.slice(0, 350000) : '',
+    imageData: sanitizeShowroomImageData(data.imageData),
     status,
     lastScannedAt: data.lastScannedAt || '',
     notes: data.notes?.trim().slice(0, 1000) || '',
@@ -732,7 +732,7 @@ export const updateShowroomStockItem = async (
   const clean = sanitizePayload(updates);
   if (typeof clean.sku === 'string') clean.sku = clean.sku.trim().toUpperCase().slice(0, 64);
   if (typeof clean.productName === 'string') clean.productName = clean.productName.trim().slice(0, 200);
-  if (typeof clean.imageData === 'string') clean.imageData = clean.imageData.slice(0, 350000);
+  if (typeof clean.imageData === 'string') clean.imageData = sanitizeShowroomImageData(clean.imageData);
 
   try {
     const res = await showroomApiFetch<{ id: string; item: ShowroomStockItem }>(
@@ -1126,15 +1126,49 @@ function resolveCatalogProductPrice(p: Product): number {
   return variantPrices.length > 0 ? Math.min(...variantPrices) : 0;
 }
 
-function resolveCatalogProductThumb(p: Product): string {
-  return (
-    p.thumbnailData ||
-    p.productImageData ||
-    p.details?.productImageData ||
-    p.images?.[0] ||
-    p.details?.images?.[0] ||
-    ''
-  );
+export function sanitizeShowroomImageData(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!isLikelyValidImageSrc(trimmed)) return '';
+  // Never slice a base64 image string (slicing corrupts the image binary); drop oversized inline blobs so callers fall back to product media
+  if (trimmed.startsWith('data:image/') && trimmed.length > 340_000) return '';
+  return trimmed;
+}
+
+export function extractProductIdFromShowroomRecord(
+  unit?: ShowroomQrUnit | null,
+  stockItem?: ShowroomStockItem | null,
+  catalogProduct?: Product | null
+): string {
+  const direct =
+    catalogProduct?.docId ||
+    catalogProduct?.id ||
+    unit?.productId ||
+    stockItem?.productId ||
+    '';
+  if (direct && !direct.startsWith('rts_')) return direct;
+  const rtsCandidates = [stockItem?.docId, stockItem?.id, unit?.stockDocId, direct];
+  for (const cand of rtsCandidates) {
+    if (typeof cand === 'string' && cand.startsWith('rts_') && cand.length > 4) {
+      return cand.slice(4);
+    }
+  }
+  return direct;
+}
+
+export function resolveCatalogProductThumb(p: Product): string {
+  const candidates: Array<string | undefined> = [
+    p.thumbnailData,
+    p.productImageData,
+    p.details?.productImageData,
+    p.images?.[0],
+    p.details?.images?.[0],
+    ...(Array.isArray(p.variants) ? p.variants.map((v) => v?.imageData) : [])
+  ];
+  for (const cand of candidates) {
+    if (isLikelyValidImageSrc(cand)) return cand!.trim();
+  }
+  return '';
 }
 
 function matchesProductIdSuffix(id: string | undefined, suffix: string | undefined): boolean {
@@ -1303,7 +1337,8 @@ export async function fetchShowroomQrFullDetails(
   }
 
   if (!catalogProduct) {
-    const prodId = unit?.productId || stockItem?.productId || urlMeta.productId;
+    const prodId =
+      extractProductIdFromShowroomRecord(unit, stockItem, null) || urlMeta.productId;
     if (prodId && providedCatalog.length > 0) {
       catalogProduct = providedCatalog.find((p) => (p.docId || p.id) === prodId) || null;
     }
@@ -1312,9 +1347,10 @@ export async function fetchShowroomQrFullDetails(
     }
   }
 
-  // 4. Single-document product lookup ONLY when exact productId is known and not already in memory
+  // 4. Single-document product lookup when exact productId is known and not already in memory
   if (!catalogProduct && !isFirestoreInCooldown()) {
-    const resolvedProductId = unit?.productId || stockItem?.productId || urlMeta.productId;
+    const resolvedProductId =
+      extractProductIdFromShowroomRecord(unit, stockItem, null) || urlMeta.productId;
     if (resolvedProductId) {
       try {
         const prodSnap = await getDoc(doc(db, 'products', resolvedProductId));
@@ -1331,7 +1367,44 @@ export async function fetchShowroomQrFullDetails(
     }
   }
 
-  // Re-derive stockItem from catalogProduct if we just fetched it from Firestore
+  // 5. Fallback to cached/CDN catalog snapshot (IndexedDB -> /api/catalog -> Firestore)
+  // Critical for direct phone camera scans (/?qr=SRK-RTS-XXXXXX) where catalogProducts wasn't passed in!
+  if (!catalogProduct) {
+    try {
+      const snapshotCatalog = await getCatalogProductsSnapshot();
+      if (snapshotCatalog.length > 0) {
+        const snapshotMatch = findMatchingStockOrCatalogForQr(
+          rawCode,
+          combinedStock,
+          snapshotCatalog,
+          urlMeta
+        );
+        const resolvedProductId =
+          extractProductIdFromShowroomRecord(unit, stockItem, null) || urlMeta.productId;
+        const unitNameNorm = String(unit?.productName || stockItem?.productName || urlMeta.productName || '')
+          .trim()
+          .toLowerCase();
+        catalogProduct =
+          snapshotMatch?.catalogProduct ||
+          (resolvedProductId
+            ? snapshotCatalog.find((p) => (p.docId || p.id) === resolvedProductId) || null
+            : null) ||
+          (unitNameNorm && !unitNameNorm.startsWith('showroom product')
+            ? snapshotCatalog.find(
+                (p) => String(p.name || p.productName || '').trim().toLowerCase() === unitNameNorm
+              ) || null
+            : null);
+
+        if (!stockItem && snapshotMatch?.stockItem) {
+          stockItem = snapshotMatch.stockItem;
+        }
+      }
+    } catch {
+      // ignore catalog snapshot miss
+    }
+  }
+
+  // Re-derive stockItem from catalogProduct if we just resolved it
   if (!stockItem && catalogProduct) {
     const prodId = catalogProduct.docId || catalogProduct.id;
     const deterministicDocId = `rts_${prodId}`;
@@ -1356,6 +1429,35 @@ export async function fetchShowroomQrFullDetails(
       imageData: resolveCatalogProductThumb(catalogProduct),
       status: 'in_stock'
     };
+  }
+
+  // Heal missing/corrupted imageData & missing productId on resolved stockItem and unit
+  if (catalogProduct) {
+    const resolvedCatalogId = catalogProduct.docId || catalogProduct.id;
+    const catalogThumb = resolveCatalogProductThumb(catalogProduct);
+    if (stockItem) {
+      const safeStockImg = sanitizeShowroomImageData(stockItem.imageData);
+      stockItem = {
+        ...stockItem,
+        productId: stockItem.productId || resolvedCatalogId,
+        imageData: safeStockImg || catalogThumb || ''
+      };
+    }
+    if (unit) {
+      const safeUnitImg = sanitizeShowroomImageData(unit.imageData);
+      unit = {
+        ...unit,
+        productId: unit.productId || resolvedCatalogId,
+        imageData: safeUnitImg || stockItem?.imageData || catalogThumb || ''
+      };
+    }
+  } else {
+    if (stockItem && stockItem.imageData && !isLikelyValidImageSrc(stockItem.imageData)) {
+      stockItem = { ...stockItem, imageData: '' };
+    }
+    if (unit && unit.imageData && !isLikelyValidImageSrc(unit.imageData)) {
+      unit = { ...unit, imageData: '' };
+    }
   }
 
   // 6. Self-healing cross-device unit registration:
@@ -1451,7 +1553,7 @@ export const createShowroomQrUnit = async (
     category: (data.category || 'Ready to Ship').trim().slice(0, 120),
     floorZone: (data.floorZone || SHOWROOM_FLOOR_ZONES[0]).trim().slice(0, 120),
     unitPrice: Math.max(0, Number(data.unitPrice) || 0),
-    imageData: typeof data.imageData === 'string' ? data.imageData.slice(0, 350000) : '',
+    imageData: sanitizeShowroomImageData(data.imageData),
     status: data.status || 'available',
     generatedAt: data.generatedAt || new Date().toISOString(),
     generatedBy: (data.generatedBy || auth.currentUser?.email || 'staff').slice(0, 160),

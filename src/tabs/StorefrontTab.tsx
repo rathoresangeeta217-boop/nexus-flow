@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix } from '../lib/products';
+import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
@@ -152,6 +153,9 @@ export function StorefrontTab({
   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
   const [productsLoadError, setProductsLoadError] = useState<ProductLoadErrorKind>(null);
   const [productsReloadNonce, setProductsReloadNonce] = useState(0);
+  const [selectedFilterOptions, setSelectedFilterOptions] = useState<Record<string, string[]>>({});
+  const [selectedPriceRanges, setSelectedPriceRanges] = useState<string[]>([]);
+  const [selectedSizeFilters, setSelectedSizeFilters] = useState<string[]>([]);
   const [copiedShareToast, setCopiedShareToast] = useState(false);
   const [deliveryPincode, setDeliveryPincode] = useState('122008');
   const [checkedPincode, setCheckedPincode] = useState('122008');
@@ -598,6 +602,17 @@ export function StorefrontTab({
     }
   }, [selectedProduct, selectedCategory, products]);
 
+  const hasActiveSidebarFilters =
+    Object.values(selectedFilterOptions).some((arr) => arr.length > 0) ||
+    selectedPriceRanges.length > 0 ||
+    selectedSizeFilters.length > 0;
+
+  const clearSidebarFilters = () => {
+    setSelectedFilterOptions({});
+    setSelectedPriceRanges([]);
+    setSelectedSizeFilters([]);
+  };
+
   let filteredProducts = displayProducts.filter(p => {
     if (!p || p.customizedProjectId) return false;
     const pName = p.name || (p as any).productName || '';
@@ -606,7 +621,71 @@ export function StorefrontTab({
                           pSpec.toLowerCase().includes(searchQuery.toLowerCase());
     const c = p.category || p.details?.category;
     const matchesCategory = selectedCategory === 'All' || isCategoryMatch(c, selectedCategory);
-    return Boolean(matchesSearch && matchesCategory);
+    if (!matchesSearch || !matchesCategory) return false;
+
+    const specText = (p.specifications || []).map(s => `${s.label} ${s.value}`).join(' ');
+    const fullText = `${pName} ${pSpec} ${p.description || ''} ${p.details?.details || ''} ${specText}`.toLowerCase();
+
+    // Active checkbox groups (Type, Style, etc.)
+    for (const [groupTitle, chosen] of Object.entries(selectedFilterOptions)) {
+      if (!chosen || chosen.length === 0) continue;
+      const groupMatched = chosen.some((opt) => {
+        const norm = opt.toLowerCase().trim();
+        if (groupTitle === 'Type' && norm === 'md table') {
+          return /\bmd\b/.test(fullText) || fullText.includes('md table') || fullText.includes('director') || fullText.includes('managing');
+        }
+        if (groupTitle === 'Type' && norm === 'manager table') {
+          return fullText.includes('manager') || /\bmgr\b/.test(fullText);
+        }
+        if (norm === 'l-shape') {
+          return fullText.includes('l-shape') || fullText.includes('l shape');
+        }
+        return fullText.includes(norm);
+      });
+      if (!groupMatched) return false;
+    }
+
+    // Active price ranges
+    if (selectedPriceRanges.length > 0) {
+      const isExec = isExecutiveTableCategory(c);
+      const execMin = isExec ? getExecutiveTableLowestMatrixPrice(p, productPriceOverrides) : 0;
+      const baseP =
+        execMin > 0
+          ? execMin
+          : p.salesRate ||
+            parsePriceNumber(p.price || p.details?.perUnitPrice || p.details?.totalUnitPrice) ||
+            0;
+      const priceMatched = selectedPriceRanges.some((range) => {
+        if (range === 'Under ₹10,000') return baseP > 0 && baseP < 10000;
+        if (range === '₹10,000 - ₹20,000') return baseP >= 10000 && baseP <= 20000;
+        if (range === '₹20,000 - ₹50,000') return baseP > 20000 && baseP <= 50000;
+        if (range === 'Over ₹50,000') return baseP > 50000;
+        return true;
+      });
+      if (!priceMatched) return false;
+    }
+
+    // Active size filters
+    if (selectedSizeFilters.length > 0) {
+      const variantSizeText = (p.variants || [])
+        .map((v) => `${v?.size || ''} ${v?.name || ''}`)
+        .join(' ')
+        .toLowerCase()
+        .replace(/×/g, 'x')
+        .replace(/\s+/g, '');
+      const combinedSizeHay = `${variantSizeText} ${fullText.replace(/×/g, 'x').replace(/\s+/g, '')}`;
+      const sizeMatched = selectedSizeFilters.some((sz) => {
+        const sNorm = sz.toLowerCase().replace(/\s+/g, '');
+        if (sNorm === '5x2feet') return combinedSizeHay.includes('1500x600') || combinedSizeHay.includes('5x2');
+        if (sNorm === '6x2.5feet') return combinedSizeHay.includes('1800x750') || combinedSizeHay.includes('6x2.5');
+        if (sNorm === '7x2.5feet') return combinedSizeHay.includes('2100x750') || combinedSizeHay.includes('7x2.5');
+        if (sNorm === '8x3feet') return combinedSizeHay.includes('2400x900') || combinedSizeHay.includes('8x3');
+        return combinedSizeHay.includes(sNorm);
+      });
+      if (!sizeMatched) return false;
+    }
+
+    return true;
   });
 
   const searchMatchingCategories = searchQuery 
@@ -2579,6 +2658,28 @@ export function StorefrontTab({
                           <span>Create Quotation</span>
                         </button>
                       </div>
+                      {isSelectedExecutiveTable && canManageStorefront && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const effectiveMat = getProductEffectivePriceMatrix(
+                              selectedProduct,
+                              productPriceOverrides
+                            );
+                            downloadExecutiveTableCostSheetExcel({
+                              modelName: selectedProduct.name || 'SRK-ET-32',
+                              sizeLabel: activeSizeVar?.size || activeSizeVar?.name || '1500 x 600 x 750',
+                              materialLabel: activeMaterialLabel || 'PLPB',
+                              sellingPriceExGst: currentPrice > 0 ? currentPrice : undefined,
+                              priceMatrix: effectiveMat,
+                            });
+                          }}
+                          className="mt-2.5 h-11 px-4 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm w-full"
+                        >
+                          <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                          <span>Download Cost Sheet (Excel)</span>
+                        </button>
+                      )}
 
                     </div>
                   </>
@@ -2663,17 +2764,45 @@ export function StorefrontTab({
                     </div>
                   )}
                   {(isExecutiveTableCategory(selectedCategory) || selectedCategory === 'Office Studio' || selectedCategory === 'All') && (
-                    <button
-                      onClick={() => {
-                        setPriceMatrixTargetDocId(null);
-                        setIsExecPriceMatrixOpen(true);
-                      }}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
-                      title="Set individual Size × Material prices for each Executive Table"
-                    >
-                      <IndianRupee className="w-4 h-4" />
-                      Executive Price Matrix
-                    </button>
+                    <>
+                      <button
+                        onClick={() => {
+                          setPriceMatrixTargetDocId(null);
+                          setIsExecPriceMatrixOpen(true);
+                        }}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                        title="Set individual Size × Material prices for each Executive Table"
+                      >
+                        <IndianRupee className="w-4 h-4" />
+                        Executive Price Matrix
+                      </button>
+                      {isExecutiveTableCategory(selectedCategory) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetProd =
+                              filteredProducts.find((p) =>
+                                String(p.name || '').toUpperCase().includes('SRK-ET-32')
+                              ) || filteredProducts[0];
+                            const effectiveMat = targetProd
+                              ? getProductEffectivePriceMatrix(targetProd, productPriceOverrides)
+                              : null;
+                            downloadExecutiveTableCostSheetExcel({
+                              modelName: targetProd?.name || 'SRK-ET-32',
+                              sizeLabel: '1500 x 600 x 750',
+                              materialLabel: 'PLPB',
+                              sellingPriceExGst: effectiveMat?.['1500x600x750']?.['PLPB'] || 32800,
+                              priceMatrix: effectiveMat,
+                            });
+                          }}
+                          className="inline-flex items-center gap-2 px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                          title="Download formula-based Manufacturing Cost Sheet Excel (.xlsx)"
+                        >
+                          <FileSpreadsheet className="w-4 h-4" />
+                          Cost Sheet (Excel)
+                        </button>
+                      )}
+                    </>
                   )}
                   <button
                     onClick={() => {
@@ -2707,40 +2836,29 @@ export function StorefrontTab({
             <div className="flex flex-col lg:flex-row gap-8 items-start">
               {/* Left Sidebar: Filters */}
               {!searchQuery && selectedCategory !== 'All' && (
-                <aside className="w-full lg:w-64 shrink-0 bg-white p-6 rounded-xl border border-slate-200 shadow-sm sticky top-28 hidden md:block">
-                  <h3 className="font-bold text-lg text-slate-900 mb-6 uppercase tracking-wider">Filters</h3>
-                  
-                  <div className="mb-8">
-                    <h4 className="font-semibold text-slate-900 mb-4 text-sm uppercase tracking-wide">Categories</h4>
-                    <div className="space-y-3">
-                      {['All', 'Ready to Ship', "Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"].map(cat => (
-                        <label key={cat} className="flex items-center gap-3 cursor-pointer group">
-                          <input 
-                            type="radio" 
-                            name="category"
-                            checked={selectedCategory === cat || (cat === "Workstations" && isCategoryMatch(selectedCategory, "Workstation"))}
-                            onChange={() => {
-                              setSelectedCategory(cat);
-                              setSelectedProduct(null);
-                            }}
-                            className="w-4 h-4 text-amber-500 focus:ring-amber-500 border-slate-300" 
-                          />
-                          <span className={`text-sm transition-colors ${selectedCategory === cat ? 'text-amber-600 font-medium' : 'text-slate-600 group-hover:text-amber-600'}`}>
-                            {cat}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
+                <aside className="w-full lg:w-64 shrink-0 bg-white p-5 rounded-xl border border-slate-200 shadow-sm sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto hidden md:block">
+                  <div className="flex items-center justify-between mb-5">
+                    <h3 className="font-bold text-base text-slate-900 uppercase tracking-wider">Filters</h3>
+                    {hasActiveSidebarFilters && (
+                      <button
+                        type="button"
+                        onClick={clearSidebarFilters}
+                        className="text-xs font-semibold text-amber-600 hover:text-amber-700 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
 
                   {/* Dynamic Category Filters */}
                   {(() => {
+                    const isExecFilterView = isExecutiveTableCategory(selectedCategory);
                     const categoryFilters: Record<string, {title: string, options: string[]}[]> = {
                       "Workstation's": [
                         { title: "Type", options: ["Face to face", "Wall facing", "Cubical"] }
                       ],
                       "Executive Table": [
-                        { title: "Type", options: ["Premium", "Luxery", "Economy"] },
+                        { title: "Type", options: ["MD Table", "Manager Table"] },
                         { title: "Style", options: ["L-Shape", "Simple", "Metal Base"] }
                       ],
                       "Conference Table": [
@@ -2749,44 +2867,98 @@ export function StorefrontTab({
                       ]
                     };
 
-                    const filters = categoryFilters[selectedCategory];
+                    const filters = isExecFilterView
+                      ? categoryFilters["Executive Table"]
+                      : categoryFilters[selectedCategory];
+                    const sizeOptions = isExecFilterView
+                      ? ['5 x 2 feet', '6 x 2.5 feet', '7 x 2.5 feet', '8 x 3 feet']
+                      : ['Small', 'Medium', 'Large'];
 
                     return (
                       <>
                         {filters && filters.map(filterGroup => (
-                          <div key={filterGroup.title} className="mb-8">
-                            <h4 className="font-semibold text-slate-900 mb-4 text-sm uppercase tracking-wide">{filterGroup.title}</h4>
-                            <div className="space-y-3">
-                              {filterGroup.options.map(option => (
-                                <label key={option} className="flex items-center gap-3 cursor-pointer group">
-                                  <input type="checkbox" className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300" />
-                                  <span className="text-sm text-slate-600 group-hover:text-amber-600 transition-colors">{option}</span>
-                                </label>
-                              ))}
+                          <div key={filterGroup.title} className="mb-6">
+                            <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">{filterGroup.title}</h4>
+                            <div className="space-y-2.5">
+                              {filterGroup.options.map(option => {
+                                const activeList = selectedFilterOptions[filterGroup.title] || [];
+                                const isChecked = activeList.includes(option);
+                                return (
+                                  <label key={option} className="flex items-center gap-3 cursor-pointer group">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() => {
+                                        setSelectedFilterOptions((prev) => {
+                                          const curr = prev[filterGroup.title] || [];
+                                          const next = curr.includes(option)
+                                            ? curr.filter((x) => x !== option)
+                                            : [...curr, option];
+                                          return { ...prev, [filterGroup.title]: next };
+                                        });
+                                      }}
+                                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
+                                    />
+                                    <span className={`text-sm transition-colors ${isChecked ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
+                                      {option}
+                                    </span>
+                                  </label>
+                                );
+                              })}
                             </div>
                           </div>
                         ))}
                         
-                        <div className="mb-8">
-                          <h4 className="font-semibold text-slate-900 mb-4 text-sm uppercase tracking-wide">Price</h4>
-                          <div className="space-y-3">
-                            {['Under ₹10,000', '₹10,000 - ₹20,000', '₹20,000 - ₹50,000', 'Over ₹50,000'].map(price => (
-                              <label key={price} className="flex items-center gap-3 cursor-pointer group">
-                                <input type="checkbox" className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300" />
-                                <span className="text-sm text-slate-600 group-hover:text-amber-600 transition-colors">{price}</span>
-                              </label>
-                            ))}
+                        <div className="mb-6">
+                          <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Price</h4>
+                          <div className="space-y-2.5">
+                            {['Under ₹10,000', '₹10,000 - ₹20,000', '₹20,000 - ₹50,000', 'Over ₹50,000'].map(price => {
+                              const isChecked = selectedPriceRanges.includes(price);
+                              return (
+                                <label key={price} className="flex items-center gap-3 cursor-pointer group">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => {
+                                      setSelectedPriceRanges((prev) =>
+                                        prev.includes(price) ? prev.filter((x) => x !== price) : [...prev, price]
+                                      );
+                                    }}
+                                    className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
+                                  />
+                                  <span className={`text-sm transition-colors ${isChecked ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
+                                    {price}
+                                  </span>
+                                </label>
+                              );
+                            })}
                           </div>
                         </div>
                         
-                        <div>
-                          <h4 className="font-semibold text-slate-900 mb-4 text-sm uppercase tracking-wide">Size</h4>
-                          <div className="flex flex-wrap gap-2">
-                            {['Small', 'Medium', 'Large'].map(size => (
-                              <button key={size} className="px-4 py-1.5 text-sm font-medium border border-slate-200 rounded-md hover:border-amber-500 hover:text-amber-600 hover:bg-amber-50 transition-colors">
-                                {size}
-                              </button>
-                            ))}
+                        <div className="pb-1">
+                          <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Size</h4>
+                          <div className={isExecFilterView ? 'grid grid-cols-2 gap-2' : 'flex flex-wrap gap-2'}>
+                            {sizeOptions.map(size => {
+                              const isSelected = selectedSizeFilters.includes(size);
+                              return (
+                                <button
+                                  key={size}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedSizeFilters((prev) =>
+                                      prev.includes(size) ? prev.filter((x) => x !== size) : [...prev, size]
+                                    );
+                                  }}
+                                  className={`px-2.5 py-2 text-xs font-medium border rounded-md text-center whitespace-nowrap transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'border-amber-500 bg-amber-50 text-amber-700 font-semibold'
+                                      : 'border-slate-200 text-slate-700 hover:border-amber-500 hover:text-amber-600 hover:bg-amber-50'
+                                  }`}
+                                >
+                                  {size}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       </>

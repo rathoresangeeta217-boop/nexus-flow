@@ -84,7 +84,8 @@ import {
   generateUnscannedSoldReportPDF,
   downloadBulkQrLabelsPdf,
   downloadBulkQrLabelsZip,
-  BulkQrDownloadEntry
+  BulkQrDownloadEntry,
+  extractProductIdFromShowroomRecord
 } from '../lib/showroom';
 import { subscribeToOrders, Order } from '../lib/orders';
 import {
@@ -92,9 +93,11 @@ import {
   subscribeToProducts,
   isReadyToShipProduct,
   parsePriceNumber,
-  updateProductData
+  updateProductData,
+  loadProductMediaFromFirestore,
+  isLikelyValidImageSrc
 } from '../lib/products';
-import { getProductFile } from '../lib/fileStorage';
+import { getProductFile, getProductImages } from '../lib/fileStorage';
 import {
   ShowroomStockModal,
   ShowroomStockFormPayload,
@@ -138,53 +141,120 @@ function resolveCatalogPrice(p: Product): number {
 }
 
 function resolveCatalogThumb(p: Product): string {
-  return (
-    p.thumbnailData ||
-    p.productImageData ||
-    p.details?.productImageData ||
-    p.images?.[0] ||
-    p.details?.images?.[0] ||
-    ''
-  );
+  const candidates: Array<string | undefined> = [
+    p.thumbnailData,
+    p.productImageData,
+    p.details?.productImageData,
+    p.images?.[0],
+    p.details?.images?.[0],
+    ...(Array.isArray(p.variants) ? p.variants.map((v) => v?.imageData) : [])
+  ];
+  for (const cand of candidates) {
+    if (isLikelyValidImageSrc(cand)) return cand!.trim();
+  }
+  return '';
 }
 
 function ShowroomProductThumb({
   imageData,
+  fallbackImageData,
   productId,
+  stockDocId,
   alt
 }: {
   imageData?: string;
+  fallbackImageData?: string;
   productId?: string;
+  stockDocId?: string;
   alt: string;
 }) {
-  const [src, setSrc] = useState<string>(imageData || '');
+  const resolvedProductId = useMemo(() => {
+    if (productId && !productId.startsWith('rts_')) return productId;
+    if (stockDocId && stockDocId.startsWith('rts_') && stockDocId.length > 4) {
+      return stockDocId.slice(4);
+    }
+    return productId || '';
+  }, [productId, stockDocId]);
+
+  const initialCandidates = useMemo(() => {
+    const out: string[] = [];
+    for (const cand of [imageData, fallbackImageData]) {
+      if (cand && isLikelyValidImageSrc(cand)) {
+        const clean = cand.trim();
+        if (!out.includes(clean)) out.push(clean);
+      }
+    }
+    return out;
+  }, [imageData, fallbackImageData]);
+
+  const [candidates, setCandidates] = useState<string[]>(initialCandidates);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [cloudChecked, setCloudChecked] = useState(false);
 
   useEffect(() => {
-    setSrc(imageData || '');
-    if (imageData || !productId) return;
+    setCandidates(initialCandidates);
+    setActiveIdx(0);
+    setCloudChecked(false);
+  }, [initialCandidates, resolvedProductId]);
+
+  useEffect(() => {
+    const needsRemote = candidates.length === 0 || activeIdx >= candidates.length;
+    if (!needsRemote || cloudChecked || !resolvedProductId) return;
     let cancelled = false;
+    setCloudChecked(true);
     (async () => {
-      try {
-        const local = await getProductFile(productId);
-        if (!cancelled && local) {
-          setSrc(local);
+      const extras: string[] = [];
+      const pushValid = (u?: string) => {
+        if (u && isLikelyValidImageSrc(u)) {
+          const clean = u.trim();
+          if (!extras.includes(clean)) extras.push(clean);
         }
+      };
+      try {
+        const [localPrimary, localGallery] = await Promise.all([
+          getProductFile(resolvedProductId).catch(() => undefined),
+          getProductImages(resolvedProductId).catch(() => [] as string[])
+        ]);
+        pushValid(localPrimary);
+        (Array.isArray(localGallery) ? localGallery : []).forEach(pushValid);
       } catch {
         // ignore missing local media
+      }
+      if (extras.length === 0) {
+        try {
+          const cloud = await loadProductMediaFromFirestore(resolvedProductId);
+          pushValid(cloud.primaryImage);
+          (cloud.images || []).forEach(pushValid);
+          Object.values(cloud.variantImages || {}).forEach(pushValid);
+        } catch {
+          // ignore missing cloud media
+        }
+      }
+      if (!cancelled && extras.length > 0) {
+        setCandidates((prev) => {
+          const merged = [...prev];
+          extras.forEach((u) => {
+            if (!merged.includes(u)) merged.push(u);
+          });
+          return merged;
+        });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [imageData, productId]);
+  }, [candidates.length, activeIdx, cloudChecked, resolvedProductId]);
+
+  const activeSrc = candidates[activeIdx] || '';
 
   return (
     <div className="w-11 h-11 rounded-md border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0">
-      {src ? (
+      {activeSrc ? (
         <img
-          src={src}
+          src={activeSrc}
           alt={alt}
           referrerPolicy="no-referrer"
+          onError={() => setActiveIdx((idx) => idx + 1)}
           className="w-full h-full object-contain p-0.5"
         />
       ) : (
@@ -515,7 +585,9 @@ export function ShowroomTab({
           : resolveCatalogPrice(prod);
       const liveCatalogTitle = String(prod.name || prod.productName || '').trim();
       const resolvedName = liveCatalogTitle || existing?.productName || 'Untitled Product';
-      const resolvedThumb = existing?.imageData || resolveCatalogThumb(prod);
+      const catalogThumb = resolveCatalogThumb(prod);
+      const resolvedThumb =
+        (isLikelyValidImageSrc(existing?.imageData) ? existing!.imageData! : '') || catalogThumb;
 
       return {
         id: existing?.docId || deterministicDocId,
@@ -2027,7 +2099,13 @@ export function ShowroomTab({
                               <div className="flex items-center gap-3 min-w-[230px]">
                                 <ShowroomProductThumb
                                   imageData={item.imageData}
+                                  fallbackImageData={
+                                    item.productId && catalogById.get(item.productId)
+                                      ? resolveCatalogThumb(catalogById.get(item.productId)!)
+                                      : undefined
+                                  }
                                   productId={item.productId}
+                                  stockDocId={item.docId || item.id}
                                   alt={item.productName}
                                 />
                                 <div className="min-w-0">
@@ -2460,11 +2538,29 @@ export function ShowroomTab({
                 lastScanResult.unit && (
                   <div className="space-y-4">
                     <div className="flex items-start gap-3">
-                      <ShowroomProductThumb
-                        imageData={lastScanResult.unit.imageData || lastScanResult.item?.imageData}
-                        productId={lastScanResult.unit.productId}
-                        alt={lastScanResult.unit.productName}
-                      />
+                      {(() => {
+                        const resolvedScanProdId = extractProductIdFromShowroomRecord(
+                          lastScanResult.unit,
+                          lastScanResult.item,
+                          null
+                        );
+                        const linkedCat =
+                          (resolvedScanProdId ? catalogById.get(resolvedScanProdId) : undefined) ||
+                          findMatchingStockOrCatalogForQr(
+                            lastScanResult.unit.qrCode,
+                            stockItems,
+                            catalogProducts
+                          )?.catalogProduct;
+                        return (
+                          <ShowroomProductThumb
+                            imageData={lastScanResult.unit.imageData || lastScanResult.item?.imageData}
+                            fallbackImageData={linkedCat ? resolveCatalogThumb(linkedCat) : undefined}
+                            productId={resolvedScanProdId || linkedCat?.docId || linkedCat?.id}
+                            stockDocId={lastScanResult.unit.stockDocId}
+                            alt={lastScanResult.unit.productName}
+                          />
+                        );
+                      })()}
                       <div className="min-w-0 flex-1">
                         <div className="font-mono text-xs font-bold text-indigo-700">
                           {lastScanResult.unit.qrCode} · Unit #{lastScanResult.unit.unitNumber}
@@ -2692,11 +2788,29 @@ export function ShowroomTab({
                               </td>
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-2.5 min-w-[200px]">
-                                  <ShowroomProductThumb
-                                    imageData={unit.imageData || linkedStock?.imageData}
-                                    productId={unit.productId}
-                                    alt={unit.productName}
-                                  />
+                                  {(() => {
+                                    const resolvedUnitProdId = extractProductIdFromShowroomRecord(
+                                      unit,
+                                      linkedStock,
+                                      null
+                                    );
+                                    const linkedCat =
+                                      (resolvedUnitProdId ? catalogById.get(resolvedUnitProdId) : undefined) ||
+                                      findMatchingStockOrCatalogForQr(
+                                        unit.qrCode,
+                                        stockItems,
+                                        catalogProducts
+                                      )?.catalogProduct;
+                                    return (
+                                      <ShowroomProductThumb
+                                        imageData={unit.imageData || linkedStock?.imageData}
+                                        fallbackImageData={linkedCat ? resolveCatalogThumb(linkedCat) : undefined}
+                                        productId={resolvedUnitProdId || linkedCat?.docId || linkedCat?.id}
+                                        stockDocId={unit.stockDocId}
+                                        alt={unit.productName}
+                                      />
+                                    );
+                                  })()}
                                   <div className="min-w-0">
                                     <div className="font-semibold text-slate-900 truncate max-w-[240px]">
                                       {unit.productName}

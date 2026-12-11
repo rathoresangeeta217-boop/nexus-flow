@@ -650,6 +650,86 @@ const mapProductDocSnap = (docSnap: { id: string; data: () => any }): Product =>
   } as Product;
 };
 
+export const isLikelyValidImageSrc = (src?: string | null): boolean => {
+  if (!src || typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('blob:')) {
+    return true;
+  }
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed)) {
+    // Reject base64 data URLs corrupted by legacy 350,000-character truncation
+    if (trimmed.length >= 349_900 && trimmed.length <= 350_010) {
+      return false;
+    }
+    return trimmed.length > 48;
+  }
+  return false;
+};
+
+let inflightCatalogSnapshot: Promise<Product[]> | null = null;
+
+export const getCatalogProductsSnapshot = async (): Promise<Product[]> => {
+  if (latestProductsCache.length > 0) {
+    return latestProductsCache;
+  }
+  if (inflightCatalogSnapshot) {
+    return inflightCatalogSnapshot;
+  }
+
+  inflightCatalogSnapshot = (async (): Promise<Product[]> => {
+    // 1. Try IndexedDB local catalog cache first (instant & 0 Firestore reads)
+    try {
+      const idbCached = await idbGet<Product[]>(PRODUCTS_IDB_CACHE_KEY);
+      if (Array.isArray(idbCached) && idbCached.length > 0) {
+        const normalized = idbCached.map((p) => ({
+          ...p,
+          variants: ensureExecutiveTableStandardVariants(
+            p.variants,
+            p.category || p.details?.category,
+            p.docId || p.id
+          ),
+        }));
+        latestProductsCache = normalized;
+        return normalized;
+      }
+    } catch {}
+
+    // 2. Try CDN-cached /api/catalog endpoint (works on mobile & Vercel with 0 per-user Firestore reads)
+    try {
+      const resp = await fetch('/api/catalog', { method: 'GET' });
+      if (resp.ok) {
+        const json = (await resp.json()) as { products?: any[] };
+        if (Array.isArray(json?.products) && json.products.length > 0) {
+          const mapped = json.products.map((raw) =>
+            mapProductDocSnap({ id: raw.docId || raw.id, data: () => raw })
+          );
+          latestProductsCache = mapped;
+          idbSet(PRODUCTS_IDB_CACHE_KEY, mapped).catch(() => {});
+          return mapped;
+        }
+      }
+    } catch {}
+
+    // 3. Fallback to direct Firestore read
+    try {
+      const snap = await getDocs(query(getProductsCollection(), limit(500)));
+      const mapped = snap.docs.map((d) => mapProductDocSnap(d));
+      if (mapped.length > 0) {
+        latestProductsCache = mapped;
+        idbSet(PRODUCTS_IDB_CACHE_KEY, mapped).catch(() => {});
+      }
+      return mapped;
+    } catch {
+      return [];
+    }
+  })().finally(() => {
+    inflightCatalogSnapshot = null;
+  });
+
+  return inflightCatalogSnapshot;
+};
+
 export const fetchProductById = async (productId: string): Promise<Product | null> => {
   const cleanId = String(productId || '').trim();
   if (!cleanId) return null;
@@ -659,11 +739,27 @@ export const fetchProductById = async (productId: string): Promise<Product | nul
   if (cached) return cached;
   try {
     const snap = await getDoc(doc(db, 'products', cleanId));
-    if (!snap.exists()) return null;
-    return mapProductDocSnap(snap);
+    if (snap.exists()) return mapProductDocSnap(snap);
   } catch {
-    return null;
+    // fall through to cached/CDN catalog snapshot
   }
+  const allProducts = await getCatalogProductsSnapshot();
+  const cleanUpper = cleanId.toUpperCase();
+  const rtsMatch = cleanUpper.match(/^SRK-RTS-([A-Z0-9]{4,})(?:-U\d+)?$/);
+  const rtsSuffix = rtsMatch ? rtsMatch[1] : '';
+  return (
+    allProducts.find((p) => {
+      if (!p) return false;
+      const pid = p.docId || p.id || '';
+      if (pid === cleanId || p.id === cleanId) return true;
+      if (rtsSuffix) {
+        const cleaned = pid.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        const tail = cleaned.slice(-6).padStart(6, '0');
+        return tail === rtsSuffix || cleaned.endsWith(rtsSuffix);
+      }
+      return false;
+    }) || null
+  );
 };
 
 async function ensureFirestoreSafeDataUrl(
@@ -725,12 +821,14 @@ async function syncProductMediaToFirestore(
   const firstVariantImg = (payload.variants || []).find(v => v?.imageData)?.imageData;
   const primaryCandidate = payload.primaryImage || payload.images?.[0] || firstVariantImg;
 
+  let storedPrimaryUrl: string | undefined;
   if (primaryCandidate) {
     const safePrimary = await ensureFirestoreSafeDataUrl(primaryCandidate, 1400, 0.9);
     if (safePrimary) {
       const storedPrimary =
         (await uploadImageToCloudStorage(`products/${productId}/primary_${stamp}.jpg`, safePrimary)) ||
         safePrimary;
+      storedPrimaryUrl = storedPrimary;
       writes.push(
         setDoc(doc(mediaCol, 'primary'), {
           kind: 'primary',
@@ -743,11 +841,18 @@ async function syncProductMediaToFirestore(
 
   const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
   for (let idx = 0; idx < gallery.length; idx++) {
-    const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 1400, 0.88);
-    if (safeImg) {
-      const storedImg =
-        (await uploadImageToCloudStorage(`products/${productId}/gallery_${idx}_${stamp}.jpg`, safeImg)) ||
-        safeImg;
+    const storedImg =
+      idx === 0 && storedPrimaryUrl && gallery[idx] === primaryCandidate
+        ? storedPrimaryUrl
+        : await (async () => {
+            const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 1400, 0.88);
+            if (!safeImg) return undefined;
+            return (
+              (await uploadImageToCloudStorage(`products/${productId}/gallery_${idx}_${stamp}.jpg`, safeImg)) ||
+              safeImg
+            );
+          })();
+    if (storedImg) {
       writes.push(
         setDoc(doc(mediaCol, `gallery_${idx}`), {
           kind: 'gallery',
@@ -797,10 +902,22 @@ async function syncProductMediaToFirestore(
     }
   }
 
-  const results = await Promise.allSettled(writes);
-  const failedWrites = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-  if (failedWrites.length > 0) {
-    console.warn(`Some product media docs failed to write (${failedWrites.length}):`, failedWrites[0].reason);
+  if (writes.length > 0) {
+    const mediaTimeout = new Promise<'timeout'>((resolve) =>
+      setTimeout(() => resolve('timeout'), firestoreWriteBackoffSlow ? 1200 : 3500)
+    );
+    const settled = await Promise.race([
+      Promise.allSettled(writes),
+      mediaTimeout,
+    ]);
+    if (settled === 'timeout') {
+      console.warn(`Product media subcollection writes queued in background for ${productId}`);
+    } else {
+      const failedWrites = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failedWrites.length > 0) {
+        console.warn(`Some product media docs failed to write (${failedWrites.length}):`, failedWrites[0].reason);
+      }
+    }
   }
 
   // Update cached memory map immediately, preserving unpassed sections on partial updates
@@ -844,37 +961,84 @@ export async function loadProductMediaFromFirestore(
       for (const [vid, dataUrl] of Object.entries(result.variantImages)) {
         saveVariantFile(vid, dataUrl).catch(() => {});
       }
-      productMediaCache.set(productId, result);
+      if (
+        result.primaryImage ||
+        result.images.length > 0 ||
+        result.spin360Images.length > 0 ||
+        Object.keys(result.variantImages).length > 0
+      ) {
+        productMediaCache.set(productId, result);
+      }
       return result;
     };
 
-    // 1. Prefer CDN-cached /api/product-media endpoint for public/standard reads (avoids per-visitor Firestore reads)
-    if (!forceRefresh && /^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+    const loadLocalIdbFallback = async (): Promise<LoadedProductMedia> => {
       try {
-        const resp = await fetch(`/api/product-media?id=${encodeURIComponent(productId)}`, {
-          method: 'GET',
-        });
-        if (resp.ok) {
-          const json = (await resp.json()) as { media?: LoadedProductMedia };
-          if (json?.media) {
-            return warmLocalAndReturn({
-              primaryImage: json.media.primaryImage,
-              images: Array.isArray(json.media.images) ? json.media.images : [],
-              spin360Images: Array.isArray(json.media.spin360Images) ? json.media.spin360Images : [],
-              variantImages: json.media.variantImages && typeof json.media.variantImages === 'object' ? json.media.variantImages : {},
-            });
-          }
+        const [localPrimary, localGallery, localSpin] = await Promise.all([
+          getProductFile(productId).catch(() => undefined),
+          getProductImages(productId).catch(() => [] as string[]),
+          getProduct360(productId).catch(() => [] as string[]),
+        ]);
+        const validGallery = (Array.isArray(localGallery) ? localGallery : []).filter(isLikelyValidImageSrc);
+        const validPrimary = isLikelyValidImageSrc(localPrimary) ? localPrimary : validGallery[0];
+        if (validPrimary || validGallery.length > 0 || (Array.isArray(localSpin) && localSpin.length > 0)) {
+          return {
+            primaryImage: validPrimary,
+            images: validGallery.length > 0 ? validGallery : (validPrimary ? [validPrimary] : []),
+            spin360Images: Array.isArray(localSpin) ? localSpin : [],
+            variantImages: {},
+          };
         }
-        if (resp.status === 429) {
-          return empty;
-        }
-      } catch {
-        // Fall through to direct Firestore read
-      }
-    }
+      } catch {}
+      return empty;
+    };
 
-    // 2. Fallback to direct Firestore subcollection read
     try {
+      // 1. Prefer CDN-cached /api/product-media endpoint for public/standard reads (avoids per-visitor Firestore reads)
+      if (!forceRefresh && /^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+        try {
+          const resp = await fetch(`/api/product-media?id=${encodeURIComponent(productId)}`, {
+            method: 'GET',
+          });
+          if (resp.ok) {
+            const json = (await resp.json()) as { media?: LoadedProductMedia };
+            if (json?.media) {
+              const vImgs =
+                json.media.variantImages && typeof json.media.variantImages === 'object'
+                  ? json.media.variantImages
+                  : {};
+              const imgs = Array.isArray(json.media.images)
+                ? json.media.images.filter(isLikelyValidImageSrc)
+                : [];
+              const firstVar = Object.values(vImgs).find((u) => isLikelyValidImageSrc(u));
+              const resolvedPrimary = isLikelyValidImageSrc(json.media.primaryImage)
+                ? json.media.primaryImage
+                : imgs[0] || firstVar;
+              const resolvedResult: LoadedProductMedia = {
+                primaryImage: resolvedPrimary,
+                images: imgs.length > 0 ? imgs : (resolvedPrimary ? [resolvedPrimary] : []),
+                spin360Images: Array.isArray(json.media.spin360Images) ? json.media.spin360Images : [],
+                variantImages: vImgs,
+              };
+              if (
+                resolvedResult.primaryImage ||
+                resolvedResult.images.length > 0 ||
+                resolvedResult.spin360Images.length > 0 ||
+                Object.keys(resolvedResult.variantImages).length > 0
+              ) {
+                return warmLocalAndReturn(resolvedResult);
+              }
+            }
+          }
+          if (resp.status === 429) {
+            return await loadLocalIdbFallback();
+          }
+        } catch {
+          // Fall through to direct Firestore read
+        }
+      }
+
+      // 2. Fallback to direct Firestore subcollection read
       const snap = await getDocs(collection(db, 'products', productId, 'media'));
       let primaryImage: string | undefined;
       const galleryEntries: { index: number; dataUrl: string }[] = [];
@@ -883,7 +1047,7 @@ export async function loadProductMediaFromFirestore(
 
       snap.forEach((d) => {
         const data = d.data() as any;
-        if (!data?.dataUrl) return;
+        if (!data?.dataUrl || !isLikelyValidImageSrc(data.dataUrl)) return;
         if (data.kind === 'primary' || d.id === 'primary') {
           primaryImage = data.dataUrl;
         } else if (data.kind === 'gallery' || d.id.startsWith('gallery_')) {
@@ -905,14 +1069,23 @@ export async function loadProductMediaFromFirestore(
       const images = galleryEntries.map(g => g.dataUrl);
       const spin360Images = spinEntries.map(s => s.dataUrl);
 
-      if (!primaryImage && images.length > 0) {
-        primaryImage = images[0];
+      if (!primaryImage) {
+        primaryImage = images[0] || Object.values(variantImages)[0];
       }
 
-      return warmLocalAndReturn({ primaryImage, images, spin360Images, variantImages });
+      if (primaryImage || images.length > 0 || spin360Images.length > 0 || Object.keys(variantImages).length > 0) {
+        return warmLocalAndReturn({
+          primaryImage,
+          images: images.length > 0 ? images : (primaryImage ? [primaryImage] : []),
+          spin360Images,
+          variantImages
+        });
+      }
+
+      return await loadLocalIdbFallback();
     } catch (err) {
       console.warn('Could not load product media from Firestore:', err);
-      return empty;
+      return await loadLocalIdbFallback();
     } finally {
       productMediaInflight.delete(productId);
     }
@@ -1076,7 +1249,7 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     });
   }
 
-  await setDoc(docRef, {
+  const docPayloadFinal = {
     ...docPayload,
     name: resolvedName,
     productName: resolvedName,
@@ -1098,7 +1271,27 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     imageCount: multiImages.length,
     hasSpin360: spin360Frames.length > 0,
     createdAt: serverTimestamp()
+  };
+
+  await awaitFirestoreWriteWithTimeout(
+    setDoc(docRef, docPayloadFinal),
+    `saveProduct(${docRef.id})`
+  );
+
+  // Immediately reflect saved product in local cache & subscribers so UI updates without waiting on server/CDN
+  const localProductEntry = mapProductDocSnap({
+    id: docRef.id,
+    data: () => ({
+      ...docPayloadFinal,
+      id: docRef.id,
+      docId: docRef.id,
+      productImageData: primaryImage || thumbnailData,
+      images: multiImages.length > 0 ? multiImages : (primaryImage ? [primaryImage] : []),
+      variants: finalData.variants || cleanVariants,
+      createdAt: { seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 },
+    }),
   });
+  upsertLocalProductCache(localProductEntry);
 
   return docRef.id;
 };
@@ -1169,8 +1362,52 @@ export const deleteProductsBulk = async (
 
 const PRODUCTS_IDB_CACHE_KEY = 'srk_products_catalog_cache_v1';
 const PRODUCTS_LAST_SYNC_KEY = 'srk_products_last_sync_at_v1';
+const PRODUCTS_LOCAL_MUTATED_EVENT = 'srk-products-local-mutated';
 const PRODUCTS_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for public storefront visitors
-const PRODUCTS_QUERY_LIMIT = 300;
+const PRODUCTS_QUERY_LIMIT = 600;
+
+let firestoreWriteBackoffSlow = false;
+
+async function awaitFirestoreWriteWithTimeout(
+  writePromise: Promise<void>,
+  label: string
+): Promise<void> {
+  const timeoutMs = firestoreWriteBackoffSlow ? 1500 : 7500;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race([
+      writePromise.then(() => 'done' as const),
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), timeoutMs);
+      }),
+    ]);
+    if (res === 'timeout') {
+      firestoreWriteBackoffSlow = true;
+      console.warn(`[Firestore] ${label} queued in local persistent cache (syncing in background)`);
+    } else {
+      firestoreWriteBackoffSlow = false;
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+const upsertLocalProductCache = (product: Product) => {
+  const pid = product.docId || product.id;
+  if (!pid) return;
+  const idx = latestProductsCache.findIndex((p) => (p.docId || p.id) === pid);
+  if (idx >= 0) {
+    const next = [...latestProductsCache];
+    next[idx] = { ...next[idx], ...product };
+    latestProductsCache = next;
+  } else {
+    latestProductsCache = [product, ...latestProductsCache];
+  }
+  persistProductsIdbCache(latestProductsCache);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PRODUCTS_LOCAL_MUTATED_EVENT, { detail: latestProductsCache }));
+  }
+};
 
 export type ProductLoadErrorKind = 'quota' | 'network' | null;
 
@@ -1485,10 +1722,23 @@ export const subscribeToProducts = (
     );
   };
 
+  const onLocalMutated = (evt: Event) => {
+    const detail = (evt as CustomEvent<Product[]>)?.detail;
+    if (Array.isArray(detail) && detail.length > 0) {
+      emitProducts(detail);
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PRODUCTS_LOCAL_MUTATED_EVENT, onLocalMutated);
+  }
+
   void start();
 
   return () => {
     active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PRODUCTS_LOCAL_MUTATED_EVENT, onLocalMutated);
+    }
     if (unsubscribeSnapshot) {
       unsubscribeSnapshot();
     }
@@ -1606,7 +1856,20 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     });
   }
 
-  await updateDoc(doc(db, 'products', docId), updates);
+  await awaitFirestoreWriteWithTimeout(
+    updateDoc(doc(db, 'products', docId), updates),
+    `updateProductData(${docId})`
+  );
+
+  const existingCached = latestProductsCache.find((p) => (p.docId || p.id) === docId);
+  if (existingCached) {
+    upsertLocalProductCache({
+      ...existingCached,
+      ...updates,
+      ...(primaryImage ? { productImageData: primaryImage } : {}),
+      ...(multiImages.length > 0 ? { images: multiImages } : {}),
+    });
+  }
 
   return docId;
 };

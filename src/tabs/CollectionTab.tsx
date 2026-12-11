@@ -27,6 +27,7 @@ import {
   CreateCustomProductModal
 } from '../components/CustomizedProjectModals';
 import { NewProductModal } from '../components/NewProductModal';
+import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { useAuth } from '../contexts/AuthContext';
 import {
   subscribeToQuotations,
@@ -390,6 +391,9 @@ export function CollectionTab({
   const [editingFullProduct, setEditingFullProduct] = useState<Product | null>(null);
   const [fullProductToDelete, setFullProductToDelete] = useState<Product | null>(null);
   const [previewProduct, setPreviewProduct] = useState<{ product: Product; project: CustomizedProject } | null>(null);
+
+  // Bulk Upload Modal state for Project
+  const [bulkUploadProject, setBulkUploadProject] = useState<CustomizedProject | null>(null);
 
   // Legacy custom product edit/delete states (backward compatibility)
   const [legacyEditProject, setLegacyEditProject] = useState<CustomizedProject | null>(null);
@@ -924,6 +928,21 @@ export function CollectionTab({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setBulkUploadProject(project);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                          title="Bulk Upload Products via Excel (.xlsx)"
+                        >
+                          <FileText className="w-4 h-4" />
+                          <span>Bulk Upload</span>
+                        </button>
+                      )}
+
+                      {canManageProjects && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setEditingProject(project);
                             setIsProjectModalOpen(true);
                           }}
@@ -1286,6 +1305,23 @@ export function CollectionTab({
         mode="catalog"
         defaultCategory="Customize"
         projectContextName={activeProductModalProject?.projectName}
+      />
+
+      {/* Bulk Product Upload Modal for Customized Project */}
+      <BulkProductUploadModal
+        isOpen={Boolean(bulkUploadProject)}
+        onClose={() => setBulkUploadProject(null)}
+        vendors={vendors}
+        existingProducts={catalogProducts}
+        defaultCategory="Customize"
+        customizedProjectId={bulkUploadProject?.docId || bulkUploadProject?.id}
+        projectContextName={bulkUploadProject?.projectName}
+        onUploaded={() => {
+          const pid = bulkUploadProject?.docId || bulkUploadProject?.id;
+          if (pid) {
+            setExpandedProjectIds((prev) => ({ ...prev, [pid]: true }));
+          }
+        }}
       />
 
       {/* Legacy Custom Product Modal (only when editing previously saved legacy entries) */}

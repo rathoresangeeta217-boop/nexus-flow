@@ -44,8 +44,17 @@ import {
   subscribeToShowroomStock,
   updateShowroomQrUnit,
   upsertShowroomStockItem,
+  extractProductIdFromShowroomRecord
 } from '../lib/showroom';
-import { Product, isReadyToShipProduct, parsePriceNumber, subscribeToProducts } from '../lib/products';
+import {
+  Product,
+  isReadyToShipProduct,
+  parsePriceNumber,
+  subscribeToProducts,
+  loadProductMediaFromFirestore,
+  isLikelyValidImageSrc
+} from '../lib/products';
+import { getProductFile, getProductImages } from '../lib/fileStorage';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { ShowroomQrDetailPage } from './ShowroomQrDetailPage';
@@ -229,13 +238,40 @@ export function ScannerOnlyApp({
       }
     }
 
+    const pickCatalogThumb = (prod?: Product): string => {
+      if (!prod) return '';
+      const candidates: Array<string | undefined> = [
+        prod.productImageData,
+        prod.thumbnailData,
+        prod.details?.productImageData,
+        ...(Array.isArray(prod.images) ? prod.images : []),
+        ...(Array.isArray(prod.variants) ? prod.variants.map((v) => v?.imageData) : []),
+      ];
+      for (const c of candidates) {
+        if (c && isLikelyValidImageSrc(c)) return c.trim();
+      }
+      return '';
+    };
+
     const byKey = new Map<string, ShowroomStockItem>();
     for (const s of stockItems) {
+      const rtsIdFromDoc =
+        (s.docId && s.docId.startsWith('rts_') ? s.docId.slice(4) : '') ||
+        (s.id && s.id.startsWith('rts_') ? s.id.slice(4) : '');
       const linked =
         (s.productId ? catalogById.get(s.productId.toUpperCase()) : undefined) ||
+        (rtsIdFromDoc ? catalogById.get(rtsIdFromDoc.toUpperCase()) : undefined) ||
         (s.sku ? catalogBySku.get(s.sku.toUpperCase()) : undefined);
       const liveTitle = String(linked?.name || linked?.productName || '').trim();
-      const synced = liveTitle ? { ...s, productName: liveTitle } : s;
+      const resolvedProductId = s.productId || linked?.docId || linked?.id || rtsIdFromDoc || '';
+      const validExistingImage = isLikelyValidImageSrc(s.imageData) ? s.imageData!.trim() : '';
+      const resolvedImage = validExistingImage || pickCatalogThumb(linked);
+      const synced: ShowroomStockItem = {
+        ...s,
+        ...(liveTitle ? { productName: liveTitle } : {}),
+        ...(resolvedProductId ? { productId: resolvedProductId } : {}),
+        imageData: resolvedImage,
+      };
       byKey.set((synced.productId || synced.sku || synced.docId || synced.id).toUpperCase(), synced);
     }
     const rtsCatalog = catalogProducts.filter((p) => p && !p.customizedProjectId && isReadyToShipProduct(p));
@@ -260,7 +296,7 @@ export function ScannerOnlyApp({
         quantity: 0,
         minStockLevel: 2,
         status: 'out_of_stock',
-        imageData: prod.productImageData || prod.thumbnailData || prod.images?.[0] || '',
+        imageData: pickCatalogThumb(prod),
         notes: prod.description || '',
       });
     }
@@ -881,13 +917,83 @@ export function ScannerOnlyApp({
     activeStock?.productName ||
     activeUnit?.productName ||
     'Showroom Product';
-  const activeImage =
-    activeStock?.imageData ||
-    activeUnit?.imageData ||
-    activeCatalog?.productImageData ||
-    activeCatalog?.thumbnailData ||
-    activeCatalog?.images?.[0] ||
-    '';
+
+  const activeProductId = useMemo(
+    () => extractProductIdFromShowroomRecord(activeUnit, activeStock, activeCatalog),
+    [activeUnit, activeStock, activeCatalog]
+  );
+
+  const initialActiveImages = useMemo(() => {
+    const rawList: Array<string | undefined> = [
+      activeCatalog?.productImageData,
+      activeCatalog?.thumbnailData,
+      activeCatalog?.details?.productImageData,
+      ...(activeCatalog?.images || []),
+      ...(activeCatalog?.variants || []).map((v) => v?.imageData),
+      activeStock?.imageData,
+      activeUnit?.imageData
+    ];
+    const out: string[] = [];
+    for (const u of rawList) {
+      if (u && isLikelyValidImageSrc(u)) {
+        const clean = u.trim();
+        if (!out.includes(clean)) out.push(clean);
+      }
+    }
+    return out;
+  }, [activeStock, activeUnit, activeCatalog]);
+
+  const [activeImageCandidates, setActiveImageCandidates] = useState<string[]>(initialActiveImages);
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const fetchedMediaForProductRef = useRef<string>('');
+
+  useEffect(() => {
+    setActiveImageCandidates(initialActiveImages);
+    setActiveImageIdx(0);
+    fetchedMediaForProductRef.current = '';
+  }, [initialActiveImages, activeProductId]);
+
+  const needsActiveMediaFallback =
+    Boolean(activeProductId) &&
+    (activeImageCandidates.length === 0 || activeImageIdx >= activeImageCandidates.length);
+
+  useEffect(() => {
+    if (!needsActiveMediaFallback || !activeProductId) return;
+    if (fetchedMediaForProductRef.current === activeProductId) return;
+    fetchedMediaForProductRef.current = activeProductId;
+    let cancelled = false;
+    (async () => {
+      const extras: string[] = [];
+      const pushValid = (u?: string) => {
+        if (u && isLikelyValidImageSrc(u)) {
+          const clean = u.trim();
+          if (!extras.includes(clean)) extras.push(clean);
+        }
+      };
+      try {
+        const [localPrimary, localGallery] = await Promise.all([
+          getProductFile(activeProductId).catch(() => undefined),
+          getProductImages(activeProductId).catch(() => [] as string[])
+        ]);
+        pushValid(localPrimary);
+        (Array.isArray(localGallery) ? localGallery : []).forEach(pushValid);
+      } catch {}
+      try {
+        const cloud = await loadProductMediaFromFirestore(activeProductId);
+        pushValid(cloud.primaryImage);
+        (cloud.images || []).forEach(pushValid);
+        Object.values(cloud.variantImages || {}).forEach(pushValid);
+      } catch {}
+      if (!cancelled && extras.length > 0) {
+        setActiveImageCandidates((prev) => Array.from(new Set([...prev, ...extras])));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [needsActiveMediaFallback, activeProductId]);
+
+  const activeImage = activeImageCandidates[activeImageIdx] || '';
   const activePrice = Number(activeStock?.unitPrice ?? activeUnit?.unitPrice ?? 0);
   const isVerifiedThisWeek = Boolean(activeUnit && activeUnit.lastScannedWeek === currentWeekKey);
   const isSoldUnit = activeUnit?.status === 'sold';
@@ -1323,6 +1429,7 @@ export function ScannerOnlyApp({
                           src={activeImage}
                           alt={activeProductName}
                           referrerPolicy="no-referrer"
+                          onError={() => setActiveImageIdx((idx) => idx + 1)}
                           className="w-full h-full object-contain p-1"
                         />
                       ) : (

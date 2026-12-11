@@ -1,4 +1,79 @@
-import { fetchCatalogFromFirestoreRest } from './_firestoreRest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+function getFirestoreBaseUrl(): string {
+  let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
+  let databaseId =
+    process.env.FIREBASE_DATABASE_ID ||
+    'ai-studio-nexusflowenterpr-71986131-a5cc-4eb8-8637-e19c6c912d2c';
+
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+        projectId = parsed.projectId.trim();
+      }
+      if (typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
+        databaseId = parsed.firestoreDatabaseId.trim();
+      }
+    }
+  } catch {}
+
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents`;
+}
+
+function decodeValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('referenceValue' in val) return val.referenceValue;
+  if ('arrayValue' in val) {
+    const arr = val.arrayValue?.values;
+    return Array.isArray(arr) ? arr.map(decodeValue) : [];
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function decodeDoc(docObj: any): Record<string, any> | null {
+  if (!docObj || typeof docObj !== 'object' || typeof docObj.name !== 'string') return null;
+  const segments = docObj.name.split('/');
+  const docId = segments[segments.length - 1] || '';
+  const fields = docObj.fields || {};
+  const data: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    data[k] = decodeValue(v);
+  }
+  return { ...data, docId, id: data.id || docId };
+}
+
+function toMillis(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof val === 'object' && typeof val.seconds === 'number') return val.seconds * 1000;
+  return 0;
+}
+
+let warmCache: { products: any[]; fetchedAt: number } | null = null;
+const WARM_TTL_MS = 5 * 60 * 1000;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {
@@ -6,42 +81,74 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const result = await fetchCatalogFromFirestoreRest();
-
-    if (result.quotaExceeded && result.products.length === 0) {
-      res.setHeader('Cache-Control', 'no-store');
-      return res.status(429).json({
-        error: 'Catalog temporarily busy due to Firestore daily quota limit.',
-        quotaExceeded: true,
-        products: [],
-      });
+    const now = Date.now();
+    if (warmCache && now - warmCache.fetchedAt < WARM_TTL_MS) {
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=600, stale-while-revalidate=86400');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
+      return res.status(200).json({ products: warmCache.products, stale: false, cachedAt: new Date(warmCache.fetchedAt).toISOString() });
     }
 
-    // Serve via Vercel Edge CDN for 10 min and keep serving stale cache up to 24h while revalidating
-    res.setHeader(
-      'Cache-Control',
-      'public, max-age=60, s-maxage=600, stale-while-revalidate=86400'
-    );
-    res.setHeader(
-      'CDN-Cache-Control',
-      'public, s-maxage=600, stale-while-revalidate=86400'
-    );
-    res.setHeader(
-      'Vercel-CDN-Cache-Control',
-      'public, s-maxage=600, stale-while-revalidate=86400'
-    );
+    const baseUrl = getFirestoreBaseUrl();
+    const collected: any[] = [];
+    let pageToken: string | undefined;
 
+    for (let page = 0; page < 5; page++) {
+      const url = new URL(`${baseUrl}/products`);
+      url.searchParams.set('pageSize', '100');
+      if (pageToken) url.searchParams.set('pageToken', pageToken);
+
+      const resp = await fetch(url.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+
+      if (resp.status === 429) {
+        if (warmCache && warmCache.products.length > 0) {
+          res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=600, stale-while-revalidate=86400');
+          return res.status(200).json({ products: warmCache.products, stale: true, cachedAt: new Date(warmCache.fetchedAt).toISOString() });
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(429).json({
+          error: 'Catalog temporarily busy due to Firestore daily quota limit.',
+          quotaExceeded: true,
+          products: [],
+        });
+      }
+
+      if (!resp.ok) {
+        throw new Error(`Firestore REST error ${resp.status}`);
+      }
+
+      const json = (await resp.json()) as { documents?: any[]; nextPageToken?: string };
+      const docs = Array.isArray(json.documents) ? json.documents : [];
+      for (const d of docs) {
+        const decoded = decodeDoc(d);
+        if (decoded) collected.push(decoded);
+      }
+
+      if (!json.nextPageToken || collected.length >= 500) break;
+      pageToken = json.nextPageToken;
+    }
+
+    collected.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    warmCache = { products: collected, fetchedAt: Date.now() };
+
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=600, stale-while-revalidate=86400');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
     return res.status(200).json({
-      products: result.products,
-      stale: result.stale,
+      products: collected,
+      stale: false,
       cachedAt: new Date().toISOString(),
     });
   } catch (error: any) {
-    console.error('[api/catalog] Failed to fetch catalog:', error);
+    console.error('[api/catalog] Error:', error);
+    if (warmCache && warmCache.products.length > 0) {
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400');
+      return res.status(200).json({ products: warmCache.products, stale: true });
+    }
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(502).json({
-      error: 'Could not load catalog right now.',
-      products: [],
-    });
+    return res.status(502).json({ error: 'Could not load catalog right now.', products: [] });
   }
 }

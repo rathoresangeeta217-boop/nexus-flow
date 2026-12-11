@@ -380,6 +380,11 @@ export function NewProductModal({
     }
   };
 
+  const stripAutoExecMaterialVariants = (list: ProductVariant[], cat?: string) =>
+    isExecutiveTableCategory(cat)
+      ? list.filter((v) => !(v.variantType === 'custom' && /^material$/i.test((v.groupName || '').trim())))
+      : list;
+
   // Load existing variants, images, and 360 data if editing
   useEffect(() => {
     if (isOpen && initialData) {
@@ -405,11 +410,21 @@ export function NewProductModal({
             }
             return v;
           }));
-          setVariants(ensureExecutiveTableStandardVariants(loaded, catForVariants, targetId));
+          setVariants(
+            stripAutoExecMaterialVariants(
+              ensureExecutiveTableStandardVariants(loaded, catForVariants, targetId),
+              catForVariants
+            )
+          );
         };
         loadVariantImages();
       } else {
-        setVariants(ensureExecutiveTableStandardVariants([], catForVariants, targetId));
+        setVariants(
+          stripAutoExecMaterialVariants(
+            ensureExecutiveTableStandardVariants([], catForVariants, targetId),
+            catForVariants
+          )
+        );
       }
 
       // Load product images
@@ -443,7 +458,12 @@ export function NewProductModal({
         });
       }
     } else if (isOpen && !initialData) {
-      setVariants(ensureExecutiveTableStandardVariants([], defaultCategory));
+      setVariants(
+        stripAutoExecMaterialVariants(
+          ensureExecutiveTableStandardVariants([], defaultCategory),
+          defaultCategory
+        )
+      );
       setSizeMaterialPrices({});
       setProductImages([]);
     }
@@ -453,7 +473,14 @@ export function NewProductModal({
   useEffect(() => {
     if (!isOpen) return;
     if (isExecutiveTableCategory(formData.category)) {
-      setVariants(prev => (prev.length === 0 ? ensureExecutiveTableStandardVariants([], formData.category) : prev));
+      setVariants(prev =>
+        prev.length === 0
+          ? stripAutoExecMaterialVariants(
+              ensureExecutiveTableStandardVariants([], formData.category),
+              formData.category
+            )
+          : stripAutoExecMaterialVariants(prev, formData.category)
+      );
     }
   }, [isOpen, formData.category]);
   
@@ -818,10 +845,12 @@ export function NewProductModal({
   ];
 
   const renderCustomVariantBuilder = (extraPresets?: { label: string; title: string; options: { name: string; price?: string; colorCode?: string; priceMode?: 'total' | 'addon' }[] }[]) => {
+    const isExecTable = isExecutiveTableCategory(formData.category);
     const customGroups: Record<string, ProductVariant[]> = {};
     variants.forEach(v => {
       if (v.variantType === 'custom' || (v.groupName && v.variantType !== 'color' && v.variantType !== 'size' && v.variantType !== 'side_storage' && v.variantType !== 'electric')) {
         const gName = v.groupName?.trim() || 'Custom Option Group';
+        if (isExecTable && /^material$/i.test(gName)) return;
         if (!customGroups[gName]) customGroups[gName] = [];
         customGroups[gName].push(v);
       }
@@ -856,19 +885,21 @@ export function NewProductModal({
                 + {p.label}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => handleAddCustomVariantGroup('Material', [
-                { name: 'PLPB', price: '0', priceMode: 'addon' },
-                { name: 'MDF', price: '0', priceMode: 'addon' },
-                { name: 'HDHMR', price: '0', priceMode: 'addon' },
-                { name: 'PLY LAMINATE', price: '0', priceMode: 'addon' },
-                { name: 'PVC', price: '0', priceMode: 'addon' }
-              ])}
-              className="px-2 py-1 bg-white hover:bg-indigo-50 hover:border-indigo-300 border border-slate-200 rounded-md text-[10px] font-semibold text-slate-700 transition-colors cursor-pointer"
-            >
-              + Material
-            </button>
+            {!isExecTable && (
+              <button
+                type="button"
+                onClick={() => handleAddCustomVariantGroup('Material', [
+                  { name: 'PLPB', price: '0', priceMode: 'addon' },
+                  { name: 'MDF', price: '0', priceMode: 'addon' },
+                  { name: 'HDHMR', price: '0', priceMode: 'addon' },
+                  { name: 'PLY LAMINATE', price: '0', priceMode: 'addon' },
+                  { name: 'PVC', price: '0', priceMode: 'addon' }
+                ])}
+                className="px-2 py-1 bg-white hover:bg-indigo-50 hover:border-indigo-300 border border-slate-200 rounded-md text-[10px] font-semibold text-slate-700 transition-colors cursor-pointer"
+              >
+                + Material
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleAddCustomVariantGroup('Side Storage Options', [
