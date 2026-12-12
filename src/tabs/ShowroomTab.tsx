@@ -118,6 +118,8 @@ interface ShowroomTabProps {
 type MergedShowroomStockItem = ShowroomStockItem & {
   isReadyToShipCatalog?: boolean;
   hasSavedStockDoc?: boolean;
+  catalogCreatedAt?: any;
+  catalogUpdatedAt?: any;
 };
 
 const SUB_TABS: Array<{ id: ShowroomSubTab; label: string; icon: React.ComponentType<any> }> = [
@@ -359,19 +361,49 @@ function formatDateTime(ts: any): string {
   }
 }
 
-function isSameDay(ts: any): boolean {
-  if (!ts) return false;
+function toDateSafe(ts: any): Date | null {
+  if (!ts) return null;
   try {
-    const d = typeof ts?.toDate === 'function' ? ts.toDate() : new Date(ts);
-    const now = new Date();
-    return (
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate()
-    );
+    if (ts instanceof Date) {
+      return Number.isNaN(ts.getTime()) ? null : ts;
+    }
+    if (typeof ts?.toDate === 'function') {
+      const d = ts.toDate();
+      return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+    }
+    if (typeof ts === 'object') {
+      const secs = ts.seconds ?? ts._seconds;
+      if (typeof secs === 'number' && Number.isFinite(secs)) {
+        const d = new Date(secs * 1000);
+        return Number.isNaN(d.getTime()) ? null : d;
+      }
+    }
+    if (typeof ts === 'number' && Number.isFinite(ts)) {
+      const ms = ts < 1e12 ? ts * 1000 : ts;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(ts);
+    return Number.isNaN(d.getTime()) ? null : d;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function getTimestampMs(ts: any): number {
+  const d = toDateSafe(ts);
+  return d ? d.getTime() : 0;
+}
+
+function isSameDay(ts: any): boolean {
+  const d = toDateSafe(ts);
+  if (!d) return false;
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
 }
 
 export function ShowroomTab({
@@ -415,13 +447,20 @@ export function ShowroomTab({
   const [localStockSearch, setLocalStockSearch] = useState('');
   const [stockZoneFilter, setStockZoneFilter] = useState('ALL');
   const [stockStatusFilter, setStockStatusFilter] = useState<'ALL' | 'in_stock' | 'low_stock' | 'out_of_stock'>('ALL');
-  const [visibleStockCount, setVisibleStockCount] = useState(60);
+  const [stockDateFilter, setStockDateFilter] = useState<'ALL' | 'latest_batch' | 'today' | 'no_qr'>('ALL');
+  const [stockSortBy, setStockSortBy] = useState<'newest' | 'default'>('newest');
+  const [latestDownloadCount, setLatestDownloadCount] = useState<string>('64');
+  const [selectedStockDocIds, setSelectedStockDocIds] = useState<Set<string>>(() => new Set());
+  const [visibleStockCount, setVisibleStockCount] = useState(100);
   const [isStockModalOpen, setIsStockModalOpen] = useState(false);
   const [editingStockItem, setEditingStockItem] = useState<MergedShowroomStockItem | null>(null);
   const [tagPreviewDocId, setTagPreviewDocId] = useState<string | null>(null);
   const [tagActiveUnitId, setTagActiveUnitId] = useState<string | null>(null);
   const [openedQrDetailCode, setOpenedQrDetailCode] = useState<string | null>(null);
-  const [bulkQrDownloading, setBulkQrDownloading] = useState<'pdf' | 'zip' | null>(null);
+  const [bulkQrDownloading, setBulkQrDownloading] = useState<{
+    scope: 'all' | 'latest' | 'latest_batch' | 'today' | 'filtered' | 'selected';
+    format: 'pdf' | 'zip';
+  } | null>(null);
   const [bulkQrProgress, setBulkQrProgress] = useState<{ done: number; total: number } | null>(null);
   const [bulkQrError, setBulkQrError] = useState<string | null>(null);
 
@@ -483,11 +522,14 @@ export function ShowroomTab({
       qrReady = true;
       markReady();
     });
-    const unsubCatalog = subscribeToProducts((list) => {
-      setCatalogProducts(list);
-      productsReady = true;
-      markReady();
-    });
+    const unsubCatalog = subscribeToProducts(
+      (list) => {
+        setCatalogProducts(list);
+        productsReady = true;
+        markReady();
+      },
+      { live: true }
+    );
     const unsubOrders = subscribeToOrders((list) => {
       setOrders(list);
     });
@@ -614,6 +656,8 @@ export function ShowroomTab({
         notes: existing?.notes || '',
         createdBy: existing?.createdBy,
         createdAt: existing?.createdAt || prod.createdAt,
+        catalogCreatedAt: prod.createdAt,
+        catalogUpdatedAt: prod.updatedAt,
         updatedAt: existing?.updatedAt,
         isReadyToShipCatalog: true,
         hasSavedStockDoc: Boolean(existing?.docId)
@@ -669,8 +713,8 @@ export function ShowroomTab({
 
   // Reset pagination when search or filter changes
   useEffect(() => {
-    setVisibleStockCount(60);
-  }, [localStockSearch, searchQuery, stockZoneFilter, stockStatusFilter]);
+    setVisibleStockCount(100);
+  }, [localStockSearch, searchQuery, stockZoneFilter, stockStatusFilter, stockDateFilter, stockSortBy]);
 
   // ---------- COMPUTED METRICS ----------
 
@@ -811,9 +855,87 @@ export function ShowroomTab({
 
   // ---------- FILTERED LISTS ----------
 
+  const getItemUploadMs = (item: MergedShowroomStockItem): number =>
+    Math.max(
+      getTimestampMs(item.catalogCreatedAt),
+      getTimestampMs(item.catalogUpdatedAt),
+      getTimestampMs(item.createdAt)
+    );
+
+  const newestSortedRtsItems = useMemo(() => {
+    return stockItems
+      .filter((item) => item.isReadyToShipCatalog)
+      .slice()
+      .sort((a, b) => {
+        const diff = getItemUploadMs(b) - getItemUploadMs(a);
+        if (diff !== 0) return diff;
+        return (a.productName || '').localeCompare(b.productName || '');
+      });
+  }, [stockItems]);
+
+  const latestUploadMs = useMemo(
+    () => (newestSortedRtsItems.length > 0 ? getItemUploadMs(newestSortedRtsItems[0]) : 0),
+    [newestSortedRtsItems]
+  );
+
+  const latestBatchRtsItems = useMemo(() => {
+    if (latestUploadMs <= 0) return [];
+    const windowMs = 12 * 60 * 60 * 1000;
+    return newestSortedRtsItems.filter((item) => {
+      const ms = getItemUploadMs(item);
+      return ms > 0 && latestUploadMs - ms <= windowMs;
+    });
+  }, [newestSortedRtsItems, latestUploadMs]);
+
+  const parsedLatestCount = useMemo(() => {
+    const raw = parseInt(latestDownloadCount, 10);
+    const fallback = 64;
+    const val = Number.isFinite(raw) && raw > 0 ? raw : fallback;
+    return readyToShipTotalCount > 0 ? Math.min(val, readyToShipTotalCount) : val;
+  }, [latestDownloadCount, readyToShipTotalCount]);
+
+  const todayRtsItems = useMemo(
+    () =>
+      stockItems.filter(
+        (item) =>
+          item.isReadyToShipCatalog &&
+          (isSameDay(item.catalogCreatedAt || item.createdAt) || isSameDay(item.catalogUpdatedAt))
+      ),
+    [stockItems]
+  );
+
+  const noQrRtsItems = useMemo(
+    () =>
+      stockItems.filter(
+        (item) => item.isReadyToShipCatalog && getUnitsForStockItem(item).length === 0
+      ),
+    [stockItems, qrUnitsByStockKey]
+  );
+
   const combinedStockQuery = (localStockSearch || searchQuery).trim().toLowerCase();
   const filteredStock = useMemo(() => {
-    return stockItems.filter((item) => {
+    const latestBatchIds =
+      stockDateFilter === 'latest_batch'
+        ? new Set(latestBatchRtsItems.map((i) => i.docId || i.id))
+        : null;
+
+    const list = stockItems.filter((item) => {
+      if (stockDateFilter === 'latest_batch') {
+        if (!latestBatchIds?.has(item.docId || item.id)) return false;
+      } else if (stockDateFilter === 'today') {
+        if (
+          !(
+            item.isReadyToShipCatalog &&
+            (isSameDay(item.catalogCreatedAt || item.createdAt) || isSameDay(item.catalogUpdatedAt))
+          )
+        ) {
+          return false;
+        }
+      } else if (stockDateFilter === 'no_qr') {
+        if (!(item.isReadyToShipCatalog && getUnitsForStockItem(item).length === 0)) {
+          return false;
+        }
+      }
       if (stockZoneFilter !== 'ALL' && item.floorZone !== stockZoneFilter) return false;
       const derivedStatus = computeStockStatus(item.quantity, item.minStockLevel || 2, item.status);
       if (stockStatusFilter !== 'ALL' && derivedStatus !== stockStatusFilter) return false;
@@ -827,7 +949,63 @@ export function ShowroomTab({
         (item.finishColor || '').toLowerCase().includes(combinedStockQuery)
       );
     });
-  }, [stockItems, stockZoneFilter, stockStatusFilter, combinedStockQuery]);
+
+    if (stockSortBy === 'newest') {
+      return list.slice().sort((a, b) => {
+        const diff = getItemUploadMs(b) - getItemUploadMs(a);
+        if (diff !== 0) return diff;
+        return (a.productName || '').localeCompare(b.productName || '');
+      });
+    }
+    return list;
+  }, [
+    stockItems,
+    latestBatchRtsItems,
+    stockDateFilter,
+    stockSortBy,
+    stockZoneFilter,
+    stockStatusFilter,
+    combinedStockQuery,
+    qrUnitsByStockKey
+  ]);
+
+  const filteredRtsItems = useMemo(
+    () => filteredStock.filter((item) => item.isReadyToShipCatalog),
+    [filteredStock]
+  );
+
+  const selectedRtsItems = useMemo(
+    () =>
+      stockItems.filter(
+        (item) => item.isReadyToShipCatalog && selectedStockDocIds.has(item.docId || item.id)
+      ),
+    [stockItems, selectedStockDocIds]
+  );
+
+  const toggleStockRowSelection = (docId: string) => {
+    setSelectedStockDocIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const allFilteredSelected =
+    filteredStock.length > 0 &&
+    filteredStock.every((item) => selectedStockDocIds.has(item.docId || item.id));
+
+  const toggleSelectAllFilteredStock = () => {
+    setSelectedStockDocIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filteredStock.forEach((item) => next.delete(item.docId || item.id));
+      } else {
+        filteredStock.forEach((item) => next.add(item.docId || item.id));
+      }
+      return next;
+    });
+  };
 
   const combinedBillQuery = (localBillSearch || searchQuery).trim().toLowerCase();
   const filteredBills = useMemo(() => {
@@ -1147,21 +1325,46 @@ export function ShowroomTab({
     }
   };
 
-  // Build Unit #1 QR list for all Ready to Ship products and download in 1 click (PDF sheet or ZIP of PNGs)
-  const handleDownloadAllReadyToShipUnit1Qrs = async (format: 'pdf' | 'zip') => {
+  // Build Unit #1 QR list for Ready to Ship products (Latest N, Latest Batch, Today, Selected, Filtered, or All) and download in 1 click
+  const handleDownloadAllReadyToShipUnit1Qrs = async (
+    format: 'pdf' | 'zip',
+    scope: 'all' | 'latest' | 'latest_batch' | 'today' | 'filtered' | 'selected' = 'all'
+  ) => {
     if (bulkQrDownloading) return;
-    const readyToShipItems = stockItems
-      .filter((item) => item.isReadyToShipCatalog)
-      .slice()
-      .sort((a, b) => (a.productName || '').localeCompare(b.productName || ''));
+
+    const readyToShipItems =
+      scope === 'latest'
+        ? newestSortedRtsItems.slice(0, parsedLatestCount)
+        : scope === 'latest_batch'
+        ? latestBatchRtsItems.slice()
+        : scope === 'today'
+        ? todayRtsItems
+            .slice()
+            .sort((a, b) => (a.productName || '').localeCompare(b.productName || ''))
+        : scope === 'selected'
+        ? selectedRtsItems
+            .slice()
+            .sort((a, b) => (a.productName || '').localeCompare(b.productName || ''))
+        : scope === 'filtered'
+        ? filteredRtsItems.slice()
+        : stockItems
+            .filter((item) => item.isReadyToShipCatalog)
+            .slice()
+            .sort((a, b) => (a.productName || '').localeCompare(b.productName || ''));
 
     if (readyToShipItems.length === 0) {
-      setBulkQrError('No Ready to Ship products found to download.');
+      setBulkQrError(
+        scope === 'today'
+          ? 'No Ready to Ship products uploaded today were found.'
+          : scope === 'selected'
+          ? 'Select at least one Ready to Ship product to download.'
+          : 'No Ready to Ship products found to download.'
+      );
       return;
     }
 
     setBulkQrError(null);
-    setBulkQrDownloading(format);
+    setBulkQrDownloading({ scope, format });
     setBulkQrProgress({ done: 0, total: readyToShipItems.length });
 
     try {
@@ -1194,14 +1397,27 @@ export function ShowroomTab({
       }
 
       const dateTag = new Date().toISOString().slice(0, 10);
+      const filePrefix =
+        scope === 'latest'
+          ? `Latest-${entries.length}-Ready-to-Ship-Unit1-QRs`
+          : scope === 'latest_batch'
+          ? `Latest-Batch-${entries.length}-Ready-to-Ship-Unit1-QRs`
+          : scope === 'today'
+          ? 'Today-Ready-to-Ship-Unit1-QRs'
+          : scope === 'selected'
+          ? 'Selected-Ready-to-Ship-Unit1-QRs'
+          : scope === 'filtered'
+          ? 'Filtered-Ready-to-Ship-Unit1-QRs'
+          : 'Ready-to-Ship-Unit1-QRs';
+
       if (format === 'pdf') {
         await downloadBulkQrLabelsPdf(entries, {
-          fileName: `Ready-to-Ship-Unit1-QRs-${dateTag}.pdf`,
+          fileName: `${filePrefix}-${dateTag}.pdf`,
           onProgress: (done, total) => setBulkQrProgress({ done, total })
         });
       } else {
         await downloadBulkQrLabelsZip(entries, {
-          fileName: `Ready-to-Ship-Unit1-QRs-${dateTag}.zip`,
+          fileName: `${filePrefix}-${dateTag}.zip`,
           onProgress: (done, total) => setBulkQrProgress({ done, total })
         });
       }
@@ -1948,28 +2164,113 @@ export function ShowroomTab({
                   Value: <span className="font-bold text-slate-900">₹{metrics.totalStockValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
                 </div>
                 {readyToShipTotalCount > 0 && (
-                  <div className="inline-flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="inline-flex items-center gap-1 bg-indigo-50 border border-indigo-200 rounded-lg p-0.5 pl-2">
+                      <span className="text-[11px] font-semibold text-indigo-800 whitespace-nowrap">
+                        Latest
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={readyToShipTotalCount}
+                        value={latestDownloadCount}
+                        onChange={(e) => setLatestDownloadCount(e.target.value)}
+                        aria-label="Number of latest uploaded products to download Unit 1 QRs"
+                        className="w-12 px-1.5 py-1 text-xs font-mono font-bold text-center border border-indigo-200 rounded bg-white text-indigo-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={Boolean(bulkQrDownloading)}
+                        onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf', 'latest')}
+                        title={`Directly download Unit #1 QR PDF for the ${parsedLatestCount} newest Ready to Ship products`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {bulkQrDownloading?.scope === 'latest' && bulkQrDownloading.format === 'pdf' && bulkQrProgress
+                          ? `Preparing PDF (${bulkQrProgress.done}/${bulkQrProgress.total})...`
+                          : `Download Latest ${parsedLatestCount} Unit 1 QRs PDF`}
+                      </button>
+                    </div>
+
+                    {selectedRtsItems.length > 0 && (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={Boolean(bulkQrDownloading)}
+                          onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf', 'selected')}
+                          title={`Download printable PDF sheet of Unit #1 QR codes for ${selectedRtsItems.length} selected products`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {bulkQrDownloading?.scope === 'selected' && bulkQrDownloading.format === 'pdf' && bulkQrProgress
+                            ? `PDF (${bulkQrProgress.done}/${bulkQrProgress.total})...`
+                            : `Selected PDF (${selectedRtsItems.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStockDocIds(new Set())}
+                          title="Clear row selection"
+                          className="px-2 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+
+                    {latestBatchRtsItems.length > 0 &&
+                      latestBatchRtsItems.length !== parsedLatestCount && (
+                        <button
+                          type="button"
+                          disabled={Boolean(bulkQrDownloading)}
+                          onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf', 'latest_batch')}
+                          title={`Download Unit #1 QR PDF for the ${latestBatchRtsItems.length} products in your latest upload batch`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {bulkQrDownloading?.scope === 'latest_batch' && bulkQrDownloading.format === 'pdf' && bulkQrProgress
+                            ? `PDF (${bulkQrProgress.done}/${bulkQrProgress.total})...`
+                            : `Latest Batch PDF (${latestBatchRtsItems.length})`}
+                        </button>
+                      )}
+
+                    {filteredRtsItems.length > 0 &&
+                      filteredRtsItems.length < readyToShipTotalCount &&
+                      stockDateFilter !== 'latest_batch' && (
+                        <button
+                          type="button"
+                          disabled={Boolean(bulkQrDownloading)}
+                          onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf', 'filtered')}
+                          title={`Download printable PDF sheet of Unit #1 QR codes for ${filteredRtsItems.length} filtered products`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {bulkQrDownloading?.scope === 'filtered' && bulkQrDownloading.format === 'pdf' && bulkQrProgress
+                            ? `PDF (${bulkQrProgress.done}/${bulkQrProgress.total})...`
+                            : `Filtered PDF (${filteredRtsItems.length})`}
+                        </button>
+                      )}
+
                     <button
                       type="button"
                       disabled={Boolean(bulkQrDownloading)}
-                      onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf')}
+                      onClick={() => handleDownloadAllReadyToShipUnit1Qrs('pdf', 'all')}
                       title={`Download printable PDF sheet of Unit #1 QR codes for all ${readyToShipTotalCount} Ready to Ship products`}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      {bulkQrDownloading === 'pdf' && bulkQrProgress
+                      {bulkQrDownloading?.scope === 'all' && bulkQrDownloading.format === 'pdf' && bulkQrProgress
                         ? `Preparing PDF (${bulkQrProgress.done}/${bulkQrProgress.total})...`
-                        : `Download All Unit 1 QRs (${readyToShipTotalCount})`}
+                        : `All Unit 1 QRs (${readyToShipTotalCount})`}
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(bulkQrDownloading)}
-                      onClick={() => handleDownloadAllReadyToShipUnit1Qrs('zip')}
+                      onClick={() => handleDownloadAllReadyToShipUnit1Qrs('zip', 'all')}
                       title={`Download ZIP of individual Unit #1 PNG QR codes for all ${readyToShipTotalCount} Ready to Ship products`}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      {bulkQrDownloading === 'zip' && bulkQrProgress
+                      {bulkQrDownloading?.scope === 'all' && bulkQrDownloading.format === 'zip' && bulkQrProgress
                         ? `ZIP (${bulkQrProgress.done}/${bulkQrProgress.total})...`
                         : 'PNGs (ZIP)'}
                     </button>
@@ -2028,6 +2329,40 @@ export function ShowroomTab({
                     )
                   )}
                 </select>
+
+                <select
+                  value={stockSortBy}
+                  onChange={(e) => setStockSortBy(e.target.value as 'newest' | 'default')}
+                  aria-label="Sort showroom stock products"
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="newest">Sort: Newest First</option>
+                  <option value="default">Sort: Qty &amp; A–Z</option>
+                </select>
+
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
+                  {(
+                    [
+                      { id: 'ALL', label: 'All Uploads' },
+                      { id: 'latest_batch', label: `Latest Batch (${latestBatchRtsItems.length})` },
+                      { id: 'today', label: `Added Today (${todayRtsItems.length})` },
+                      { id: 'no_qr', label: `No QR Yet (${noQrRtsItems.length})` }
+                    ] as const
+                  ).map((df) => (
+                    <button
+                      key={df.id}
+                      type="button"
+                      onClick={() => setStockDateFilter(df.id)}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        stockDateFilter === df.id
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {df.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
@@ -2069,7 +2404,7 @@ export function ShowroomTab({
                 <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
                   {stockItems.length === 0
                     ? 'Products uploaded under the Ready to Ship category automatically appear here so you can update showroom stock quantities.'
-                    : 'Try clearing your search query or switching the stock status filter.'}
+                    : 'Try clearing your search query or switching the stock status / upload filter.'}
                 </p>
               </div>
             ) : (
@@ -2078,6 +2413,16 @@ export function ShowroomTab({
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500">
+                        <th className="py-3 pl-4 pr-2 w-9">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredSelected}
+                            onChange={toggleSelectAllFilteredStock}
+                            aria-label="Select all filtered products"
+                            title={`Select or deselect all ${filteredStock.length} filtered products`}
+                            className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          />
+                        </th>
                         <th className="py-3 px-4">Product & SKU</th>
                         <th className="py-3 px-4">Floor Zone</th>
                         <th className="py-3 px-4">Status</th>
@@ -2093,8 +2438,26 @@ export function ShowroomTab({
                         const itemUnits = getUnitsForStockItem(item);
                         const activeItemUnits = itemUnits.filter((u) => u.status === 'available');
                         const isGeneratingThis = generatingQrForDocId === docId;
+                        const isSelected = selectedStockDocIds.has(docId);
+                        const isAddedToday =
+                          Boolean(item.isReadyToShipCatalog) &&
+                          isSameDay(item.catalogCreatedAt || item.createdAt);
                         return (
-                          <tr key={docId} className="hover:bg-slate-50/70 transition-colors">
+                          <tr
+                            key={docId}
+                            className={`transition-colors ${
+                              isSelected ? 'bg-indigo-50/50 hover:bg-indigo-50/80' : 'hover:bg-slate-50/70'
+                            }`}
+                          >
+                            <td className="py-3 pl-4 pr-2">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleStockRowSelection(docId)}
+                                aria-label={`Select ${item.productName}`}
+                                className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                              />
+                            </td>
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-3 min-w-[230px]">
                                 <ShowroomProductThumb
@@ -2117,6 +2480,12 @@ export function ShowroomTab({
                                   </div>
                                   <div className="text-xs text-slate-500 truncate max-w-[260px]">
                                     <span className="font-mono text-slate-700">{item.sku}</span>
+                                    {isAddedToday && (
+                                      <>
+                                        {' · '}
+                                        <span className="font-semibold text-indigo-600">Today</span>
+                                      </>
+                                    )}
                                     {' · '}
                                     <span>{item.category}</span>
                                     {item.dimensions ? ` · ${item.dimensions}` : ''}

@@ -184,7 +184,10 @@ export default function App() {
     return <ScannerOnlyApp onOpenProduct={handleOpenScannedProduct} />;
   }
 
-  if (loading && !isProductUrl(currentPath)) {
+  const requiresAuthSplash =
+    isAdminLoginUrl(currentPath) || isAdminPanelUrl(currentPath) || isAdminSession;
+
+  if (loading && requiresAuthSplash && !isProductUrl(currentPath)) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
         <div className="w-12 h-12 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg animate-pulse mb-3">

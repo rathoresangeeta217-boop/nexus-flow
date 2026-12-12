@@ -8,6 +8,7 @@ import {
   fetchCatalogFromFirestoreRest,
   fetchProductMediaFromFirestoreRest,
   fetchBannerFromFirestoreRest,
+  invalidateCatalogWarmCache,
   isValidFirestoreDocId,
 } from "./api/_firestoreRest";
 
@@ -775,6 +776,12 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Could not load catalog right now.", products: [] });
     }
+  });
+
+  app.post("/api/catalog/invalidate", (_req, res) => {
+    invalidateCatalogWarmCache();
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).json({ ok: true });
   });
 
   app.get("/api/product-media", async (req, res) => {

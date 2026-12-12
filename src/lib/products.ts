@@ -525,6 +525,34 @@ export const getExecutiveTableLowestMatrixPrice = (
     return 0;
   }
   const effectiveMatrix = getProductEffectivePriceMatrix(product, localMap);
+  const sizeVariants = (product.variants || []).filter(
+    (v) => v && (v.variantType === 'size' || Boolean(v.size))
+  );
+  const suppressedMats = new Set(
+    (product.suppressedStandardVariants || [])
+      .filter((k) => typeof k === 'string' && k.startsWith('material:'))
+      .map((k) => normalizeExecutiveMaterialKey(k.slice('material:'.length)))
+  );
+
+  if (sizeVariants.length > 0 || suppressedMats.size > 0) {
+    const activeSizeKeys = sizeVariants.length > 0
+      ? new Set(sizeVariants.map((v) => normalizeExecutiveSizeKey(v.size || v.name)).filter(Boolean))
+      : null;
+    const filteredMatrix: ExecutiveTablePriceMatrix = {};
+    for (const [sKey, matMap] of Object.entries(effectiveMatrix)) {
+      if (activeSizeKeys && !activeSizeKeys.has(normalizeExecutiveSizeKey(sKey))) continue;
+      const nextMatMap: Record<string, number> = {};
+      for (const [mKey, price] of Object.entries(matMap || {})) {
+        if (suppressedMats.has(normalizeExecutiveMaterialKey(mKey))) continue;
+        nextMatMap[mKey] = price;
+      }
+      if (Object.keys(nextMatMap).length > 0) {
+        filteredMatrix[sKey] = nextMatMap;
+      }
+    }
+    const filteredLowest = computeLowestMatrixPrice(filteredMatrix);
+    if (filteredLowest > 0) return filteredLowest;
+  }
   return computeLowestMatrixPrice(effectiveMatrix);
 };
 
@@ -573,16 +601,77 @@ const normalizeReturnStorageKey = (val?: string): string =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 
+export const computeSuppressedExecutiveStandardVariants = (
+  variants: ProductVariant[] | undefined | null,
+  category?: string,
+  preserveSuppressed?: string[] | null
+): string[] => {
+  if (!isExecutiveTableCategory(category)) return [];
+  const list = Array.isArray(variants) ? variants.filter(Boolean) : [];
+  const suppressed: string[] = [];
+
+  const presentColorKeys = new Set(
+    list
+      .filter((v) => v.variantType === 'color' || Boolean((v.color || v.colorCode) && !v.size && !v.sideStorage && !v.electricOption))
+      .map((v) => normalizeColorKey(v.color || v.name))
+      .filter(Boolean)
+  );
+  for (const col of EXECUTIVE_TABLE_STANDARD_COLORS) {
+    const key = normalizeColorKey(col.name);
+    if (!presentColorKeys.has(key)) {
+      suppressed.push(`color:${key}`);
+    }
+  }
+
+  const presentSizeKeys = new Set(
+    list
+      .filter((v) => v.variantType === 'size' || Boolean(v.size))
+      .map((v) => normalizeSizeKey(v.size || v.name))
+      .filter(Boolean)
+  );
+  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
+    const key = normalizeSizeKey(sizeLabel);
+    if (!presentSizeKeys.has(key)) {
+      suppressed.push(`size:${key}`);
+    }
+  }
+
+  const presentReturnKeys = new Set(
+    list
+      .filter((v) => v.variantType === 'side_storage' || Boolean(v.sideStorage))
+      .map((v) => normalizeReturnStorageKey(v.sideStorage || v.name))
+      .filter(Boolean)
+  );
+  for (const ret of EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES) {
+    const key = normalizeReturnStorageKey(ret.name);
+    if (!presentReturnKeys.has(key)) {
+      suppressed.push(`side_storage:${key}`);
+    }
+  }
+
+  if (Array.isArray(preserveSuppressed)) {
+    for (const key of preserveSuppressed) {
+      if (typeof key === 'string' && key.startsWith('material:') && !suppressed.includes(key)) {
+        suppressed.push(key);
+      }
+    }
+  }
+
+  return suppressed;
+};
+
 export const ensureExecutiveTableStandardVariants = (
   existingVariants: ProductVariant[] | undefined | null,
   category?: string,
-  productKey?: string
+  productKey?: string,
+  suppressedKeys?: string[] | null
 ): ProductVariant[] => {
   const base = Array.isArray(existingVariants) ? existingVariants.filter(Boolean) : [];
   if (!isExecutiveTableCategory(category)) {
     return base;
   }
 
+  const suppressedSet = new Set(Array.isArray(suppressedKeys) ? suppressedKeys : []);
   const prefix = (productKey || 'exec').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'exec';
   const stdReturnByKey = new Map<string, (typeof EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES)[number]>(
     EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES.map((item) => [normalizeReturnStorageKey(item.name), item])
@@ -598,8 +687,24 @@ export const ensureExecutiveTableStandardVariants = (
     );
   };
 
+  const isExplicitlySuppressed = (v: ProductVariant) => {
+    if (v.variantType === 'custom' && /material/i.test(v.groupName || '')) {
+      return suppressedSet.has(`material:${normalizeMaterialKey(v.name)}`);
+    }
+    if (v.variantType === 'size' || Boolean(v.size)) {
+      return suppressedSet.has(`size:${normalizeSizeKey(v.size || v.name)}`);
+    }
+    if (v.variantType === 'side_storage' || Boolean(v.sideStorage)) {
+      return suppressedSet.has(`side_storage:${normalizeReturnStorageKey(v.sideStorage || v.name)}`);
+    }
+    if (v.variantType === 'color' || Boolean((v.color || v.colorCode) && !v.electricOption && v.variantType !== 'custom')) {
+      return suppressedSet.has(`color:${normalizeColorKey(v.color || v.name)}`);
+    }
+    return false;
+  };
+
   const result: ProductVariant[] = base
-    .filter((v) => !isRemovedLegacyReturnStorage(v))
+    .filter((v) => !isRemovedLegacyReturnStorage(v) && !isExplicitlySuppressed(v))
     .map((v) => {
       if (v.variantType === 'size' || Boolean(v.size)) {
         const mappedReturn = v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name);
@@ -624,7 +729,7 @@ export const ensureExecutiveTableStandardVariants = (
 
   for (const col of EXECUTIVE_TABLE_STANDARD_COLORS) {
     const key = normalizeColorKey(col.name);
-    if (!existingColorKeys.has(key)) {
+    if (!existingColorKeys.has(key) && !suppressedSet.has(`color:${key}`)) {
       const slug = key.replace(/[^a-z0-9]+/g, '_');
       result.push({
         id: `exec_col_${prefix}_${slug}`,
@@ -648,7 +753,7 @@ export const ensureExecutiveTableStandardVariants = (
 
   for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
     const key = normalizeSizeKey(sizeLabel);
-    if (!existingSizeKeys.has(key)) {
+    if (!existingSizeKeys.has(key) && !suppressedSet.has(`size:${key}`)) {
       const returnStorageSize = getExecutiveTableReturnStorageSize(sizeLabel) || undefined;
       result.push({
         id: `exec_sz_${prefix}_${key}`,
@@ -672,7 +777,7 @@ export const ensureExecutiveTableStandardVariants = (
 
   for (const mat of EXECUTIVE_TABLE_STANDARD_MATERIALS) {
     const key = normalizeMaterialKey(mat);
-    if (!existingMaterialKeys.has(key)) {
+    if (!existingMaterialKeys.has(key) && !suppressedSet.has(`material:${key}`)) {
       const slug = key.replace(/[^a-z0-9]+/g, '_');
       result.push({
         id: `exec_mat_${prefix}_${slug}`,
@@ -695,7 +800,7 @@ export const ensureExecutiveTableStandardVariants = (
 
   for (const ret of EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES) {
     const key = normalizeReturnStorageKey(ret.name);
-    if (!existingReturnStorageKeys.has(key)) {
+    if (!existingReturnStorageKeys.has(key) && !suppressedSet.has(`side_storage:${key}`)) {
       result.push({
         id: `exec_ret_${prefix}_${ret.key}`,
         variantType: 'side_storage',
@@ -761,6 +866,7 @@ export interface Product {
   tableType?: TableFilterType;
   tableStyles?: TableStyleOption[];
   variants?: ProductVariant[];
+  suppressedStandardVariants?: string[];
   hasVariants?: boolean;
   sizeMaterialPrices?: ExecutiveTablePriceMatrix;
   productImageData?: string;
@@ -772,6 +878,7 @@ export interface Product {
   customizedProjectId?: string;
   customizedProjectName?: string;
   createdAt: any;
+  updatedAt?: any;
 }
 
 export const resolveProductTableType = (p?: Partial<Product> | null): TableFilterType => {
@@ -894,7 +1001,12 @@ const mapProductDocSnap = (docSnap: { id: string; data: () => any }): Product =>
     }
     return v;
   });
-  const variants = ensureExecutiveTableStandardVariants(rawVariants, resolvedCategory, docSnap.id);
+  const variants = ensureExecutiveTableStandardVariants(
+    rawVariants,
+    resolvedCategory,
+    docSnap.id,
+    Array.isArray(data.suppressedStandardVariants) ? data.suppressedStandardVariants : undefined
+  );
 
   return {
     ...data,
@@ -966,7 +1078,8 @@ export const getCatalogProductsSnapshot = async (): Promise<Product[]> => {
           variants: ensureExecutiveTableStandardVariants(
             p.variants,
             p.category || p.details?.category,
-            p.docId || p.id
+            p.docId || p.id,
+            p.suppressedStandardVariants
           ),
         }));
         latestProductsCache = normalized;
@@ -1451,9 +1564,17 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
   const resolvedCategory = finalData.category || finalData.details?.category || '';
   const resolvedDescription = finalData.description || finalData.details?.details || finalData.details?.description || '';
 
+  const effectiveSuppressed = Array.isArray(finalData.suppressedStandardVariants)
+    ? finalData.suppressedStandardVariants
+    : Array.isArray(finalData.variants) && finalData.variants.length > 0 && isExecutiveTableCategory(resolvedCategory)
+    ? computeSuppressedExecutiveStandardVariants(finalData.variants, resolvedCategory)
+    : [];
+
   const enrichedVariants = ensureExecutiveTableStandardVariants(
     finalData.variants || [],
-    resolvedCategory
+    resolvedCategory,
+    undefined,
+    effectiveSuppressed
   );
 
   // 1. Save variant images to IndexedDB and create lightweight variants for Firestore
@@ -1549,6 +1670,7 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     description: resolvedDescription,
     specifications: cleanSpecs,
     variants: cleanVariants,
+    ...(effectiveSuppressed.length > 0 ? { suppressedStandardVariants: effectiveSuppressed } : {}),
     hasVariants: cleanVariants.length > 0,
     ...(thumbnailData ? { thumbnailData } : {}),
     ...(hasAnyMedia ? { mediaSyncedAt: new Date().toISOString() } : {}),
@@ -1584,6 +1706,9 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     }),
   });
   upsertLocalProductCache(localProductEntry);
+  if (typeof window !== 'undefined') {
+    fetch('/api/catalog/invalidate', { method: 'POST' }).catch(() => {});
+  }
 
   return docRef.id;
 };
@@ -1697,6 +1822,9 @@ const upsertLocalProductCache = (product: Product) => {
   }
   persistProductsIdbCache(latestProductsCache);
   if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(PRODUCTS_LAST_SYNC_KEY, String(Date.now()));
+    } catch {}
     window.dispatchEvent(new CustomEvent(PRODUCTS_LOCAL_MUTATED_EVENT, { detail: latestProductsCache }));
   }
 };
@@ -1909,7 +2037,8 @@ export const subscribeToProducts = (
             variants: ensureExecutiveTableStandardVariants(
               p.variants,
               p.category || p.details?.category,
-              p.docId || p.id
+              p.docId || p.id,
+              p.suppressedStandardVariants
             ),
           }));
           emitProducts(normalized);
@@ -2087,8 +2216,21 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     updates.description = resolvedDescription;
   }
   if (cleanVariants !== undefined) {
+    const existingCachedForSuppressed = latestProductsCache.find((p) => (p.docId || p.id) === docId);
+    const resolvedSuppressed = Array.isArray(finalData.suppressedStandardVariants)
+      ? finalData.suppressedStandardVariants
+      : isExecutiveTableCategory(resolvedCategory)
+      ? computeSuppressedExecutiveStandardVariants(
+          finalData.variants,
+          resolvedCategory,
+          existingCachedForSuppressed?.suppressedStandardVariants
+        )
+      : undefined;
     updates.variants = cleanVariants;
     updates.hasVariants = cleanVariants.length > 0;
+    if (resolvedSuppressed !== undefined) {
+      updates.suppressedStandardVariants = resolvedSuppressed;
+    }
   }
   if (Array.isArray(finalData.specifications)) {
     updates.specifications = finalData.specifications
@@ -2155,19 +2297,42 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     });
   }
 
+  updates.updatedAt = new Date().toISOString();
+
   await awaitFirestoreWriteWithTimeout(
     updateDoc(doc(db, 'products', docId), updates),
     `updateProductData(${docId})`
   );
 
   const existingCached = latestProductsCache.find((p) => (p.docId || p.id) === docId);
-  if (existingCached) {
-    upsertLocalProductCache({
-      ...existingCached,
+  const nextSuppressed = updates.suppressedStandardVariants ?? existingCached?.suppressedStandardVariants;
+  const nextVariantsRaw = finalData.variants || cleanVariants || existingCached?.variants || [];
+  const nextCategory =
+    resolvedCategory || existingCached?.category || existingCached?.details?.category || '';
+  const mergedLocalProduct: Product = mapProductDocSnap({
+    id: docId,
+    data: () => ({
+      ...(existingCached || {}),
       ...updates,
+      id: existingCached?.id || docId,
+      docId,
+      name: resolvedName || existingCached?.name || 'Untitled Product',
+      productName: resolvedName || existingCached?.name || 'Untitled Product',
+      category: nextCategory,
+      suppressedStandardVariants: nextSuppressed,
+      variants: ensureExecutiveTableStandardVariants(
+        nextVariantsRaw,
+        nextCategory,
+        docId,
+        nextSuppressed
+      ),
       ...(primaryImage ? { productImageData: primaryImage } : {}),
       ...(multiImages.length > 0 ? { images: multiImages } : {}),
-    });
+    }),
+  });
+  upsertLocalProductCache(mergedLocalProduct);
+  if (typeof window !== 'undefined') {
+    fetch('/api/catalog/invalidate', { method: 'POST' }).catch(() => {});
   }
 
   return docId;

@@ -29,6 +29,7 @@ import {
   loadProductMediaFromFirestore,
   isExecutiveTableCategory,
   ensureExecutiveTableStandardVariants,
+  computeSuppressedExecutiveStandardVariants,
   EXECUTIVE_TABLE_STANDARD_SIZES,
   EXECUTIVE_TABLE_STANDARD_MATERIALS,
   EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES,
@@ -163,6 +164,7 @@ export function NewProductModal({
   const [tableStyles, setTableStyles] = useState<TableStyleOption[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [sizeMaterialPrices, setSizeMaterialPrices] = useState<ExecutiveTablePriceMatrix>({});
+  const [deletedExecMaterials, setDeletedExecMaterials] = useState<string[]>([]);
   const [specifications, setSpecifications] = useState<ProductSpecification[]>([
     { label: '', value: '' }
   ]);
@@ -397,8 +399,7 @@ export function NewProductModal({
         const prevAutoLabel = formatColorComboName(currentStops);
         const nextAutoLabel = formatColorComboName(nextStops);
         const currentDisplay = (v.color || v.name || '').trim();
-        const shouldSyncLabel =
-          !currentDisplay || currentDisplay === prevAutoLabel || currentDisplay === v.name;
+        const shouldSyncLabel = !currentDisplay || currentDisplay === prevAutoLabel;
         const nextLabel = shouldSyncLabel ? nextAutoLabel : currentDisplay;
 
         return {
@@ -625,6 +626,7 @@ export function NewProductModal({
 
   // Load existing variants, images, and 360 data if editing
   useEffect(() => {
+    let cancelled = false;
     if (isOpen && initialData) {
       const targetId = initialData.docId || initialData.id;
 
@@ -634,32 +636,59 @@ export function NewProductModal({
           ? getProductEffectivePriceMatrix(initialData)
           : {}
       );
+      const initSuppressedMats = Array.isArray(initialData.suppressedStandardVariants)
+        ? initialData.suppressedStandardVariants
+            .filter((k: any): k is string => typeof k === 'string' && k.startsWith('material:'))
+            .map((k: string) => k.slice('material:'.length).trim().toLowerCase().replace(/\s+/g, ' '))
+            .filter(Boolean)
+        : [];
+      setDeletedExecMaterials(Array.from(new Set(initSuppressedMats)));
 
-      // Load variants
+      // Load variants synchronously first so user edits aren't overwritten, then hydrate missing images by ID
       if (initialData.variants && initialData.variants.length > 0) {
-        const loadVariantImages = async () => {
+        const initialNormalized = stripAutoExecMaterialVariants(
+          ensureExecutiveTableStandardVariants(
+            initialData.variants,
+            catForVariants,
+            targetId,
+            initialData.suppressedStandardVariants
+          ),
+          catForVariants
+        );
+        setVariants(initialNormalized);
+
+        const hydrateVariantImages = async () => {
           const cloudMedia = targetId ? await loadProductMediaFromFirestore(targetId) : null;
-          const loaded = await Promise.all(initialData.variants.map(async (v: ProductVariant) => {
-            if (!v.imageData && v.id) {
-              const cloudVImg = cloudMedia?.variantImages?.[v.id];
-              if (cloudVImg) return { ...v, imageData: cloudVImg };
-              const data = await getVariantFile(v.id);
-              if (data) return { ...v, imageData: data };
-            }
-            return v;
-          }));
-          setVariants(
-            stripAutoExecMaterialVariants(
-              ensureExecutiveTableStandardVariants(loaded, catForVariants, targetId),
-              catForVariants
-            )
+          const imgById: Record<string, string> = {};
+          await Promise.all(
+            initialNormalized.map(async (v: ProductVariant) => {
+              if (!v.imageData && v.id) {
+                const cloudVImg = cloudMedia?.variantImages?.[v.id];
+                if (cloudVImg) {
+                  imgById[v.id] = cloudVImg;
+                  return;
+                }
+                const data = await getVariantFile(v.id);
+                if (data) imgById[v.id] = data;
+              }
+            })
           );
+          if (!cancelled && Object.keys(imgById).length > 0) {
+            setVariants((prev) =>
+              prev.map((v) => (!v.imageData && v.id && imgById[v.id] ? { ...v, imageData: imgById[v.id] } : v))
+            );
+          }
         };
-        loadVariantImages();
+        void hydrateVariantImages();
       } else {
         setVariants(
           stripAutoExecMaterialVariants(
-            ensureExecutiveTableStandardVariants([], catForVariants, targetId),
+            ensureExecutiveTableStandardVariants(
+              [],
+              catForVariants,
+              targetId,
+              initialData.suppressedStandardVariants
+            ),
             catForVariants
           )
         );
@@ -681,6 +710,7 @@ export function NewProductModal({
           getProductFile(targetId).catch(() => undefined),
           loadProductMediaFromFirestore(targetId).catch(() => ({ images: [], spin360Images: [], variantImages: {} } as any))
         ]).then(([idbImgs, idbPrimary, cloud]) => {
+          if (cancelled) return;
           const merged = Array.from(new Set([
             ...dedupedInitial,
             ...(cloud?.primaryImage ? [cloud.primaryImage] : []),
@@ -703,8 +733,12 @@ export function NewProductModal({
         )
       );
       setSizeMaterialPrices({});
+      setDeletedExecMaterials([]);
       setProductImages([]);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, initialData, defaultCategory]);
 
   // If user switches to Executive Table category on a new product with no variants yet, pre-fill standard sizes & colours
@@ -891,6 +925,21 @@ export function NewProductModal({
     }));
   };
 
+  const handleUpdateColorOrComboName = (variant: ProductVariant, nextVal: string, includeColorField = true) => {
+    const patch: Partial<ProductVariant> = {
+      name: nextVal,
+      ...(includeColorField ? { color: nextVal } : {}),
+    };
+    if (isColorComboVariant(variant)) {
+      const currentStops = getVariantComboColors(variant);
+      const parts = nextVal.split('+').map((p) => p.trim());
+      if (currentStops.length >= 2 && parts.length === currentStops.length && parts.every(Boolean)) {
+        patch.comboColors = currentStops.map((st, idx) => ({ ...st, name: parts[idx] }));
+      }
+    }
+    handleUpdateVariant(variant.id, patch);
+  };
+
   const handleDeleteVariant = (id: string) => {
     setVariants(prev => prev.filter(v => v.id !== id));
   };
@@ -947,6 +996,41 @@ export function NewProductModal({
         .map(s => `${s.label}: ${s.value}`)
         .join(' | ');
 
+      const suppressedStandardVariants = isExecutiveTableCategory(finalCategory)
+        ? computeSuppressedExecutiveStandardVariants(
+            variants,
+            finalCategory,
+            deletedExecMaterials.map((m) => `material:${m}`)
+          )
+        : undefined;
+
+      const activeSizeVariants = variants.filter(
+        v => v.variantType === 'size' || (v.size && !v.colorCode && !v.sideStorage && !v.electricOption)
+      );
+      const deletedMatUpperSet = new Set(
+        deletedExecMaterials.map((m) => normalizeExecutiveMaterialKey(m)).filter(Boolean)
+      );
+      let filteredSizeMaterialPrices = sizeMaterialPrices;
+      if (isExecutiveTableCategory(finalCategory) && sizeMaterialPrices) {
+        const activeSizeKeys =
+          activeSizeVariants.length > 0
+            ? new Set(activeSizeVariants.map(v => normalizeExecutiveSizeKey(v.size || v.name)).filter(Boolean))
+            : null;
+        const pruned: ExecutiveTablePriceMatrix = {};
+        for (const [sKey, matMap] of Object.entries(sizeMaterialPrices)) {
+          if (activeSizeKeys && !activeSizeKeys.has(normalizeExecutiveSizeKey(sKey))) continue;
+          const nextMatMap: Record<string, number> = {};
+          for (const [mKey, val] of Object.entries(matMap || {})) {
+            if (deletedMatUpperSet.has(normalizeExecutiveMaterialKey(mKey))) continue;
+            nextMatMap[mKey] = val;
+          }
+          if (Object.keys(nextMatMap).length > 0) {
+            pruned[sKey] = nextMatMap;
+          }
+        }
+        filteredSizeMaterialPrices = pruned;
+      }
+
       if (onAddProduct) {
         await onAddProduct({
           ...formData,
@@ -961,12 +1045,13 @@ export function NewProductModal({
           specification: typedDescription || formattedSpecSummary,
           specifications: cleanSpecs,
           variants: variants,
+          ...(suppressedStandardVariants !== undefined ? { suppressedStandardVariants } : {}),
           hasVariants: variants.length > 0,
           isBestSeller,
           tableType,
           tableStyles,
-          ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(sizeMaterialPrices) > 0
-            ? { sizeMaterialPrices }
+          ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(filteredSizeMaterialPrices) > 0
+            ? { sizeMaterialPrices: filteredSizeMaterialPrices }
             : {}),
           details: {
             details: typedDescription,
@@ -1004,6 +1089,7 @@ export function NewProductModal({
       setTableStyles([]);
       setProductImages([]);
       setVariants([]);
+      setDeletedExecMaterials([]);
       setCustomCategoryMode(false);
       setCustomCategoryVal('');
       
@@ -1318,10 +1404,7 @@ export function NewProductModal({
                             <input 
                               type="text"
                               value={v.name || ''}
-                              onChange={(e) => handleUpdateVariant(v.id, {
-                                name: e.target.value,
-                                ...(isColorComboVariant(v) || v.colorCode ? { color: e.target.value } : {})
-                              })}
+                              onChange={(e) => handleUpdateColorOrComboName(v, e.target.value, Boolean(isColorComboVariant(v) || v.colorCode))}
                               placeholder={isColorComboVariant(v) ? 'e.g. Classic Walnut + Frosty White' : 'e.g. Sub-Option Name'}
                               className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                             />
@@ -2121,7 +2204,7 @@ export function NewProductModal({
                                 <input 
                                   type="text"
                                   value={v.color || v.name || ''}
-                                  onChange={(e) => handleUpdateVariant(v.id, { color: e.target.value, name: e.target.value })}
+                                  onChange={(e) => handleUpdateColorOrComboName(v, e.target.value, true)}
                                   placeholder={isCombo ? 'Combo Name (e.g. Classic Walnut + Frosty White)' : 'Colour Name (e.g. Classic Walnut)'}
                                   className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
                                 />
@@ -2272,72 +2355,149 @@ export function NewProductModal({
                         ))}
 
                         {/* Size × Material Price Matrix (Individual prices for this Executive Table) */}
-                        {isExecutiveTableCategory(formData.category) && (
-                          <div className="mt-4 pt-4 border-t border-slate-200">
-                            <div className="flex items-center justify-between gap-2 mb-2">
-                              <div>
-                                <h6 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
-                                  Size × Material Price Matrix (₹) — This Table Only
-                                </h6>
-                                <p className="text-[11px] text-slate-500">
-                                  Enter the specific ₹ price for every Size &amp; Material combination of this Executive Table.
-                                </p>
+                        {isExecutiveTableCategory(formData.category) && (() => {
+                          const normalizeMatSlug = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
+                          const deletedMatSet = new Set(deletedExecMaterials.map(normalizeMatSlug));
+                          const activeExecMaterials = EXECUTIVE_TABLE_STANDARD_MATERIALS.filter(
+                            mat => !deletedMatSet.has(normalizeMatSlug(mat))
+                          );
+                          const removedExecMaterials = EXECUTIVE_TABLE_STANDARD_MATERIALS.filter(
+                            mat => deletedMatSet.has(normalizeMatSlug(mat))
+                          );
+                          const handleDeleteExecMaterial = (matLabel: string) => {
+                            const slug = normalizeMatSlug(matLabel);
+                            const mKey = normalizeExecutiveMaterialKey(matLabel);
+                            setDeletedExecMaterials(prev => (prev.includes(slug) ? prev : [...prev, slug]));
+                            setSizeMaterialPrices(prev => {
+                              const next: ExecutiveTablePriceMatrix = {};
+                              for (const [sKey, matMap] of Object.entries(prev || {})) {
+                                const rest: Record<string, number> = { ...(matMap || {}) };
+                                delete rest[mKey];
+                                next[sKey] = rest;
+                              }
+                              return next;
+                            });
+                          };
+                          const handleRestoreExecMaterial = (matLabel: string) => {
+                            const slug = normalizeMatSlug(matLabel);
+                            setDeletedExecMaterials(prev => prev.filter(m => m !== slug));
+                          };
+
+                          return (
+                            <div className="mt-4 pt-4 border-t border-slate-200">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                                <div>
+                                  <h6 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                                    Size × Material Price Matrix (₹) — This Table Only
+                                  </h6>
+                                  <p className="text-[11px] text-slate-500">
+                                    Enter ₹ prices or click the trash icon on any material column to remove that material option.
+                                  </p>
+                                </div>
                               </div>
-                            </div>
-                            <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
-                              <table className="w-full text-left border-collapse min-w-[640px]">
-                                <thead>
-                                  <tr className="bg-slate-100 text-[10px] font-bold text-slate-600 uppercase">
-                                    <th className="py-2 px-3">{tableStyles.includes('Simple') ? 'Size' : 'Size & Return'}</th>
-                                    {EXECUTIVE_TABLE_STANDARD_MATERIALS.map(mat => (
-                                      <th key={mat} className="py-2 px-2 text-center">{mat}</th>
-                                    ))}
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                  {EXECUTIVE_TABLE_STANDARD_SIZES.map(sizeLabel => {
-                                    const sKey = normalizeExecutiveSizeKey(sizeLabel);
-                                    const retSize = !tableStyles.includes('Simple') ? getExecutiveTableReturnStorageSize(sizeLabel) : null;
-                                    return (
-                                      <tr key={sizeLabel}>
-                                        <td className="py-2 px-3">
-                                          <div className="text-[11px] font-bold text-slate-800">{sizeLabel}</div>
-                                          {retSize && <div className="text-[10px] text-slate-400">Ret: {retSize}</div>}
-                                        </td>
-                                        {EXECUTIVE_TABLE_STANDARD_MATERIALS.map(mat => {
-                                          const mKey = normalizeExecutiveMaterialKey(mat);
-                                          const customVal = sizeMaterialPrices?.[sKey]?.[mKey];
-                                          return (
-                                            <td key={mat} className="py-1.5 px-1.5">
-                                              <input
-                                                type="number"
-                                                min={0}
-                                                value={customVal && customVal > 0 ? customVal : ''}
-                                                onChange={(e) => {
-                                                  const raw = e.target.value;
-                                                  const num = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
-                                                  setSizeMaterialPrices(prev => ({
-                                                    ...prev,
-                                                    [sKey]: {
-                                                      ...(prev[sKey] || {}),
-                                                      [mKey]: num,
-                                                    },
-                                                  }));
-                                                }}
-                                                placeholder="₹0"
-                                                className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs font-semibold text-slate-900 text-right tabular-nums focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                                              />
-                                            </td>
-                                          );
-                                        })}
+
+                              {removedExecMaterials.length > 0 && (
+                                <div className="flex items-center gap-1.5 flex-wrap mb-2.5 bg-amber-50/70 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                                  <span className="text-[10px] font-bold text-amber-800 uppercase">Removed Materials (click to restore):</span>
+                                  {removedExecMaterials.map(mat => (
+                                    <button
+                                      key={mat}
+                                      type="button"
+                                      onClick={() => handleRestoreExecMaterial(mat)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-white hover:bg-emerald-50 border border-amber-300 hover:border-emerald-300 text-slate-700 hover:text-emerald-700 rounded-md text-[10px] font-bold transition-colors cursor-pointer"
+                                      title={`Restore ${mat} material`}
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <span>{mat}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {activeExecMaterials.length === 0 ? (
+                                <div className="border border-dashed border-slate-300 rounded-xl bg-white p-4 text-center text-xs text-slate-500">
+                                  All materials removed for this table. Click any removed material chip above to restore it.
+                                </div>
+                              ) : (
+                                <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                                  <table className="w-full text-left border-collapse min-w-[540px]">
+                                    <thead>
+                                      <tr className="bg-slate-100 text-[10px] font-bold text-slate-600 uppercase">
+                                        <th className="py-2 px-3">{tableStyles.includes('Simple') ? 'Size' : 'Size & Return'}</th>
+                                        {activeExecMaterials.map(mat => (
+                                          <th key={mat} className="py-2 px-2 text-center">
+                                            <div className="inline-flex items-center justify-center gap-1">
+                                              <span>{mat}</span>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDeleteExecMaterial(mat)}
+                                                className="p-0.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                                title={`Delete ${mat} material`}
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                              </button>
+                                            </div>
+                                          </th>
+                                        ))}
                                       </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {(() => {
+                                        const activeSizeRows = Array.from(
+                                          new Set(
+                                            variants
+                                              .filter(v => v.variantType === 'size' || (v.size && !v.colorCode && !v.sideStorage && !v.electricOption))
+                                              .map(v => (v.size || v.name || '').trim())
+                                              .filter(Boolean)
+                                          )
+                                        );
+                                        const matrixSizes = activeSizeRows.length > 0 ? activeSizeRows : EXECUTIVE_TABLE_STANDARD_SIZES;
+                                        return matrixSizes.map(sizeLabel => {
+                                          const sKey = normalizeExecutiveSizeKey(sizeLabel);
+                                          const retSize = !tableStyles.includes('Simple') ? getExecutiveTableReturnStorageSize(sizeLabel) : null;
+                                          return (
+                                            <tr key={sizeLabel}>
+                                              <td className="py-2 px-3">
+                                                <div className="text-[11px] font-bold text-slate-800">{sizeLabel}</div>
+                                                {retSize && <div className="text-[10px] text-slate-400">Ret: {retSize}</div>}
+                                              </td>
+                                              {activeExecMaterials.map(mat => {
+                                                const mKey = normalizeExecutiveMaterialKey(mat);
+                                                const customVal = sizeMaterialPrices?.[sKey]?.[mKey];
+                                                return (
+                                                  <td key={mat} className="py-1.5 px-1.5">
+                                                    <input
+                                                      type="number"
+                                                      min={0}
+                                                      value={customVal && customVal > 0 ? customVal : ''}
+                                                      onChange={(e) => {
+                                                        const raw = e.target.value;
+                                                        const num = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
+                                                        setSizeMaterialPrices(prev => ({
+                                                          ...prev,
+                                                          [sKey]: {
+                                                            ...(prev[sKey] || {}),
+                                                            [mKey]: num,
+                                                          },
+                                                        }));
+                                                      }}
+                                                      placeholder="₹0"
+                                                      className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs font-semibold text-slate-900 text-right tabular-nums focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                                                    />
+                                                  </td>
+                                                );
+                                              })}
+                                            </tr>
+                                          );
+                                        });
+                                      })()}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
 
                       {/* 3. RETURN / SIDE STORAGE OPTION (Hidden when table style is Simple) */}
@@ -2634,7 +2794,7 @@ export function NewProductModal({
                                   <input
                                     type="text"
                                     value={v.color || v.name || ''}
-                                    onChange={(e) => handleUpdateVariant(v.id, { color: e.target.value, name: e.target.value })}
+                                    onChange={(e) => handleUpdateColorOrComboName(v, e.target.value, true)}
                                     placeholder={isCombo ? 'Combo Name (e.g. Black + Gray)' : 'Color Name (e.g. Gray, Black, Pink)'}
                                     className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
                                   />

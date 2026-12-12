@@ -57,13 +57,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   useEffect(() => {
-    // Safety timer: Ensure loading never stays true indefinitely
+    let active = true;
+    // Hard safety timer: Ensure loading NEVER stays true indefinitely even if Auth/Firestore stalls
     const safetyTimer = setTimeout(() => {
-      setLoading(false);
-    }, 2000);
+      if (active) setLoading(false);
+    }, 1500);
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      clearTimeout(safetyTimer);
+      if (!active) return;
       setUser(currentUser);
       if (currentUser) {
         if (typeof window !== 'undefined' && isAdminRoutePath(window.location.pathname)) {
@@ -75,23 +76,37 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             setIsAdminSession(false);
           }
         }
+
+        // Immediately unblock UI with resolved identity profile while syncing Firestore in background
+        const {
+          defaultRole,
+          defaultName,
+          isKnownSuperAdmin,
+          isKnownAdmin,
+          isKnownSalesExec
+        } = resolveDefaultUserIdentity(currentUser.email, currentUser.displayName);
+
+        const optimisticProfile: UserProfile = {
+          uid: currentUser.uid,
+          email: currentUser.email || '',
+          displayName: currentUser.displayName || defaultName,
+          role: defaultRole,
+          isActive: true,
+        };
+        setProfile((prev) => prev || optimisticProfile);
+        setLoading(false);
+
         try {
-          // Timeout after 2.5s if Firestore connection stalls
-          const fetchPromise = getUserProfile(currentUser.uid);
-          const timeoutPromise = new Promise<UserProfile | null>((resolve) => 
-            setTimeout(() => resolve(null), 2500)
-          );
+          const fetchResult = await Promise.race([
+            getUserProfile(currentUser.uid).then((docProfile) => ({ timedOut: false as const, docProfile })),
+            new Promise<{ timedOut: true; docProfile: null }>((resolve) =>
+              setTimeout(() => resolve({ timedOut: true, docProfile: null }), 2500)
+            ),
+          ]);
+          if (!active) return;
 
-          let p = await Promise.race([fetchPromise, timeoutPromise]);
-          const {
-            defaultRole,
-            defaultName,
-            isKnownSuperAdmin,
-            isKnownAdmin,
-            isKnownSalesExec
-          } = resolveDefaultUserIdentity(currentUser.email, p?.displayName || currentUser.displayName);
-
-          if (p) {
+          if (fetchResult.docProfile) {
+            let p = fetchResult.docProfile;
             if (isKnownSuperAdmin && p.role !== 'super_admin') {
               p = { ...p, role: 'super_admin' };
             } else if (isKnownAdmin && p.role !== 'admin' && p.role !== 'super_admin') {
@@ -104,44 +119,24 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             ) {
               p = { ...p, role: 'sales_executive' };
             }
-          } else {
-            const pData: UserProfile = {
-              uid: currentUser.uid,
-              email: currentUser.email || '',
-              displayName: currentUser.displayName || defaultName,
-              role: defaultRole,
-              isActive: true,
-            };
-            try {
-              await createUserProfile(pData);
-            } catch (createErr) {
+            setProfile(p);
+          } else if (!fetchResult.timedOut) {
+            // Only create profile doc if Firestore confirmed it doesn't exist (never on timeout)
+            createUserProfile(optimisticProfile).catch((createErr) => {
               console.warn("Could not save user profile to firestore", createErr);
-            }
-            p = pData;
+            });
           }
-          setProfile(p);
         } catch (err: any) {
           console.warn("Error fetching/creating profile", err);
-          const { defaultRole, defaultName } = resolveDefaultUserIdentity(
-            currentUser.email,
-            currentUser.displayName
-          );
-
-          setProfile({
-            uid: currentUser.uid,
-            email: currentUser.email || '',
-            displayName: currentUser.displayName || defaultName,
-            role: defaultRole,
-            isActive: true,
-          });
         }
       } else {
         setProfile(null);
         clearAdminLoginSession();
+        setLoading(false);
       }
-      setLoading(false);
     });
     return () => {
+      active = false;
       clearTimeout(safetyTimer);
       unsubscribe();
     };

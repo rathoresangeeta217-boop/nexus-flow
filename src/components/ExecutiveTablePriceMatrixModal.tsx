@@ -506,70 +506,92 @@ export function ExecutiveTablePriceMatrixModal({
                   <div className="flex-1 overflow-auto p-5">
                     <div className="border border-slate-200 rounded-xl overflow-hidden">
                       <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse min-w-[680px]">
-                          <thead>
-                            <tr className="bg-slate-900 text-white text-xs">
-                              <th className="py-3 px-4 font-bold uppercase tracking-wider w-52">
-                                Table Size &amp; Return Storage
-                              </th>
-                              {EXECUTIVE_TABLE_STANDARD_MATERIALS.map((mat) => (
-                                <th
-                                  key={mat}
-                                  className="py-3 px-2.5 font-bold uppercase tracking-wider text-center"
-                                >
-                                  {mat}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-200 bg-white">
-                            {EXECUTIVE_TABLE_STANDARD_SIZES.map((sizeLabel) => {
-                              const sKey = normalizeExecutiveSizeKey(sizeLabel);
-                              const returnSize = getExecutiveTableReturnStorageSize(sizeLabel);
-                              return (
-                                <tr
-                                  key={sizeLabel}
-                                  className="hover:bg-slate-50/70 transition-colors"
-                                >
-                                  <td className="py-3.5 px-4 align-middle">
-                                    <div className="text-xs font-extrabold text-slate-900 tabular-nums">
-                                      {sizeLabel}
-                                    </div>
-                                    {returnSize && (
-                                      <div className="text-[11px] font-medium text-slate-500 mt-0.5 tabular-nums">
-                                        Return: {returnSize}
-                                      </div>
-                                    )}
-                                  </td>
-                                  {EXECUTIVE_TABLE_STANDARD_MATERIALS.map((mat) => {
-                                    const mKey = normalizeExecutiveMaterialKey(mat);
-                                    const val = draft?.[sKey]?.[mKey] ?? 0;
-                                    return (
-                                      <td key={mat} className="py-3 px-2 align-middle">
-                                        <div className="relative">
-                                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                                            ₹
-                                          </span>
-                                          <input
-                                            type="number"
-                                            min={0}
-                                            step={100}
-                                            value={val > 0 ? val : ''}
-                                            onChange={(e) =>
-                                              handleCellChange(sizeLabel, mat, e.target.value)
-                                            }
-                                            placeholder="0"
-                                            className="w-full pl-6 pr-2 py-2 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 text-right tabular-nums focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none bg-white"
-                                          />
-                                        </div>
-                                      </td>
-                                    );
-                                  })}
+                        {(() => {
+                          const suppressedMats = new Set(
+                            (selectedProduct?.suppressedStandardVariants || [])
+                              .filter((k) => typeof k === 'string' && k.startsWith('material:'))
+                              .map((k) => normalizeExecutiveMaterialKey(k.slice('material:'.length)))
+                          );
+                          const activeMaterials = EXECUTIVE_TABLE_STANDARD_MATERIALS.filter(
+                            (mat) => !suppressedMats.has(normalizeExecutiveMaterialKey(mat))
+                          );
+                          const productSizes = Array.from(
+                            new Set(
+                              (selectedProduct?.variants || [])
+                                .filter((v) => v && (v.variantType === 'size' || Boolean(v.size)))
+                                .map((v) => (v.size || v.name || '').trim())
+                                .filter(Boolean)
+                            )
+                          );
+                          const sizesToRender = productSizes.length > 0 ? productSizes : EXECUTIVE_TABLE_STANDARD_SIZES;
+
+                          return (
+                            <table className="w-full text-left border-collapse min-w-[540px]">
+                              <thead>
+                                <tr className="bg-slate-900 text-white text-xs">
+                                  <th className="py-3 px-4 font-bold uppercase tracking-wider w-52">
+                                    Table Size &amp; Return Storage
+                                  </th>
+                                  {activeMaterials.map((mat) => (
+                                    <th
+                                      key={mat}
+                                      className="py-3 px-2.5 font-bold uppercase tracking-wider text-center"
+                                    >
+                                      {mat}
+                                    </th>
+                                  ))}
                                 </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200 bg-white">
+                                {sizesToRender.map((sizeLabel) => {
+                                  const sKey = normalizeExecutiveSizeKey(sizeLabel);
+                                  const returnSize = getExecutiveTableReturnStorageSize(sizeLabel);
+                                  return (
+                                    <tr
+                                      key={sizeLabel}
+                                      className="hover:bg-slate-50/70 transition-colors"
+                                    >
+                                      <td className="py-3.5 px-4 align-middle">
+                                        <div className="text-xs font-extrabold text-slate-900 tabular-nums">
+                                          {sizeLabel}
+                                        </div>
+                                        {returnSize && (
+                                          <div className="text-[11px] font-medium text-slate-500 mt-0.5 tabular-nums">
+                                            Return: {returnSize}
+                                          </div>
+                                        )}
+                                      </td>
+                                      {activeMaterials.map((mat) => {
+                                        const mKey = normalizeExecutiveMaterialKey(mat);
+                                        const val = draft?.[sKey]?.[mKey] ?? 0;
+                                        return (
+                                          <td key={mat} className="py-3 px-2 align-middle">
+                                            <div className="relative">
+                                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                                ₹
+                                              </span>
+                                              <input
+                                                type="number"
+                                                min={0}
+                                                step={100}
+                                                value={val > 0 ? val : ''}
+                                                onChange={(e) =>
+                                                  handleCellChange(sizeLabel, mat, e.target.value)
+                                                }
+                                                placeholder="0"
+                                                className="w-full pl-6 pr-2 py-2 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 text-right tabular-nums focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:outline-none bg-white"
+                                              />
+                                            </div>
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          );
+                        })()}
                       </div>
                     </div>
 

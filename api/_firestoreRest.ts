@@ -93,6 +93,10 @@ const CATALOG_WARM_TTL_MS = 5 * 60 * 1000;
 const MEDIA_WARM_TTL_MS = 15 * 60 * 1000;
 const BANNER_WARM_TTL_MS = 15 * 60 * 1000;
 
+export function invalidateCatalogWarmCache(): void {
+  catalogWarmCache = null;
+}
+
 function toMillis(val: any): number {
   if (!val) return 0;
   if (typeof val === 'number') return val;
