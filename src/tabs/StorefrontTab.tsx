@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
@@ -13,6 +13,7 @@ import { getProductFile, getVariantFile, compressImageFile, saveProductFile, sav
 import { enhanceProductImageHD } from '../lib/imageEnhancer';
 import { computeImageFingerprint } from '../lib/imageHash';
 import fa701d32hHdImg from '../assets/images/executive_table_fa701d32h_hd_1796904083971.jpg';
+import { ProductColorThumb } from '../components/ProductColorThumb';
 
 const resolveRestoredHdImage = (productName?: string, specification?: string): string | null => {
   const hay = `${productName || ''} ${specification || ''}`.toUpperCase();
@@ -20,6 +21,50 @@ const resolveRestoredHdImage = (productName?: string, specification?: string): s
     return fa701d32hHdImg;
   }
   return null;
+};
+
+const resolveColorHexForLabel = (label: string, explicitHex?: string): string => {
+  if (explicitHex && explicitHex.trim()) return explicitHex.trim();
+  const key = (label || '').trim().toLowerCase();
+  const colorMap: Record<string, string> = {
+    'frosty white': '#F8FAFC',
+    'moca brown': '#6D554B',
+    'mocha brown': '#6D554B',
+    mocha: '#6D554B',
+    moca: '#6D554B',
+    wenge: '#3B2820',
+    mahogany: '#5E2C1E',
+    anthracite: '#383E42',
+    ivory: '#F5F0E6',
+    maple: '#D6B48A',
+    cherry: '#8E3B2E',
+    ash: '#B8B4AC',
+    gray: '#8B95A5',
+    grey: '#8B95A5',
+    black: '#202226',
+    pink: '#ec4899',
+    white: '#f8fafc',
+    blue: '#2563eb',
+    navy: '#1e3a8a',
+    red: '#dc2626',
+    green: '#16a34a',
+    mint: '#5eead4',
+    walnut: '#5c4033',
+    teak: '#b57b47',
+    oak: '#c8a165',
+    brown: '#784830',
+    cream: '#f6ebd2',
+    beige: '#dfd5c6',
+    yellow: '#eab308',
+    orange: '#ea580c',
+    purple: '#9333ea',
+    silver: '#cbd5e1',
+    charcoal: '#2d3138',
+  };
+  for (const [k, hex] of Object.entries(colorMap)) {
+    if (key.includes(k)) return hex;
+  }
+  return '#94a3b8';
 };
 import { useAuth } from '../contexts/AuthContext';
 import { subscribeToStorefrontBanner, saveStorefrontBanner, removeStorefrontBanner } from '../lib/storefrontSettings';
@@ -120,6 +165,9 @@ export function StorefrontTab({
   const [selectedSideUnitPosition, setSelectedSideUnitPosition] = useState<'Left Side' | 'Right Side'>('Right Side');
   const [selectedElectricVariantId, setSelectedElectricVariantId] = useState<string | null>(null);
   const [selectedColorVariantId, setSelectedColorVariantId] = useState<string | null>(null);
+  const [isUploadingColorPhoto, setIsUploadingColorPhoto] = useState(false);
+  const colorPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
+  const colorPhotoTargetVariantRef = React.useRef<ProductVariant | null>(null);
   const [selectedCustomVariantIds, setSelectedCustomVariantIds] = useState<Record<string, string>>({});
   const [lastTotalSelectionKey, setLastTotalSelectionKey] = useState<string | null>(null);
   const [lastSelectedVariantId, setLastSelectedVariantId] = useState<string | null>(null);
@@ -446,6 +494,50 @@ export function StorefrontTab({
     } finally {
       setIsQuickUploadingPhoto(false);
       if (quickPhotoInputRef.current) quickPhotoInputRef.current.value = '';
+    }
+  };
+
+  const handleUploadColorVariantPhoto = async (
+    file: File | null,
+    targetVariant: ProductVariant | null
+  ) => {
+    if (!file || !targetVariant || !selectedProduct) return;
+    const targetId = selectedProduct.docId || selectedProduct.id;
+    if (!targetId || targetId === 'alfa_workstation_default') return;
+
+    setIsUploadingColorPhoto(true);
+    try {
+      const compressedDataUrl = await compressImageFile(file);
+      if (!compressedDataUrl) return;
+
+      const updatedVariants = (selectedProduct.variants || []).map(v =>
+        v && v.id === targetVariant.id ? { ...v, imageData: compressedDataUrl } : v
+      );
+
+      await updateProductData(targetId, { variants: updatedVariants });
+
+      setSelectedProduct(prev => (prev ? { ...prev, variants: updatedVariants } : prev));
+      setSelectedProductCloudMedia(prev => ({
+        primaryImage: prev?.primaryImage,
+        images: prev?.images || [],
+        spin360Images: prev?.spin360Images || [],
+        variantImages: {
+          ...(prev?.variantImages || {}),
+          [targetVariant.id]: compressedDataUrl,
+        },
+      }));
+      setLastImageVariantId(targetVariant.id);
+      setActiveImageSrc(compressedDataUrl);
+      setVisualizerView('photo');
+      setEnhanceToast(`Saved photo for ${targetVariant.color || targetVariant.name}`);
+      setTimeout(() => setEnhanceToast(null), 3200);
+    } catch (error: any) {
+      console.error('Color variant photo upload failed:', error);
+      setCloudSyncNotice(error?.message || 'Failed to upload color variant photo.');
+    } finally {
+      setIsUploadingColorPhoto(false);
+      colorPhotoTargetVariantRef.current = null;
+      if (colorPhotoInputRef.current) colorPhotoInputRef.current.value = '';
     }
   };
 
@@ -1534,37 +1626,7 @@ export function StorefrontTab({
                 const colorVariants = allVariants.filter(v => v.variantType === 'color' || Boolean((v.colorCode || v.color) && !v.sideStorage && !v.electricOption && v.variantType !== 'custom'));
                 const customVariants = allVariants.filter(v => v.variantType === 'custom' || Boolean(v.groupName && v.variantType !== 'color' && v.variantType !== 'size' && v.variantType !== 'side_storage' && v.variantType !== 'electric'));
 
-                const resolveColorSwatchHex = (label: string, explicitHex?: string): string => {
-                  if (explicitHex) return explicitHex;
-                  const key = label.trim().toLowerCase();
-                  const colorMap: Record<string, string> = {
-                    gray: '#71717a',
-                    grey: '#71717a',
-                    black: '#18181b',
-                    pink: '#ec4899',
-                    white: '#f8fafc',
-                    blue: '#2563eb',
-                    navy: '#1e3a8a',
-                    red: '#dc2626',
-                    green: '#16a34a',
-                    mint: '#5eead4',
-                    walnut: '#5c4033',
-                    teak: '#b5651d',
-                    oak: '#c8a165',
-                    brown: '#78350f',
-                    cream: '#fef3c7',
-                    beige: '#e7e5e4',
-                    yellow: '#eab308',
-                    orange: '#ea580c',
-                    purple: '#9333ea',
-                    silver: '#cbd5e1',
-                    charcoal: '#27272a',
-                  };
-                  for (const [k, hex] of Object.entries(colorMap)) {
-                    if (key.includes(k)) return hex;
-                  }
-                  return '#94a3b8';
-                };
+                const resolveColorSwatchHex = resolveColorHexForLabel;
 
                 // Dynamically adjust size options when side storage, color, or option choices change
                 const sizeVariants = (() => {
@@ -1764,16 +1826,17 @@ export function StorefrontTab({
                   selectedProduct.name,
                   selectedProduct.specification || selectedProduct.details?.specification
                 );
+                const isPreviewingStorageImage = Boolean(
+                  lastImageVariantId && sideStorageVariants.some((v) => v.id === lastImageVariantId)
+                );
                 const tableHeroImageSrc =
                   restoredSelectedHd ||
                   selectedProductCloudMedia?.primaryImage ||
                   selectedProduct.productImageData ||
                   selectedProduct.images?.[0] ||
                   selectedProduct.thumbnailData ||
+                  (!isPreviewingStorageImage ? activeImageSrc || undefined : undefined) ||
                   undefined;
-                const isPreviewingStorageImage = Boolean(
-                  lastImageVariantId && sideStorageVariants.some((v) => v.id === lastImageVariantId)
-                );
                 const resolvedCurrentImageSrc =
                   restoredSelectedHd ||
                   (isSimpleTableStyle && isPreviewingStorageImage ? undefined : activeImageSrc) ||
@@ -2402,30 +2465,66 @@ export function StorefrontTab({
                       {/* Standard Product Variant Options (Hidden for Workstation, which uses Alfa Configurator below) */}
                       {!isWorkstation && (
                         <>
-                          {/* Color Swatch Selector (Dedicated Color Variants) */}
+                          {/* Shared hidden file input for 1-click admin per-colour real photo upload */}
+                          {canManageStorefront && (
+                            <input
+                              ref={colorPhotoInputRef}
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={e => {
+                                const file = e.target.files?.[0] || null;
+                                void handleUploadColorVariantPhoto(file, colorPhotoTargetVariantRef.current);
+                              }}
+                            />
+                          )}
+
+                          {/* Color Swatch Selector (Dedicated Color Variants — renders actual product preview per finish) */}
                           {colorVariants.length > 0 && (() => {
                             const getVarImg = (v: ProductVariant) => v.imageData || selectedProductCloudMedia?.variantImages?.[v.id];
                             return (
                               <div className="mb-5">
-                                <p className="text-sm font-normal text-slate-900 mb-2.5 flex items-center gap-2 flex-wrap">
-                                  <span className="text-slate-600 font-medium">
-                                    {activeColorVar && isColorComboVariant(activeColorVar) ? 'Colour combo:' : 'Colour:'}
-                                  </span>
-                                  {activeColorVar && (isColorComboVariant(activeColorVar) || activeColorVar.colorCode) && (
-                                    <span
-                                      className="w-3.5 h-3.5 rounded-full border border-slate-300 inline-block shrink-0"
-                                      style={getVariantSwatchStyle(activeColorVar, resolveColorSwatchHex(activeColorVar.color || activeColorVar.name, activeColorVar.colorCode))}
-                                    />
+                                <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+                                  <p className="text-sm font-normal text-slate-900 flex items-center gap-2 flex-wrap">
+                                    <span className="text-slate-600 font-medium">
+                                      {activeColorVar && isColorComboVariant(activeColorVar) ? 'Colour combo:' : 'Colour:'}
+                                    </span>
+                                    {activeColorVar && (isColorComboVariant(activeColorVar) || activeColorVar.colorCode) && (
+                                      <span
+                                        className="w-3.5 h-3.5 rounded-full border border-slate-300 inline-block shrink-0"
+                                        style={getVariantSwatchStyle(activeColorVar, resolveColorSwatchHex(activeColorVar.color || activeColorVar.name, activeColorVar.colorCode))}
+                                      />
+                                    )}
+                                    <span className="font-bold text-slate-900 capitalize">
+                                      {activeColorVar ? (activeColorVar.color || activeColorVar.name) : 'Standard'}
+                                    </span>
+                                  </p>
+                                  {canManageStorefront && activeColorVar && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
+                                    <button
+                                      type="button"
+                                      disabled={isUploadingColorPhoto}
+                                      onClick={() => {
+                                        colorPhotoTargetVariantRef.current = activeColorVar;
+                                        colorPhotoInputRef.current?.click();
+                                      }}
+                                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                      title="Upload a real studio photo for this colour finish"
+                                    >
+                                      {isUploadingColorPhoto ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Upload className="w-3 h-3" />
+                                      )}
+                                      <span>Upload {activeColorVar.color || activeColorVar.name} photo</span>
+                                    </button>
                                   )}
-                                  <span className="font-bold text-slate-900 capitalize">
-                                    {activeColorVar ? (activeColorVar.color || activeColorVar.name) : 'Standard'}
-                                  </span>
-                                </p>
+                                </div>
                                 <div className="flex flex-wrap gap-2.5">
                                   {colorVariants.map(v => {
                                     const colorLabel = v.color || v.name;
                                     const isSelected = selectedColorVariantId === v.id;
-                                    const swatchHex = resolveColorSwatchHex(colorLabel, v.colorCode);
+                                    const comboStops = getVariantComboColors(v);
+                                    const swatchHex = comboStops[0]?.colorCode || resolveColorSwatchHex(colorLabel, v.colorCode);
                                     const swatchStyle = getVariantSwatchStyle(v, swatchHex);
                                     const swatchImg = getVarImg(v);
                                     return (
@@ -2434,38 +2533,36 @@ export function StorefrontTab({
                                         type="button"
                                         onClick={() => {
                                           setSelectedColorVariantId(v.id);
+                                          setVisualizerView('photo');
                                           if (parsePriceNumber(v.price) > 0 && resolveVariantPriceMode(v, baseProductPrice) === 'total') {
                                             setLastTotalSelectionKey('color');
                                           }
                                           void activateVariantImage(v);
                                         }}
-                                        title={colorLabel}
-                                        className={`w-[92px] sm:w-[104px] rounded-xl overflow-hidden bg-white flex flex-col text-left cursor-pointer transition-all ${
+                                        title={`View ${selectedProduct.name} in ${colorLabel}`}
+                                        className={`w-[100px] sm:w-[112px] rounded-xl overflow-hidden bg-white flex flex-col text-left cursor-pointer transition-all ${
                                           isSelected
                                             ? 'border-2 border-[#007185] ring-1 ring-[#007185]/20 shadow-xs'
                                             : 'border border-slate-200 hover:border-slate-400'
                                         }`}
                                       >
-                                        <div className="w-full h-[76px] sm:h-[82px] bg-white p-1.5 flex items-center justify-center relative shrink-0">
-                                          {swatchImg ? (
-                                            <img
-                                              src={swatchImg}
-                                              alt={colorLabel}
-                                              referrerPolicy="no-referrer"
-                                              className="w-full h-full object-contain rounded"
-                                            />
-                                          ) : (
-                                            <div
-                                              className="w-full h-full rounded-lg border border-slate-200/80 shadow-inner"
-                                              style={swatchStyle}
-                                            />
-                                          )}
+                                        <div className="w-full h-[80px] sm:h-[88px] bg-white p-1.5 flex items-center justify-center relative shrink-0">
+                                          <ProductColorThumb
+                                            uploadedImg={swatchImg}
+                                            baseProductImg={tableHeroImageSrc}
+                                            colorLabel={colorLabel}
+                                            swatchStyle={swatchStyle}
+                                          />
                                         </div>
                                         <div
-                                          className={`w-full px-2 py-2 border-t flex-1 flex flex-col justify-center ${
+                                          className={`w-full px-2 py-2 border-t flex-1 flex items-center gap-1.5 ${
                                             isSelected ? 'border-[#007185]/20 bg-[#F7FAFA]' : 'border-slate-100 bg-white'
                                           }`}
                                         >
+                                          <span
+                                            className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                            style={swatchStyle}
+                                          />
                                           <span
                                             className={`text-[11.5px] leading-snug line-clamp-2 capitalize ${
                                               isSelected ? 'font-bold text-slate-900' : 'font-medium text-slate-700'
@@ -2505,20 +2602,42 @@ export function StorefrontTab({
                                 const groupTitleLabel = /combo/i.test(gName) ? `${gName}:` : 'Colour:';
                                 return (
                                   <div key={gName} className="mb-5">
-                                    <p className="text-sm text-slate-900 mb-2.5 flex items-center gap-2 flex-wrap">
-                                      <span className="text-slate-600 font-medium">{groupTitleLabel}</span>
-                                      {selVar && (isColorComboVariant(selVar) || selVar.colorCode) && (
-                                        <span
-                                          className="w-3.5 h-3.5 rounded-full border border-slate-300 inline-block shrink-0"
-                                          style={getVariantSwatchStyle(selVar, resolveColorSwatchHex(selVar.name, selVar.colorCode))}
-                                        />
+                                    <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+                                      <p className="text-sm text-slate-900 flex items-center gap-2 flex-wrap">
+                                        <span className="text-slate-600 font-medium">{groupTitleLabel}</span>
+                                        {selVar && (isColorComboVariant(selVar) || selVar.colorCode) && (
+                                          <span
+                                            className="w-3.5 h-3.5 rounded-full border border-slate-300 inline-block shrink-0"
+                                            style={getVariantSwatchStyle(selVar, resolveColorSwatchHex(selVar.name, selVar.colorCode))}
+                                          />
+                                        )}
+                                        <span className="font-bold text-slate-900 capitalize">{selVar ? selVar.name : 'Default'}</span>
+                                      </p>
+                                      {canManageStorefront && selVar && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
+                                        <button
+                                          type="button"
+                                          disabled={isUploadingColorPhoto}
+                                          onClick={() => {
+                                            colorPhotoTargetVariantRef.current = selVar;
+                                            colorPhotoInputRef.current?.click();
+                                          }}
+                                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                          title="Upload a real studio photo for this colour option"
+                                        >
+                                          {isUploadingColorPhoto ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Upload className="w-3 h-3" />
+                                          )}
+                                          <span>Upload {selVar.name} photo</span>
+                                        </button>
                                       )}
-                                      <span className="font-bold text-slate-900 capitalize">{selVar ? selVar.name : 'Default'}</span>
-                                    </p>
+                                    </div>
                                     <div className="flex flex-wrap gap-2.5">
                                       {vList.map(v => {
                                         const isSel = selId === v.id || (!selId && v.id === vList[0]?.id);
-                                        const swatchHex = resolveColorSwatchHex(v.name, v.colorCode);
+                                        const comboStops = getVariantComboColors(v);
+                                        const swatchHex = comboStops[0]?.colorCode || resolveColorSwatchHex(v.name, v.colorCode);
                                         const swatchStyle = getVariantSwatchStyle(v, swatchHex);
                                         const vPrice = parsePriceNumber(v.price);
                                         const vMode = resolveVariantPriceMode(v, baseProductPrice);
@@ -2529,38 +2648,36 @@ export function StorefrontTab({
                                             type="button"
                                             onClick={() => {
                                               setSelectedCustomVariantIds(prev => ({ ...prev, [gName]: v.id }));
+                                              setVisualizerView('photo');
                                               if (vPrice > 0 && vMode === 'total') {
                                                 setLastTotalSelectionKey(`custom:${gName}`);
                                               }
                                               void activateVariantImage(v);
                                             }}
-                                            title={v.name}
-                                            className={`w-[92px] sm:w-[104px] rounded-xl overflow-hidden bg-white flex flex-col text-left cursor-pointer transition-all ${
+                                            title={`View ${selectedProduct.name} in ${v.name}`}
+                                            className={`w-[100px] sm:w-[112px] rounded-xl overflow-hidden bg-white flex flex-col text-left cursor-pointer transition-all ${
                                               isSel
                                                 ? 'border-2 border-[#007185] ring-1 ring-[#007185]/20 shadow-xs'
                                                 : 'border border-slate-200 hover:border-slate-400'
                                             }`}
                                           >
-                                            <div className="w-full h-[76px] sm:h-[82px] bg-white p-1.5 flex items-center justify-center relative shrink-0">
-                                              {customSwatchImg ? (
-                                                <img
-                                                  src={customSwatchImg}
-                                                  alt={v.name}
-                                                  referrerPolicy="no-referrer"
-                                                  className="w-full h-full object-contain rounded"
-                                                />
-                                              ) : (
-                                                <div
-                                                  className="w-full h-full rounded-lg border border-slate-200/80 shadow-inner"
-                                                  style={swatchStyle}
-                                                />
-                                              )}
+                                            <div className="w-full h-[80px] sm:h-[88px] bg-white p-1.5 flex items-center justify-center relative shrink-0">
+                                              <ProductColorThumb
+                                                uploadedImg={customSwatchImg}
+                                                baseProductImg={tableHeroImageSrc}
+                                                colorLabel={v.name}
+                                                swatchStyle={swatchStyle}
+                                              />
                                             </div>
                                             <div
-                                              className={`w-full px-2 py-2 border-t flex-1 flex flex-col justify-center ${
+                                              className={`w-full px-2 py-2 border-t flex-1 flex items-center gap-1.5 ${
                                                 isSel ? 'border-[#007185]/20 bg-[#F7FAFA]' : 'border-slate-100 bg-white'
                                               }`}
                                             >
+                                              <span
+                                                className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                                style={swatchStyle}
+                                              />
                                               <span
                                                 className={`text-[11.5px] leading-snug line-clamp-2 capitalize ${
                                                   isSel ? 'font-bold text-slate-900' : 'font-medium text-slate-700'

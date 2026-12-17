@@ -1966,7 +1966,7 @@ const PRODUCTS_LAST_SYNC_KEY = 'srk_products_last_sync_at_v1';
 const PRODUCTS_LOCAL_MUTATED_EVENT = 'srk-products-local-mutated';
 const PENDING_CLOUD_SYNC_IDB_KEY = 'srk_pending_product_cloud_sync_v1';
 const PENDING_CLOUD_SYNC_EVENT = 'srk-pending-cloud-sync-changed';
-const PRODUCTS_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for public storefront visitors
+const PRODUCTS_PUBLIC_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes local IndexedDB freshness TTL
 const PRODUCTS_QUERY_LIMIT = 800;
 
 interface PendingCloudSyncEntry {
@@ -2588,74 +2588,63 @@ export const subscribeToProducts = (
     );
     const unorderedQuery = query(getProductsCollection(), limit(PRODUCTS_QUERY_LIMIT));
 
-    // 3. Public storefront visitors use CDN-cached /api/catalog FIRST (hundreds of mobile visitors share 1 Firestore read!)
-    if (!options?.live) {
-      const lastSync =
-        typeof window !== 'undefined' && window.localStorage
-          ? Number(window.localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) || 0)
-          : 0;
-      const cacheFresh =
-        (loadedFromIdb || hasEmittedProducts) &&
-        !options?.forceRefresh &&
-        lastSync > 0 &&
-        Date.now() - lastSync < PRODUCTS_PUBLIC_CACHE_TTL_MS;
+    // 3. Use CDN/server-cached /api/catalog for BOTH public visitors & staff sessions
+    // (avoids expensive continuous full-collection onSnapshot scans; local saves emit PRODUCTS_LOCAL_MUTATED_EVENT immediately)
+    const lastSync =
+      typeof window !== 'undefined' && window.localStorage
+        ? Number(window.localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) || 0)
+        : 0;
+    const effectiveTtl = options?.live ? 10 * 60 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
+    const cacheFresh =
+      (loadedFromIdb || hasEmittedProducts) &&
+      !options?.forceRefresh &&
+      lastSync > 0 &&
+      Date.now() - lastSync < effectiveTtl;
 
-      if (cacheFresh) {
-        options?.onStatus?.({ loading: false, error: null });
-        return;
-      }
-
-      try {
-        const resp = await fetch('/api/catalog', { method: 'GET' });
-        if (resp.ok) {
-          const json = (await resp.json()) as { products?: any[] };
-          if (active && Array.isArray(json?.products)) {
-            const mapped = json.products.map((raw) =>
-              mapProductDocSnap({ id: raw.docId || raw.id, data: () => raw })
-            );
-            emitProducts(mapped);
-            persistProductsIdbCache(mapped);
-            options?.onStatus?.({ loading: false, error: null });
-            return;
-          }
-        }
-        if (resp.status === 429) {
-          await handleLoadError({ code: 'resource-exhausted', message: 'Quota exceeded' });
-          return;
-        }
-      } catch (cdnErr) {
-        console.warn('CDN /api/catalog unavailable, falling back to direct Firestore:', cdnErr);
-      }
-
-      try {
-        const snap = await getDocs(orderedQuery);
-        if (active) await processSnapshot(snap);
-      } catch (err: any) {
-        if (isQuotaError(err)) {
-          await handleLoadError(err);
-          return;
-        }
-        // Retry unordered query only if ordered query failed due to missing index/field
-        try {
-          const fallbackSnap = await getDocs(unorderedQuery);
-          if (active) await processSnapshot(fallbackSnap);
-        } catch (fallbackErr) {
-          await handleLoadError(fallbackErr);
-        }
-      }
+    if (cacheFresh) {
+      options?.onStatus?.({ loading: false, error: null });
       return;
     }
 
-    // 4. Live admin sessions share ONE singleton bounded onSnapshot listener across all tabs
-    registeredLiveSub = {
-      emit: emitProducts,
-      onStatus: options?.onStatus,
-      onError: (err) => {
-        void handleLoadError(err);
-      },
-    };
-    sharedLiveSubscribers.add(registeredLiveSub);
-    ensureSharedLiveListener();
+    try {
+      const catalogUrl = options?.forceRefresh ? '/api/catalog?force=1' : '/api/catalog';
+      const resp = await fetch(catalogUrl, { method: 'GET' });
+      if (resp.ok) {
+        const json = (await resp.json()) as { products?: any[] };
+        if (active && Array.isArray(json?.products)) {
+          const mapped = json.products.map((raw) =>
+            mapProductDocSnap({ id: raw.docId || raw.id, data: () => raw })
+          );
+          emitProducts(mapped);
+          persistProductsIdbCache(mapped);
+          options?.onStatus?.({ loading: false, error: null });
+          return;
+        }
+      }
+      if (resp.status === 429) {
+        await handleLoadError({ code: 'resource-exhausted', message: 'Quota exceeded' });
+        return;
+      }
+    } catch (cdnErr) {
+      console.warn('CDN /api/catalog unavailable, falling back to direct Firestore:', cdnErr);
+    }
+
+    // Fallback to one-time bounded getDocs only if /api/catalog is unreachable
+    try {
+      const snap = await getDocs(orderedQuery);
+      if (active) await processSnapshot(snap);
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        await handleLoadError(err);
+        return;
+      }
+      try {
+        const fallbackSnap = await getDocs(unorderedQuery);
+        if (active) await processSnapshot(fallbackSnap);
+      } catch (fallbackErr) {
+        await handleLoadError(fallbackErr);
+      }
+    }
   };
 
   const onLocalMutated = (evt: Event) => {

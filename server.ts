@@ -785,9 +785,11 @@ async function startServer() {
   });
 
   // Public CDN-cached catalog endpoints (mirrors Vercel serverless functions in /api)
-  app.get("/api/catalog", async (_req, res) => {
+  app.get("/api/catalog", async (req, res) => {
     try {
-      const result = await fetchCatalogFromFirestoreRest();
+      const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
+      const force = rawForce === "1" || rawForce === "true";
+      const result = await fetchCatalogFromFirestoreRest(force);
       if (result.quotaExceeded && result.products.length === 0) {
         res.setHeader("Cache-Control", "no-store");
         return res.status(429).json({
@@ -798,7 +800,7 @@ async function startServer() {
       }
       res.setHeader(
         "Cache-Control",
-        "public, max-age=60, s-maxage=600, stale-while-revalidate=86400"
+        force ? "no-store" : "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
       );
       return res.status(200).json({
         products: result.products,
@@ -848,8 +850,8 @@ async function startServer() {
         res.setHeader(
           "Cache-Control",
           hasVersion
-            ? "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
-            : "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+            ? "public, max-age=600, s-maxage=7200, stale-while-revalidate=86400"
+            : "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
         );
       }
       return res.status(200).json({ media: result.media, stale: result.stale });

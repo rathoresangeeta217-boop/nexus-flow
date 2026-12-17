@@ -89,10 +89,10 @@ let catalogWarmCache: WarmCache<any[]> | null = null;
 let bannerWarmCache: WarmCache<string | null> | null = null;
 const mediaWarmCache = new Map<string, WarmCache<any>>();
 
-const CATALOG_WARM_TTL_MS = 5 * 60 * 1000;
-const MEDIA_WARM_TTL_MS = 10 * 60 * 1000;
-const EMPTY_MEDIA_WARM_TTL_MS = 30 * 1000;
-const BANNER_WARM_TTL_MS = 15 * 60 * 1000;
+const CATALOG_WARM_TTL_MS = 60 * 60 * 1000;
+const MEDIA_WARM_TTL_MS = 30 * 60 * 1000;
+const EMPTY_MEDIA_WARM_TTL_MS = 2 * 60 * 1000;
+const BANNER_WARM_TTL_MS = 60 * 60 * 1000;
 
 export function invalidateCatalogWarmCache(productId?: string): void {
   catalogWarmCache = null;

@@ -73,7 +73,7 @@ function toMillis(val: any): number {
 }
 
 let warmCache: { products: any[]; fetchedAt: number } | null = null;
-const WARM_TTL_MS = 5 * 60 * 1000;
+const WARM_TTL_MS = 60 * 60 * 1000; // 1 hour server warm cache
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {
@@ -81,11 +81,13 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
+    const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
+    const forceRefresh = rawForce === '1' || rawForce === 'true';
     const now = Date.now();
-    if (warmCache && now - warmCache.fetchedAt < WARM_TTL_MS) {
-      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=600, stale-while-revalidate=86400');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
-      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
+    if (!forceRefresh && warmCache && now - warmCache.fetchedAt < WARM_TTL_MS) {
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
       return res.status(200).json({ products: warmCache.products, stale: false, cachedAt: new Date(warmCache.fetchedAt).toISOString() });
     }
 
@@ -145,9 +147,11 @@ export default async function handler(req: any, res: any) {
     collected.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     warmCache = { products: collected, fetchedAt: Date.now() };
 
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=600, stale-while-revalidate=86400');
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', forceRefresh ? 'no-store' : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
+    if (!forceRefresh) {
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    }
     return res.status(200).json({
       products: collected,
       stale: false,

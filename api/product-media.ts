@@ -63,8 +63,8 @@ function decodeDoc(docObj: any): Record<string, any> | null {
 }
 
 const mediaWarmCache = new Map<string, { media: any; fetchedAt: number }>();
-const WARM_TTL_MS = 10 * 60 * 1000;
-const EMPTY_WARM_TTL_MS = 30 * 1000;
+const WARM_TTL_MS = 30 * 60 * 1000;
+const EMPTY_WARM_TTL_MS = 2 * 60 * 1000;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {
@@ -87,8 +87,8 @@ export default async function handler(req: any, res: any) {
       return;
     }
     const header = hasVersion
-      ? 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
-      : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
+      ? 'public, max-age=600, s-maxage=7200, stale-while-revalidate=86400'
+      : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400';
     res.setHeader('Cache-Control', header);
     res.setHeader('CDN-Cache-Control', header);
     res.setHeader('Vercel-CDN-Cache-Control', header);
