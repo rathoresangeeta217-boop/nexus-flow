@@ -11,6 +11,7 @@ import {
   limit
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
+import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
 
 export const QUOTATION_CATEGORIES = [
   'Workstation',
@@ -254,6 +255,15 @@ async function fetchQuotationsCached(force = false): Promise<SavedQuotation[]> {
   if (!force && quotationsInFlight) return quotationsInFlight;
 
   const run = (async (): Promise<SavedQuotation[]> => {
+    const serverRes = await fetchServerCachedCollection<SavedQuotation>('quotations', force);
+    if (serverRes.ok) {
+      if (!serverRes.stale) quotationsLastFetchedAt = Date.now();
+      notifyQuotationListeners(serverRes.docs);
+      return serverRes.docs;
+    }
+    if (serverRes.quotaExceeded) {
+      return quotationsCache || [];
+    }
     const q = query(getQuotationsCollection(), orderBy('createdAt', 'desc'), limit(QUOTATIONS_QUERY_LIMIT));
     const snapshot = await getDocs(q);
     const list = snapshot.docs.map((d) => ({
@@ -297,6 +307,7 @@ export const saveQuotation = async (
       updatedAt: new Date().toISOString()
     } as SavedQuotation;
     notifyQuotationListeners([created, ...(quotationsCache || [])]);
+    invalidateServerCollectionCache('quotations');
     return docRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, QUOTATIONS_PATH);
@@ -323,6 +334,7 @@ export const updateQuotation = async (
         )
       );
     }
+    invalidateServerCollectionCache('quotations');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
@@ -335,6 +347,7 @@ export const deleteQuotation = async (docId: string): Promise<void> => {
     if (quotationsCache) {
       notifyQuotationListeners(quotationsCache.filter((q) => q.docId !== docId && q.id !== docId));
     }
+    invalidateServerCollectionCache('quotations');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }

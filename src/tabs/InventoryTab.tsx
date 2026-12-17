@@ -32,7 +32,8 @@ import {
   TrendingDown,
   ShieldAlert,
   ChevronDown,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Zap
 } from 'lucide-react';
 import { 
   RawMaterialItem, 
@@ -49,6 +50,11 @@ import {
   refreshInventoryFromFirestore,
   InventoryLoadErrorKind
 } from '../lib/inventory';
+import {
+  optimizeDatabaseForFreeTier,
+  OptimizerProgress,
+  OptimizerSummary
+} from '../lib/dbQuotaOptimizer';
 import { AddRawMaterialModal } from '../components/AddRawMaterialModal';
 import { ReceiveMaterialModal } from '../components/ReceiveMaterialModal';
 import { DispatchMaterialModal } from '../components/DispatchMaterialModal';
@@ -99,6 +105,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
   const [mergeDuplicateQty, setMergeDuplicateQty] = useState(false);
   const [cleanDuplicateHistory, setCleanDuplicateHistory] = useState(true);
   const [isSolvingDuplicates, setIsSolvingDuplicates] = useState(false);
+
+  // Database Quota Optimizer Modal state
+  const [isOptimizeModalOpen, setIsOptimizeModalOpen] = useState(false);
+  const [isOptimizingQuota, setIsOptimizingQuota] = useState(false);
+  const [optimizeProgress, setOptimizeProgress] = useState<OptimizerProgress | null>(null);
+  const [optimizeSummary, setOptimizeSummary] = useState<OptimizerSummary | null>(null);
 
   // Success toast notification
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
@@ -199,6 +211,46 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
       }
     } finally {
       setIsRefreshingInventory(false);
+    }
+  };
+
+  const handleRunQuotaOptimization = async () => {
+    if (isOptimizingQuota) return;
+    setIsOptimizingQuota(true);
+    setOptimizeSummary(null);
+    setOptimizeProgress({
+      stage: 'Preparing database scan...',
+      collection: 'Starting',
+      current: 0,
+      total: 1,
+      percent: 2,
+      docsUpdatedSoFar: 0,
+      bytesSavedSoFar: 0,
+    });
+    try {
+      const summary = await optimizeDatabaseForFreeTier((progress) => {
+        setOptimizeProgress(progress);
+      });
+      setOptimizeSummary(summary);
+      if (summary.quotaExceeded) {
+        showNotification(
+          'Daily read limit is currently active. Please retry right after midnight Pacific Time.',
+          'error'
+        );
+      } else if (summary.docsUpdated > 0) {
+        const mbSaved = (summary.bytesSaved / (1024 * 1024)).toFixed(2);
+        showNotification(
+          `Optimized ${summary.docsUpdated} record(s), freed ${mbSaved} MB (~${summary.estimatedReadUnitsSavedPerLoad.toLocaleString('en-IN')} read units saved per load).`,
+          'success'
+        );
+      } else {
+        showNotification('All database images are already lightweight and optimized.', 'info');
+      }
+    } catch (err: any) {
+      console.error('Quota optimization error:', err);
+      showNotification(err?.message || 'Optimization failed. Please try again.', 'error');
+    } finally {
+      setIsOptimizingQuota(false);
     }
   };
 
@@ -625,6 +677,20 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
           >
             <RefreshCw className={`w-3.5 h-3.5 text-slate-600 shrink-0 ${isRefreshingInventory ? 'animate-spin' : ''}`} />
             <span>{isRefreshingInventory ? 'Syncing...' : 'Refresh'}</span>
+          </button>
+
+          {/* One-Click Database Quota Optimizer Button */}
+          <button
+            onClick={() => {
+              setOptimizeSummary(null);
+              setOptimizeProgress(null);
+              setIsOptimizeModalOpen(true);
+            }}
+            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition-all cursor-pointer min-h-[42px]"
+            title="Compress oversized embedded images and remove duplicated ledger photos to stay within free Firestore quota"
+          >
+            <Zap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>Optimize Quota</span>
           </button>
         </div>
       </div>
@@ -2321,6 +2387,189 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
                         <span>Solve &amp; Remove Duplicates</span>
                       </>
                     )}
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* One-Click Database Quota & Storage Optimizer Modal */}
+      <AnimatePresence>
+        {isOptimizeModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden flex flex-col"
+            >
+              <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-lg">
+                    <Zap className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-base leading-tight">
+                      Optimize Database for Free Quota
+                    </h3>
+                    <p className="text-xs text-slate-300">
+                      Shrink heavy embedded photos without deleting a single record
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setIsOptimizeModalOpen(false)}
+                  disabled={isOptimizingQuota}
+                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                {!isOptimizingQuota && !optimizeSummary && (
+                  <>
+                    <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-2">
+                      <p className="font-black text-sm">100% Safe — Zero Records Deleted</p>
+                      <ul className="list-disc pl-4 space-y-1 text-emerald-900">
+                        <li>
+                          Removes duplicated material thumbnails from <strong>Movement History</strong> (your main item photos stay intact).
+                        </li>
+                        <li>
+                          Compresses oversized photos in <strong>Raw Materials</strong>, <strong>Payments</strong>, <strong>Vendor Payments</strong>, and <strong>Vendor QR codes</strong> to lightweight, readable JPEGs.
+                        </li>
+                        <li>
+                          Cuts daily Firestore read units by up to <strong>90%</strong> so your team stays comfortably inside the free tier.
+                        </li>
+                      </ul>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Keep this window open while optimization runs (usually takes 10–30 seconds).
+                    </p>
+                  </>
+                )}
+
+                {isOptimizingQuota && optimizeProgress && (
+                  <div className="space-y-3 py-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                      <span className="truncate">{optimizeProgress.stage}</span>
+                      <span className="text-emerald-700 shrink-0 ml-2">{optimizeProgress.percent}%</span>
+                    </div>
+                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-200 rounded-full"
+                        style={{ width: `${Math.max(4, optimizeProgress.percent)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>
+                        {optimizeProgress.collection} ({optimizeProgress.current}/{optimizeProgress.total})
+                      </span>
+                      <span>
+                        {optimizeProgress.docsUpdatedSoFar} optimized •{' '}
+                        {(optimizeProgress.bytesSavedSoFar / (1024 * 1024)).toFixed(2)} MB freed
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {optimizeSummary && (
+                  <div className="space-y-4">
+                    <div
+                      className={`p-4 rounded-xl border ${
+                        optimizeSummary.quotaExceeded
+                          ? 'bg-amber-50 border-amber-300 text-amber-950'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 font-black text-sm">
+                        {optimizeSummary.quotaExceeded ? (
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        )}
+                        <span>
+                          {optimizeSummary.quotaExceeded
+                            ? 'Paused — Daily Read Quota Currently Active'
+                            : optimizeSummary.docsUpdated > 0
+                            ? `Optimized ${optimizeSummary.docsUpdated} Record(s) Successfully`
+                            : 'Database Is Already Optimized'}
+                        </span>
+                      </div>
+                      <p className="text-xs mt-1.5 opacity-90">
+                        {optimizeSummary.quotaExceeded
+                          ? `Optimized ${optimizeSummary.docsUpdated} record(s) so far (${(
+                              optimizeSummary.bytesSaved /
+                              (1024 * 1024)
+                            ).toFixed(2)} MB freed). Click Run Again once the daily quota resets at midnight Pacific Time.`
+                          : `Scanned ${optimizeSummary.docsScanned} records, freed ${(
+                              optimizeSummary.bytesSaved /
+                              (1024 * 1024)
+                            ).toFixed(2)} MB (~${optimizeSummary.estimatedReadUnitsSavedPerLoad.toLocaleString(
+                              'en-IN'
+                            )} fewer read units per full load).`}
+                      </p>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden text-xs">
+                      {optimizeSummary.collections.map((c) => (
+                        <div key={c.collection} className="flex items-center justify-between px-3.5 py-2.5 bg-white">
+                          <div>
+                            <p className="font-bold text-slate-800">{c.label}</p>
+                            <p className="text-[11px] text-slate-500">Scanned {c.scanned} records</p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-black text-emerald-700">{c.updated} shrunk</p>
+                            <p className="text-[11px] text-slate-500">
+                              {(c.bytesSaved / 1024).toFixed(0)} KB saved
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-slate-50 px-6 py-4 flex items-center justify-end gap-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isOptimizingQuota}
+                  onClick={() => setIsOptimizeModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-slate-700 hover:bg-slate-200/80 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {optimizeSummary ? 'Done' : 'Cancel'}
+                </button>
+                {!optimizeSummary && (
+                  <button
+                    type="button"
+                    disabled={isOptimizingQuota}
+                    onClick={() => void handleRunQuotaOptimization()}
+                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {isOptimizingQuota ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Optimizing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Zap className="w-4 h-4" />
+                        <span>Start Optimization</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                {optimizeSummary && optimizeSummary.quotaExceeded && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRunQuotaOptimization()}
+                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors shadow-sm flex items-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Run Again</span>
                   </button>
                 )}
               </div>

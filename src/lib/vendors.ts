@@ -1,6 +1,7 @@
 import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, deleteDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
+import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
 
 export interface Vendor {
   id: string;
@@ -47,6 +48,15 @@ async function fetchVendorsCached(force = false): Promise<Vendor[]> {
 
   const run = (async (): Promise<Vendor[]> => {
     try {
+      const serverRes = await fetchServerCachedCollection<Vendor>('vendors', force);
+      if (serverRes.ok) {
+        if (!serverRes.stale) vendorsLastFetchedAt = Date.now();
+        notifyVendorListeners(serverRes.docs);
+        return serverRes.docs;
+      }
+      if (serverRes.quotaExceeded) {
+        return vendorsCache || [];
+      }
       const q = query(getVendorsCollection(), orderBy('createdAt', 'desc'), limit(VENDORS_QUERY_LIMIT));
       const snapshot = await getDocs(q);
       const vendors = snapshot.docs.map(docSnap => ({
@@ -88,6 +98,7 @@ export const saveVendor = async (vendorData: Partial<Vendor>) => {
     createdAt: new Date().toISOString()
   } as Vendor;
   notifyVendorListeners([created, ...(vendorsCache || [])]);
+  invalidateServerCollectionCache('vendors');
   return docRef.id;
 };
 
@@ -96,6 +107,7 @@ export const deleteVendor = async (docId: string) => {
   if (vendorsCache) {
     notifyVendorListeners(vendorsCache.filter(v => v.docId !== docId && v.id !== docId));
   }
+  invalidateServerCollectionCache('vendors');
 };
 
 export const subscribeToVendors = (callback: (vendors: Vendor[]) => void) => {

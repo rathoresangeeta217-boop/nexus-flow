@@ -1,5 +1,6 @@
 import { collection, addDoc, getDocs, setDoc, query, updateDoc, doc, serverTimestamp, limit } from 'firebase/firestore';
 import { db } from './firebase';
+import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
 import {
   getCachedPayments,
   setCachedPayments,
@@ -567,18 +568,37 @@ export const getAllPayments = async (force = false): Promise<PaymentRecord[]> =>
 
   const runFetch = (async (): Promise<PaymentRecord[]> => {
     try {
-      const snapshot = await getDocs(query(getPaymentsCollection(), limit(PAYMENTS_QUERY_LIMIT)));
-      const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
-      if (rawPayments.length > 0) {
-        const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
-        const consolidated = consolidatePayments(withOverrides);
-        await setCachedPayments(consolidated);
-        paymentsLastFetchedAt = Date.now();
-        notifyPaymentSubscribers(consolidated);
-        return consolidated;
-      }
-      if (!snapshot.metadata.fromCache) {
-        paymentsLastFetchedAt = Date.now();
+      // 1. Try shared authenticated server-side cache first (shares 1 Firestore read across all team devices)
+      const serverRes = await fetchServerCachedCollection<PaymentRecord>('payments', force);
+      if (serverRes.ok) {
+        if (serverRes.docs.length > 0) {
+          const withOverrides = await mergeWithLocalOverrides(serverRes.docs, true);
+          const consolidated = consolidatePayments(withOverrides);
+          await setCachedPayments(consolidated);
+          if (!serverRes.stale) paymentsLastFetchedAt = Date.now();
+          notifyPaymentSubscribers(consolidated);
+          return consolidated;
+        }
+        if (!serverRes.stale) paymentsLastFetchedAt = Date.now();
+      } else if (serverRes.quotaExceeded) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: 'Quota exceeded' } }));
+        }
+      } else {
+        // 2. Fallback to direct Firestore SDK
+        const snapshot = await getDocs(query(getPaymentsCollection(), limit(PAYMENTS_QUERY_LIMIT)));
+        const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
+        if (rawPayments.length > 0) {
+          const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
+          const consolidated = consolidatePayments(withOverrides);
+          await setCachedPayments(consolidated);
+          paymentsLastFetchedAt = Date.now();
+          notifyPaymentSubscribers(consolidated);
+          return consolidated;
+        }
+        if (!snapshot.metadata.fromCache) {
+          paymentsLastFetchedAt = Date.now();
+        }
       }
     } catch (err: any) {
       console.warn("getAllPayments firestore notice, using cached payments:", err);
@@ -812,6 +832,7 @@ export const savePaymentRecord = async (record: Partial<PaymentRecord>) => {
       _localSavedAt: savedAt,
       updatedAt: serverTimestamp()
     }, { merge: true });
+    invalidateServerCollectionCache('payments');
     return targetDocId;
   } catch (err: any) {
     const errMsg = (err?.message || '').toString().toLowerCase();

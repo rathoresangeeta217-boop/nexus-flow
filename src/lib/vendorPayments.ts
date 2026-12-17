@@ -1,5 +1,6 @@
 import { collection, addDoc, getDocs, query, where, updateDoc, doc, serverTimestamp, deleteDoc, limit } from 'firebase/firestore';
 import { db } from './firebase';
+import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
 
 export interface VendorPaymentPhase {
   id: string;
@@ -53,6 +54,15 @@ export const getAllVendorPayments = async (force = false): Promise<VendorPayment
 
   const run = (async (): Promise<VendorPaymentRecord[]> => {
     try {
+      const serverRes = await fetchServerCachedCollection<VendorPaymentRecord>('vendor_payments', force);
+      if (serverRes.ok) {
+        if (!serverRes.stale) vendorPaymentsLastFetchedAt = Date.now();
+        notifyVendorPaymentListeners(serverRes.docs);
+        return serverRes.docs;
+      }
+      if (serverRes.quotaExceeded) {
+        return vendorPaymentsCache || [];
+      }
       const snapshot = await getDocs(query(getVendorPaymentsCollection(), limit(VENDOR_PAYMENTS_QUERY_LIMIT)));
       const payments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as VendorPaymentRecord));
       if (!snapshot.empty || !snapshot.metadata.fromCache) {
@@ -150,6 +160,7 @@ export const saveVendorPaymentRecord = async (record: Partial<VendorPaymentRecor
       if (idx >= 0) list[idx] = { ...list[idx], ...updatedRec };
       else list.unshift(updatedRec);
       notifyVendorPaymentListeners(list);
+      invalidateServerCollectionCache('vendor_payments');
       return docId;
     } else {
       const docRef = await addDoc(getVendorPaymentsCollection(), {
@@ -158,6 +169,7 @@ export const saveVendorPaymentRecord = async (record: Partial<VendorPaymentRecor
       });
       const createdRec = { ...cleanData, docId: docRef.id } as VendorPaymentRecord;
       notifyVendorPaymentListeners([createdRec, ...(vendorPaymentsCache || [])]);
+      invalidateServerCollectionCache('vendor_payments');
       return docRef.id;
     }
   } catch (err) {
@@ -172,6 +184,7 @@ export const deleteVendorPaymentRecord = async (docId: string) => {
     if (vendorPaymentsCache) {
       notifyVendorPaymentListeners(vendorPaymentsCache.filter(p => p.docId !== docId));
     }
+    invalidateServerCollectionCache('vendor_payments');
   } catch (err) {
     console.error("Firebase deleteVendorPaymentRecord Error: ", err);
     throw err;

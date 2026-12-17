@@ -1,6 +1,7 @@
 import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, deleteDoc, updateDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
+import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
 
 export interface PurchaseDetails {
   projectId?: string;
@@ -61,6 +62,15 @@ async function fetchPurchasesCached(force = false): Promise<Purchase[]> {
 
   const run = (async (): Promise<Purchase[]> => {
     try {
+      const serverRes = await fetchServerCachedCollection<Purchase>('purchases', force);
+      if (serverRes.ok) {
+        if (!serverRes.stale) purchasesLastFetchedAt = Date.now();
+        notifyPurchaseListeners(serverRes.docs);
+        return serverRes.docs;
+      }
+      if (serverRes.quotaExceeded) {
+        return purchasesCache || [];
+      }
       const q = query(getPurchasesCollection(), orderBy('createdAt', 'desc'), limit(PURCHASES_QUERY_LIMIT));
       const snapshot = await getDocs(q);
       const purchases = snapshot.docs.map(d => ({
@@ -116,6 +126,7 @@ export const savePurchase = async (purchaseData: Partial<Purchase>) => {
       list[idx] = { ...list[idx], ...finalData, docId: purchaseData.docId };
       notifyPurchaseListeners(list);
     }
+    invalidateServerCollectionCache('purchases');
     return purchaseData.docId;
   }
 
@@ -130,6 +141,7 @@ export const savePurchase = async (purchaseData: Partial<Purchase>) => {
     createdAt: new Date().toISOString()
   } as Purchase;
   notifyPurchaseListeners([created, ...(purchasesCache || [])]);
+  invalidateServerCollectionCache('purchases');
   return docRef.id;
 };
 
@@ -138,6 +150,7 @@ export const deletePurchase = async (docId: string) => {
   if (purchasesCache) {
     notifyPurchaseListeners(purchasesCache.filter(p => p.docId !== docId));
   }
+  invalidateServerCollectionCache('purchases');
 };
 
 export const subscribeToPurchases = (callback: (purchases: Purchase[]) => void) => {

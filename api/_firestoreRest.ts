@@ -374,3 +374,124 @@ export async function fetchBannerFromFirestoreRest(): Promise<{
     throw err;
   }
 }
+
+export type CachedCollectionName =
+  | 'raw_materials'
+  | 'inventory_history'
+  | 'payments'
+  | 'vendors'
+  | 'vendor_payments'
+  | 'purchases'
+  | 'projects'
+  | 'quotations';
+
+interface CollectionQuerySpec {
+  orderByField?: string;
+  direction?: 'ASCENDING' | 'DESCENDING';
+  limit: number;
+}
+
+const CACHED_COLLECTION_SPECS: Record<CachedCollectionName, CollectionQuerySpec> = {
+  raw_materials: { orderByField: 'name', direction: 'ASCENDING', limit: 500 },
+  inventory_history: { orderByField: 'rawDate', direction: 'DESCENDING', limit: 500 },
+  payments: { limit: 500 },
+  vendors: { orderByField: 'createdAt', direction: 'DESCENDING', limit: 500 },
+  vendor_payments: { limit: 500 },
+  purchases: { orderByField: 'createdAt', direction: 'DESCENDING', limit: 500 },
+  projects: { orderByField: 'createdAt', direction: 'DESCENDING', limit: 500 },
+  quotations: { orderByField: 'createdAt', direction: 'DESCENDING', limit: 500 },
+};
+
+export function isAllowedCachedCollection(name: unknown): name is CachedCollectionName {
+  return typeof name === 'string' && Object.prototype.hasOwnProperty.call(CACHED_COLLECTION_SPECS, name);
+}
+
+const COLLECTION_WARM_TTL_MS = 15 * 60 * 1000;
+const collectionWarmCache = new Map<CachedCollectionName, WarmCache<any[]>>();
+const collectionInFlight = new Map<
+  CachedCollectionName,
+  Promise<{ docs: any[]; stale: boolean; quotaExceeded: boolean }>
+>();
+
+export function invalidateCollectionWarmCache(name?: CachedCollectionName): void {
+  if (name) {
+    collectionWarmCache.delete(name);
+  } else {
+    collectionWarmCache.clear();
+  }
+}
+
+export async function fetchCollectionFromFirestoreRest(
+  collectionName: CachedCollectionName,
+  force = false
+): Promise<{ docs: any[]; stale: boolean; quotaExceeded: boolean }> {
+  const now = Date.now();
+  const cached = collectionWarmCache.get(collectionName);
+  if (!force && cached && now - cached.fetchedAt < COLLECTION_WARM_TTL_MS) {
+    return { docs: cached.data, stale: false, quotaExceeded: false };
+  }
+
+  const existingInFlight = collectionInFlight.get(collectionName);
+  if (!force && existingInFlight) {
+    return existingInFlight;
+  }
+
+  const spec = CACHED_COLLECTION_SPECS[collectionName];
+
+  const run = (async (): Promise<{ docs: any[]; stale: boolean; quotaExceeded: boolean }> => {
+    try {
+      const structuredQuery: Record<string, any> = {
+        from: [{ collectionId: collectionName }],
+        limit: spec.limit,
+      };
+      if (spec.orderByField) {
+        structuredQuery.orderBy = [
+          {
+            field: { fieldPath: spec.orderByField },
+            direction: spec.direction || 'ASCENDING',
+          },
+        ];
+      }
+
+      const resp = await fetch(`${FIRESTORE_BASE_URL}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
+      });
+
+      if (resp.status === 429) {
+        if (cached) {
+          return { docs: cached.data, stale: true, quotaExceeded: true };
+        }
+        return { docs: [], stale: true, quotaExceeded: true };
+      }
+
+      if (!resp.ok) {
+        throw new Error(`Firestore REST error ${resp.status} for ${collectionName}`);
+      }
+
+      const rows = (await resp.json()) as Array<{ document?: any }>;
+      const docs = Array.isArray(rows)
+        ? rows.map((r) => (r?.document ? decodeFirestoreDocument(r.document) : null)).filter(Boolean)
+        : [];
+
+      collectionWarmCache.set(collectionName, { data: docs, fetchedAt: Date.now() });
+      return { docs, stale: false, quotaExceeded: false };
+    } catch (err) {
+      console.warn(`[API cached-collection] Firestore REST fetch failed for ${collectionName}:`, err);
+      if (cached) {
+        return { docs: cached.data, stale: true, quotaExceeded: false };
+      }
+      throw err;
+    }
+  })();
+
+  collectionInFlight.set(collectionName, run);
+  try {
+    return await run;
+  } finally {
+    if (collectionInFlight.get(collectionName) === run) {
+      collectionInFlight.delete(collectionName);
+    }
+  }
+}

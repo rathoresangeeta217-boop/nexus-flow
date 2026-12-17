@@ -3,6 +3,9 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import "dotenv/config";
+import { initializeApp as initializeAdminApp, getApps as getAdminApps } from "firebase-admin/app";
+import { getAuth as getAdminAuth } from "firebase-admin/auth";
+import firebaseAppletConfig from "./firebase-applet-config.json";
 import { createShowroomApiRouter } from "./src/server/showroomApi";
 import {
   fetchCatalogFromFirestoreRest,
@@ -10,7 +13,38 @@ import {
   fetchBannerFromFirestoreRest,
   invalidateCatalogWarmCache,
   isValidFirestoreDocId,
+  isAllowedCachedCollection,
+  fetchCollectionFromFirestoreRest,
+  invalidateCollectionWarmCache,
 } from "./api/_firestoreRest";
+
+const adminApp = getAdminApps().length
+  ? getAdminApps()[0]
+  : initializeAdminApp({ projectId: firebaseAppletConfig.projectId });
+const adminAuth = getAdminAuth(adminApp);
+
+async function verifyFirebaseBearerToken(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authHeader = req.headers.authorization || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Authentication required." });
+  }
+  const token = authHeader.slice("Bearer ".length).trim();
+  if (!token) {
+    return res.status(401).json({ error: "Missing auth token." });
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    (req as any).firebaseUser = decoded;
+    return next();
+  } catch (err) {
+    console.warn("[server auth] Invalid Firebase ID token:", (err as any)?.message || err);
+    return res.status(401).json({ error: "Invalid or expired auth token." });
+  }
+}
 
 // Lazy initialization of Gemini client to prevent startup crashes when API key is not yet set
 let aiClient: GoogleGenAI | null = null;
@@ -850,6 +884,46 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Could not load storefront banner.", bannerUrl: null });
     }
+  });
+
+  // Authenticated shared server-side cache for heavy business collections (eliminates redundant per-browser Firestore reads)
+  app.get("/api/cached-collection/:name", verifyFirebaseBearerToken, async (req, res) => {
+    const { name } = req.params;
+    if (!isAllowedCachedCollection(name)) {
+      return res.status(400).json({ error: "Unsupported collection." });
+    }
+    const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
+    const force = rawForce === "1" || rawForce === "true";
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const result = await fetchCollectionFromFirestoreRest(name, force);
+      if (result.quotaExceeded && result.docs.length === 0) {
+        return res.status(429).json({
+          error: "Firestore daily free read limit reached.",
+          quotaExceeded: true,
+          docs: [],
+        });
+      }
+      return res.status(200).json({
+        docs: result.docs,
+        stale: result.stale,
+        quotaExceeded: result.quotaExceeded,
+        cachedAt: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      console.error(`[server /api/cached-collection/${name}] Error:`, error);
+      return res.status(502).json({ error: "Could not load collection right now.", docs: [] });
+    }
+  });
+
+  app.post("/api/cached-collection/:name/invalidate", verifyFirebaseBearerToken, (req, res) => {
+    const { name } = req.params;
+    if (!isAllowedCachedCollection(name)) {
+      return res.status(400).json({ error: "Unsupported collection." });
+    }
+    invalidateCollectionWarmCache(name);
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.status(200).json({ ok: true });
   });
 
   // Vite middleware for development

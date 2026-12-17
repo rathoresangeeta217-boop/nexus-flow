@@ -1,6 +1,7 @@
 import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, updateDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
+import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
 
 export interface Project {
   id: string;
@@ -38,6 +39,15 @@ async function fetchProjectsCached(force = false): Promise<Project[]> {
 
   const run = (async (): Promise<Project[]> => {
     try {
+      const serverRes = await fetchServerCachedCollection<Project>('projects', force);
+      if (serverRes.ok) {
+        if (!serverRes.stale) projectsLastFetchedAt = Date.now();
+        notifyProjectListeners(serverRes.docs);
+        return serverRes.docs;
+      }
+      if (serverRes.quotaExceeded) {
+        return projectsCache || [];
+      }
       const q = query(getProjectsCollection(), orderBy('createdAt', 'desc'), limit(PROJECTS_QUERY_LIMIT));
       const snapshot = await getDocs(q);
       const projects = snapshot.docs.map(d => ({
@@ -78,6 +88,7 @@ export const saveProject = async (projectData: Partial<Project>) => {
       list[idx] = { ...list[idx], ...finalData, docId: projectData.docId };
       notifyProjectListeners(list);
     }
+    invalidateServerCollectionCache('projects');
     return projectData.docId;
   }
 
@@ -92,6 +103,7 @@ export const saveProject = async (projectData: Partial<Project>) => {
     createdAt: new Date().toISOString()
   } as Project;
   notifyProjectListeners([created, ...(projectsCache || [])]);
+  invalidateServerCollectionCache('projects');
   return docRef.id;
 };
 
