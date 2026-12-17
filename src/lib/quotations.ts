@@ -1,13 +1,14 @@
 import {
   collection,
   addDoc,
+  getDocs,
   orderBy,
   query,
   serverTimestamp,
   doc,
-  onSnapshot,
   updateDoc,
-  deleteDoc
+  deleteDoc,
+  limit
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
 
@@ -229,6 +230,52 @@ const sanitizeForFirestore = (obj: Record<string, any>): Record<string, any> => 
   return result;
 };
 
+const QUOTATIONS_CACHE_TTL_MS = 10 * 60 * 1000;
+const QUOTATIONS_QUERY_LIMIT = 500;
+let quotationsCache: SavedQuotation[] | null = null;
+let quotationsLastFetchedAt = 0;
+let quotationsInFlight: Promise<SavedQuotation[]> | null = null;
+const quotationListeners = new Set<(quotations: SavedQuotation[]) => void>();
+
+function notifyQuotationListeners(list: SavedQuotation[]) {
+  quotationsCache = list;
+  quotationListeners.forEach((cb) => {
+    try {
+      cb(list);
+    } catch {}
+  });
+}
+
+async function fetchQuotationsCached(force = false): Promise<SavedQuotation[]> {
+  const now = Date.now();
+  if (!force && quotationsCache && now - quotationsLastFetchedAt < QUOTATIONS_CACHE_TTL_MS) {
+    return quotationsCache;
+  }
+  if (!force && quotationsInFlight) return quotationsInFlight;
+
+  const run = (async (): Promise<SavedQuotation[]> => {
+    const q = query(getQuotationsCollection(), orderBy('createdAt', 'desc'), limit(QUOTATIONS_QUERY_LIMIT));
+    const snapshot = await getDocs(q);
+    const list = snapshot.docs.map((d) => ({
+      id: d.id,
+      docId: d.id,
+      ...d.data()
+    })) as SavedQuotation[];
+    if (!snapshot.empty || !snapshot.metadata.fromCache) {
+      quotationsLastFetchedAt = Date.now();
+      notifyQuotationListeners(list);
+    }
+    return quotationsCache || list;
+  })();
+
+  quotationsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (quotationsInFlight === run) quotationsInFlight = null;
+  }
+}
+
 export const saveQuotation = async (
   quotationData: Omit<SavedQuotation, 'id' | 'docId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> => {
@@ -242,6 +289,14 @@ export const saveQuotation = async (
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    const created = {
+      ...cleanPayload,
+      id: docRef.id,
+      docId: docRef.id,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    } as SavedQuotation;
+    notifyQuotationListeners([created, ...(quotationsCache || [])]);
     return docRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, QUOTATIONS_PATH);
@@ -259,6 +314,15 @@ export const updateQuotation = async (
       ...cleanUpdates,
       updatedAt: serverTimestamp()
     });
+    if (quotationsCache) {
+      notifyQuotationListeners(
+        quotationsCache.map((q) =>
+          q.docId === docId || q.id === docId
+            ? { ...q, ...cleanUpdates, updatedAt: new Date().toISOString() }
+            : q
+        )
+      );
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
@@ -268,6 +332,9 @@ export const deleteQuotation = async (docId: string): Promise<void> => {
   const docPath = `${QUOTATIONS_PATH}/${docId}`;
   try {
     await deleteDoc(doc(db, QUOTATIONS_PATH, docId));
+    if (quotationsCache) {
+      notifyQuotationListeners(quotationsCache.filter((q) => q.docId !== docId && q.id !== docId));
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
@@ -277,26 +344,32 @@ export const subscribeToQuotations = (
   callback: (quotations: SavedQuotation[]) => void,
   onError?: (err: Error) => void
 ) => {
-  const q = query(getQuotationsCollection(), orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs.map((d) => ({
-        id: d.id,
-        docId: d.id,
-        ...d.data()
-      })) as SavedQuotation[];
-      callback(list);
-    },
-    (error) => {
+  let active = true;
+  quotationListeners.add(callback);
+
+  if (quotationsCache) {
+    callback(quotationsCache);
+  }
+
+  void fetchQuotationsCached(false)
+    .then((list) => {
+      if (active) callback(list);
+    })
+    .catch((error) => {
       try {
         handleFirestoreError(error, OperationType.LIST, QUOTATIONS_PATH);
       } catch (wrappedErr) {
-        if (onError && wrappedErr instanceof Error) {
+        if (active && onError && wrappedErr instanceof Error) {
           onError(wrappedErr);
         }
-        callback([]);
+        if (active && !quotationsCache) {
+          callback([]);
+        }
       }
-    }
-  );
+    });
+
+  return () => {
+    active = false;
+    quotationListeners.delete(callback);
+  };
 };

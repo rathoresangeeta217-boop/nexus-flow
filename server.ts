@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import "dotenv/config";
 import { createShowroomApiRouter } from "./src/server/showroomApi";
 import {
@@ -778,8 +778,9 @@ async function startServer() {
     }
   });
 
-  app.post("/api/catalog/invalidate", (_req, res) => {
-    invalidateCatalogWarmCache();
+  app.post("/api/catalog/invalidate", (req, res) => {
+    const productId = typeof req.body?.productId === "string" ? req.body.productId : undefined;
+    invalidateCatalogWarmCache(productId);
     res.setHeader("Cache-Control", "no-store");
     return res.status(200).json({ ok: true });
   });
@@ -789,8 +790,12 @@ async function startServer() {
     if (!isValidFirestoreDocId(rawId)) {
       return res.status(400).json({ error: "Invalid product id" });
     }
+    const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
+    const rawVersion = Array.isArray(req.query?.v) ? req.query.v[0] : req.query?.v;
+    const force = rawForce === "1" || rawForce === "true";
+    const hasVersion = typeof rawVersion === "string" && rawVersion.trim().length > 0;
     try {
-      const result = await fetchProductMediaFromFirestoreRest(rawId);
+      const result = await fetchProductMediaFromFirestoreRest(rawId, force);
       if (result.quotaExceeded && !result.media.primaryImage && result.media.images.length === 0) {
         res.setHeader("Cache-Control", "no-store");
         return res.status(429).json({
@@ -799,10 +804,20 @@ async function startServer() {
           media: result.media,
         });
       }
-      res.setHeader(
-        "Cache-Control",
-        "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
-      );
+      const hasMedia =
+        Boolean(result.media.primaryImage) ||
+        result.media.images.length > 0 ||
+        Object.keys(result.media.variantImages || {}).length > 0;
+      if (force || !hasMedia) {
+        res.setHeader("Cache-Control", "no-store");
+      } else {
+        res.setHeader(
+          "Cache-Control",
+          hasVersion
+            ? "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
+            : "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+        );
+      }
       return res.status(200).json({ media: result.media, stale: result.stale });
     } catch (error: any) {
       console.error("[server /api/product-media] Error:", error);

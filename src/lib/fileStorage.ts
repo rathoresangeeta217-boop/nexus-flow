@@ -1,4 +1,4 @@
-import { set, get, del } from 'idb-keyval';
+import { set, get, del, keys } from 'idb-keyval';
 
 export async function saveOrderFiles(orderId: string, files: { quotationFileData?: string, poFileData?: string, drawingFileData?: string, ocFileData?: string, checklistFileData?: string }) {
   const existing = (await get(`order_files_${orderId}`)) || {};
@@ -55,6 +55,42 @@ export async function deleteProductImages(productId: string) {
   await del(`product_images_${productId}`);
 }
 
+export async function listLocalSavedProductPhotoIds(): Promise<string[]> {
+  try {
+    const allKeys = await keys();
+    const candidateIds = new Set<string>();
+    for (const rawKey of allKeys) {
+      if (typeof rawKey !== 'string') continue;
+      if (rawKey.startsWith('product_file_')) {
+        const id = rawKey.slice('product_file_'.length).trim();
+        if (id) candidateIds.add(id);
+      } else if (rawKey.startsWith('product_images_')) {
+        const id = rawKey.slice('product_images_'.length).trim();
+        if (id) candidateIds.add(id);
+      }
+    }
+    return Array.from(candidateIds);
+  } catch {
+    return [];
+  }
+}
+
+export async function listLocalSavedVariantPhotoIds(): Promise<Set<string>> {
+  try {
+    const allKeys = await keys();
+    const out = new Set<string>();
+    for (const rawKey of allKeys) {
+      if (typeof rawKey === 'string' && rawKey.startsWith('variant_file_')) {
+        const id = rawKey.slice('variant_file_'.length).trim();
+        if (id) out.add(id);
+      }
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
 export async function saveProduct360(productId: string, frames: string[]) {
   await set(`product_360_${productId}`, frames);
 }
@@ -65,6 +101,36 @@ export async function getProduct360(productId: string): Promise<string[]> {
 
 export async function deleteProduct360(productId: string) {
   await del(`product_360_${productId}`);
+}
+
+export interface StoredProductGlbModel {
+  fileName: string;
+  buffer: ArrayBuffer;
+  updatedAt: string;
+}
+
+export async function saveProductGlbModel(productId: string, fileName: string, buffer: ArrayBuffer) {
+  await set(`product_glb_${productId}`, {
+    fileName,
+    buffer,
+    updatedAt: new Date().toISOString(),
+  } as StoredProductGlbModel);
+}
+
+export async function getProductGlbModel(productId: string): Promise<StoredProductGlbModel | null> {
+  return (await get(`product_glb_${productId}`)) || null;
+}
+
+export async function deleteProductGlbModel(productId: string) {
+  await del(`product_glb_${productId}`);
+}
+
+export async function saveProductOpenStorageImage(productId: string, dataUrl: string) {
+  await set(`product_open_storage_${productId}`, dataUrl);
+}
+
+export async function getProductOpenStorageImage(productId: string): Promise<string | null> {
+  return (await get(`product_open_storage_${productId}`)) || null;
 }
 
 

@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, setDoc, query, updateDoc, doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, getDocs, setDoc, query, updateDoc, doc, serverTimestamp, limit } from 'firebase/firestore';
 import { db } from './firebase';
 import {
   getCachedPayments,
@@ -539,79 +539,110 @@ async function mergeWithLocalOverrides(records: PaymentRecord[], isAuthoritative
   return combined;
 }
 
-export const getAllPayments = async (): Promise<PaymentRecord[]> => {
-  try {
-    const snapshot = await getDocs(getPaymentsCollection());
-    const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
-    if (rawPayments.length > 0) {
-      const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
-      const consolidated = consolidatePayments(withOverrides);
-      await setCachedPayments(consolidated);
-      return consolidated;
-    }
-  } catch (err: any) {
-    console.warn("getAllPayments firestore notice, using cached payments:", err);
-    if (err?.message?.includes('Quota') || err?.code === 'resource-exhausted') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: err.message } }));
-      }
-    }
+const PAYMENTS_CACHE_TTL_MS = 10 * 60 * 1000;
+const PAYMENTS_QUERY_LIMIT = 500;
+
+let paymentsMemoryCache: PaymentRecord[] | null = null;
+let paymentsLastFetchedAt = 0;
+let paymentsInFlight: Promise<PaymentRecord[]> | null = null;
+const paymentSubscribers = new Set<(payments: PaymentRecord[]) => void>();
+
+function notifyPaymentSubscribers(list: PaymentRecord[]) {
+  paymentsMemoryCache = list;
+  paymentSubscribers.forEach((cb) => {
+    try {
+      cb(list);
+    } catch {}
+  });
+}
+
+export const getAllPayments = async (force = false): Promise<PaymentRecord[]> => {
+  const now = Date.now();
+  if (!force && paymentsMemoryCache && now - paymentsLastFetchedAt < PAYMENTS_CACHE_TTL_MS) {
+    return paymentsMemoryCache;
   }
-  const cached = await getCachedPayments();
-  const withOverrides = await mergeWithLocalOverrides(cached, false);
-  return consolidatePayments(withOverrides);
-};
+  if (!force && paymentsInFlight) {
+    return paymentsInFlight;
+  }
 
-export const subscribeToPayments = (callback: (payments: PaymentRecord[]) => void) => {
-  let snapshotSeq = 0;
-
-  // Immediately provide cached payments merged with local overrides
-  getCachedPayments()
-    .then(cached => mergeWithLocalOverrides(cached, false))
-    .then(merged => {
-      if (merged && merged.length > 0) {
-        callback(consolidatePayments(merged));
+  const runFetch = (async (): Promise<PaymentRecord[]> => {
+    try {
+      const snapshot = await getDocs(query(getPaymentsCollection(), limit(PAYMENTS_QUERY_LIMIT)));
+      const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
+      if (rawPayments.length > 0) {
+        const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
+        const consolidated = consolidatePayments(withOverrides);
+        await setCachedPayments(consolidated);
+        paymentsLastFetchedAt = Date.now();
+        notifyPaymentSubscribers(consolidated);
+        return consolidated;
       }
-    })
-    .catch(e => console.warn("Initial payments cache fetch notice:", e));
-
-  const q = query(getPaymentsCollection());
-  return onSnapshot(q, async (snapshot) => {
-    const mySeq = ++snapshotSeq;
-    const rawPayments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as PaymentRecord));
-    if (rawPayments.length > 0) {
-      const withOverrides = await mergeWithLocalOverrides(rawPayments, true);
-      if (mySeq !== snapshotSeq) return;
-      const consolidated = consolidatePayments(withOverrides);
-      await setCachedPayments(consolidated);
-      callback(consolidated);
-    } else {
-      const cached = await getCachedPayments();
-      const withOverrides = await mergeWithLocalOverrides(cached, false);
-      if (mySeq !== snapshotSeq) return;
-      callback(consolidatePayments(withOverrides));
-    }
-  }, async (error) => {
-    console.warn('Firestore snapshot error in src/lib/payments.ts:', error);
-    if (error?.message?.includes('Quota') || (error as any)?.code === 'resource-exhausted') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: error.message } }));
+      if (!snapshot.metadata.fromCache) {
+        paymentsLastFetchedAt = Date.now();
+      }
+    } catch (err: any) {
+      console.warn("getAllPayments firestore notice, using cached payments:", err);
+      if (err?.message?.includes('Quota') || err?.code === 'resource-exhausted') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: err.message } }));
+        }
       }
     }
     const cached = await getCachedPayments();
     const withOverrides = await mergeWithLocalOverrides(cached, false);
-    callback(consolidatePayments(withOverrides));
+    const consolidated = consolidatePayments(withOverrides);
+    notifyPaymentSubscribers(consolidated);
+    return consolidated;
+  })();
+
+  paymentsInFlight = runFetch;
+  try {
+    return await runFetch;
+  } finally {
+    if (paymentsInFlight === runFetch) {
+      paymentsInFlight = null;
+    }
+  }
+};
+
+export const subscribeToPayments = (callback: (payments: PaymentRecord[]) => void) => {
+  let active = true;
+  paymentSubscribers.add(callback);
+
+  // 1. Immediately provide warm memory cache or IndexedDB cache (0 Firestore reads)
+  if (paymentsMemoryCache && paymentsMemoryCache.length > 0) {
+    callback(paymentsMemoryCache);
+  } else {
+    getCachedPayments()
+      .then(cached => mergeWithLocalOverrides(cached, false))
+      .then(merged => {
+        if (active && merged && merged.length > 0) {
+          callback(consolidatePayments(merged));
+        }
+      })
+      .catch(e => console.warn("Initial payments cache fetch notice:", e));
+  }
+
+  // 2. Refresh from Firestore at most once per 10-minute session TTL (deduplicated across all tabs)
+  void getAllPayments(false).then((list) => {
+    if (active) callback(list);
   });
+
+  return () => {
+    active = false;
+    paymentSubscribers.delete(callback);
+  };
 };
 
 export const getPaymentForOrder = async (orderId: string, docId?: string, customerName?: string): Promise<PaymentRecord | null> => {
   const matchingRecords: PaymentRecord[] = [];
 
-  // 1. Try Firestore
+  // 1. Reuse shared warm session cache instead of scanning the entire payments collection on every order click
   try {
-    const allSnapshot = await getDocs(getPaymentsCollection());
-    allSnapshot.docs.forEach(d => {
-      const data = { docId: d.id, ...d.data() } as PaymentRecord;
+    const allPayments = paymentsMemoryCache !== null
+      ? paymentsMemoryCache
+      : await getAllPayments(false);
+    allPayments.forEach(data => {
       if (isPaymentMatchingOrder(orderId, docId, data, customerName)) {
         matchingRecords.push(data);
       }
@@ -765,6 +796,7 @@ export const savePaymentRecord = async (record: Partial<PaymentRecord>) => {
     const withOverrides = await mergeWithLocalOverrides(updated, false);
     const consolidated = consolidatePayments(withOverrides);
     await setCachedPayments(consolidated);
+    notifyPaymentSubscribers(consolidated);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('payments-updated', { detail: consolidated }));
     }

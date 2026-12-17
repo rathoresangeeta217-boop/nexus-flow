@@ -45,7 +45,9 @@ import {
   separateMergedScannedItems,
   findDuplicateMaterialGroups,
   findDuplicateHistoryGroups,
-  resolveInventoryDuplicates
+  resolveInventoryDuplicates,
+  refreshInventoryFromFirestore,
+  InventoryLoadErrorKind
 } from '../lib/inventory';
 import { AddRawMaterialModal } from '../components/AddRawMaterialModal';
 import { ReceiveMaterialModal } from '../components/ReceiveMaterialModal';
@@ -63,6 +65,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
   // Data state
   const [materials, setMaterials] = useState<RawMaterialItem[]>([]);
   const [historyList, setHistoryList] = useState<InventoryHistoryEntry[]>([]);
+  const [inventoryLoadError, setInventoryLoadError] = useState<InventoryLoadErrorKind>(null);
+  const [isRefreshingInventory, setIsRefreshingInventory] = useState(false);
   
   // UI View & Sorting state
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('table');
@@ -155,20 +159,48 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
     }
   };
 
-  // Realtime Subscriptions
+  // Session-cached Firestore Subscriptions
   useEffect(() => {
-    const unsubMaterials = subscribeToRawMaterials((items) => {
-      setMaterials(items);
-    });
-    const unsubHistory = subscribeToInventoryHistory((history) => {
-      setHistoryList(history);
-    });
+    const unsubMaterials = subscribeToRawMaterials(
+      (items) => {
+        setMaterials(items);
+      },
+      (err) => {
+        setInventoryLoadError(err);
+      }
+    );
+    const unsubHistory = subscribeToInventoryHistory(
+      (history) => {
+        setHistoryList(history);
+      },
+      (err) => {
+        if (err) setInventoryLoadError((prev) => prev || err);
+      }
+    );
 
     return () => {
       unsubMaterials();
       unsubHistory();
     };
   }, []);
+
+  const handleManualRefresh = async () => {
+    if (isRefreshingInventory) return;
+    setIsRefreshingInventory(true);
+    try {
+      const err = await refreshInventoryFromFirestore();
+      setInventoryLoadError(err);
+      if (!err) {
+        showNotification('Inventory synced from cloud.', 'success');
+      } else if (err === 'quota_exceeded') {
+        showNotification('Firestore free daily read limit reached. Resets at midnight Pacific Time.', 'error');
+      } else {
+        showNotification('Could not reach Firestore right now. Please try again.', 'error');
+      }
+    } finally {
+      setIsRefreshingInventory(false);
+    }
+  };
 
   // Compute Categories
   const categories = useMemo(() => {
@@ -584,8 +616,51 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
             <RefreshCw className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
             <span>Unmerge</span>
           </button>
+          {/* Sync / Refresh Button */}
+          <button
+            onClick={() => void handleManualRefresh()}
+            disabled={isRefreshingInventory}
+            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-all cursor-pointer min-h-[42px] disabled:opacity-60"
+            title="Refresh latest inventory entries from Firestore"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-slate-600 shrink-0 ${isRefreshingInventory ? 'animate-spin' : ''}`} />
+            <span>{isRefreshingInventory ? 'Syncing...' : 'Refresh'}</span>
+          </button>
         </div>
       </div>
+
+      {/* Firestore Quota / Load Error Banner */}
+      {inventoryLoadError && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-black text-amber-950">
+                {inventoryLoadError === 'quota_exceeded'
+                  ? 'Daily Database Read Limit Reached (Your Inventory Data Is Safe)'
+                  : inventoryLoadError === 'permission_denied'
+                  ? 'Sign-In Required to Sync Inventory'
+                  : 'Unable to Reach Inventory Database'}
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                {inventoryLoadError === 'quota_exceeded'
+                  ? 'Firestore free-tier daily read units were temporarily exhausted. All inventory items are intact in your database—click Retry Now once quota resets at midnight Pacific Time.'
+                  : inventoryLoadError === 'permission_denied'
+                  ? 'Please make sure you are signed in with your authorized Google account, then click Retry Now.'
+                  : 'Check your internet connection and click Retry Now to reload inventory items from the cloud.'}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => void handleManualRefresh()}
+            disabled={isRefreshingInventory}
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingInventory ? 'animate-spin' : ''}`} />
+            <span>{isRefreshingInventory ? 'Retrying...' : 'Retry Now'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Main KPI Stats Grid - 2 cols on mobile, 4 cols on desktop */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
@@ -987,16 +1062,42 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({ searchQuery = '' }) 
           {/* EMPTY STATE */}
           {sortedMaterials.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-xs">
-              <div className="w-14 h-14 rounded-2xl bg-indigo-50 flex items-center justify-center mx-auto mb-3 border border-indigo-100">
-                <Package className="w-7 h-7 text-indigo-600" />
+              <div className={`w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-3 border ${
+                inventoryLoadError ? 'bg-amber-50 border-amber-200' : 'bg-indigo-50 border-indigo-100'
+              }`}>
+                {inventoryLoadError ? (
+                  <AlertTriangle className="w-7 h-7 text-amber-600" />
+                ) : (
+                  <Package className="w-7 h-7 text-indigo-600" />
+                )}
               </div>
-              <p className="font-black text-slate-900 text-base">No Raw Materials Found</p>
-              <p className="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">
-                {internalSearch || categoryFilter !== 'All' || stockStatusFilter !== 'all'
+              <p className="font-black text-slate-900 text-base">
+                {inventoryLoadError === 'quota_exceeded'
+                  ? 'Inventory Temporarily Unavailable (Daily Quota Limit)'
+                  : inventoryLoadError
+                  ? 'Could Not Load Inventory Entries'
+                  : 'No Raw Materials Found'}
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-4">
+                {inventoryLoadError === 'quota_exceeded'
+                  ? 'Your raw material entries are still safely saved in Firestore. The free daily read quota was exceeded and resets at midnight Pacific Time.'
+                  : inventoryLoadError
+                  ? 'We could not fetch your inventory from Firestore right now. Click Retry Sync below to load your saved entries.'
+                  : internalSearch || categoryFilter !== 'All' || stockStatusFilter !== 'all'
                   ? 'No items matched your current filters or search query.'
                   : 'Your raw material inventory is currently empty. Add materials or scan an invoice.'}
               </p>
               <div className="flex items-center justify-center gap-2 flex-wrap">
+                {inventoryLoadError && (
+                  <button
+                    onClick={() => void handleManualRefresh()}
+                    disabled={isRefreshingInventory}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isRefreshingInventory ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingInventory ? 'Retrying...' : 'Retry Sync'}</span>
+                  </button>
+                )}
                 {(internalSearch || categoryFilter !== 'All' || stockStatusFilter !== 'all') && (
                   <button
                     onClick={() => {

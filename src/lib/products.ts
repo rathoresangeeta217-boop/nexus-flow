@@ -15,6 +15,8 @@ import {
   saveProduct360,
   getProduct360,
   deleteProduct360,
+  listLocalSavedProductPhotoIds,
+  listLocalSavedVariantPhotoIds,
   compressDataUrl
 } from './fileStorage';
 
@@ -1156,24 +1158,30 @@ export const fetchProductById = async (productId: string): Promise<Product | nul
 
 async function ensureFirestoreSafeDataUrl(
   dataUrl: string,
-  maxWidth = 1400,
-  quality = 0.9
+  maxWidth = 1080,
+  quality = 0.82
 ): Promise<string | undefined> {
   if (!dataUrl || typeof dataUrl !== 'string') return undefined;
   let current = dataUrl;
-  if (current.length > 760_000 && current.startsWith('data:image')) {
+  if (!current.startsWith('data:image')) {
+    return current.length <= 2000 ? current : undefined;
+  }
+  if (current.length > 220_000) {
     current = await compressDataUrl(current, maxWidth, quality);
   }
-  if (current.length > 840_000 && current.startsWith('data:image')) {
-    current = await compressDataUrl(current, Math.min(1100, maxWidth), 0.82);
+  if (current.length > 260_000) {
+    current = await compressDataUrl(current, Math.min(920, maxWidth), 0.74);
   }
-  if (current.length > 880_000 && current.startsWith('data:image')) {
-    current = await compressDataUrl(current, 880, 0.74);
+  if (current.length > 340_000) {
+    current = await compressDataUrl(current, 780, 0.66);
   }
-  if (current.length > 900_000 && current.startsWith('data:image')) {
-    current = await compressDataUrl(current, 680, 0.65);
+  if (current.length > 480_000) {
+    current = await compressDataUrl(current, 640, 0.58);
   }
-  return current.length <= 920_000 ? current : undefined;
+  if (current.length > 620_000) {
+    current = await compressDataUrl(current, 520, 0.5);
+  }
+  return current.length <= 680_000 ? current : undefined;
 }
 
 async function buildCompactThumbnail(source?: string, productId?: string): Promise<string | undefined> {
@@ -1181,18 +1189,28 @@ async function buildCompactThumbnail(source?: string, productId?: string): Promi
   if (!source.startsWith('data:image')) {
     return source.length <= 2000 ? source : undefined;
   }
-  let thumb = await compressDataUrl(source, 480, 0.74);
-  if (thumb.length > 85_000) {
-    thumb = await compressDataUrl(thumb, 400, 0.66);
+  let thumb = await compressDataUrl(source, 320, 0.68);
+  if (thumb.length > 28_000) {
+    thumb = await compressDataUrl(thumb, 260, 0.58);
   }
-  if (thumb.length > 95_000) {
-    thumb = await compressDataUrl(thumb, 320, 0.58);
+  if (thumb.length > 36_000) {
+    thumb = await compressDataUrl(thumb, 220, 0.5);
+  }
+  if (thumb.length > 55_000) {
+    thumb = await compressDataUrl(thumb, 180, 0.44);
   }
   if (productId) {
     const cloudUrl = await uploadImageToCloudStorage(`products/${productId}/thumb_${Date.now()}.jpg`, thumb);
     if (cloudUrl) return cloudUrl;
   }
-  return thumb.length <= 100_000 ? thumb : undefined;
+  return thumb.length <= 95_000 ? thumb : undefined;
+}
+
+interface CloudSyncResult {
+  synced: boolean;
+  quotaExceeded: boolean;
+  timedOut: boolean;
+  error?: any;
 }
 
 async function syncProductMediaToFirestore(
@@ -1202,80 +1220,131 @@ async function syncProductMediaToFirestore(
     images?: string[];
     spin360Images?: string[];
     variants?: ProductVariant[];
+    clearAllImages?: boolean;
   }
-): Promise<void> {
-  if (!productId) return;
+): Promise<CloudSyncResult> {
+  if (!productId) {
+    return { synced: true, quotaExceeded: false, timedOut: false };
+  }
   const mediaCol = collection(db, 'products', productId, 'media');
   const nowIso = new Date().toISOString();
   const stamp = Date.now();
   const writes: Promise<void>[] = [];
 
-  const firstNonStorageVariantImg = (payload.variants || []).find(
-    v => v?.imageData && v.variantType !== 'side_storage'
-  )?.imageData;
-  const firstVariantImg = firstNonStorageVariantImg || (payload.variants || []).find(v => v?.imageData)?.imageData;
-  const primaryCandidate = payload.primaryImage || payload.images?.[0] || firstVariantImg;
+  if (payload.clearAllImages) {
+    writes.push(
+      setDoc(doc(mediaCol, 'primary'), {
+        kind: 'primary',
+        dataUrl: '',
+        galleryCount: 0,
+        updatedAt: nowIso
+      })
+    );
+    writes.push(
+      setDoc(doc(mediaCol, 'gallery_0'), {
+        kind: 'gallery',
+        index: 0,
+        sameAsPrimary: true,
+        dataUrl: '',
+        updatedAt: nowIso
+      })
+    );
+  } else {
+    const firstNonStorageVariantImg = (payload.variants || []).find(
+      v => v?.imageData && v.variantType !== 'side_storage'
+    )?.imageData;
+    const firstVariantImg = firstNonStorageVariantImg || (payload.variants || []).find(v => v?.imageData)?.imageData;
+    const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
+    const primaryCandidate = payload.primaryImage || gallery[0] || firstVariantImg;
 
-  let storedPrimaryUrl: string | undefined;
-  if (primaryCandidate) {
-    const safePrimary = await ensureFirestoreSafeDataUrl(primaryCandidate, 1400, 0.9);
-    if (safePrimary) {
-      const storedPrimary =
-        (await uploadImageToCloudStorage(`products/${productId}/primary_${stamp}.jpg`, safePrimary)) ||
-        safePrimary;
-      storedPrimaryUrl = storedPrimary;
-      writes.push(
-        setDoc(doc(mediaCol, 'primary'), {
-          kind: 'primary',
-          dataUrl: storedPrimary,
-          updatedAt: nowIso
-        })
-      );
+    let storedPrimaryUrl: string | undefined;
+    if (primaryCandidate) {
+      const safePrimary = await ensureFirestoreSafeDataUrl(primaryCandidate, 1080, 0.82);
+      if (safePrimary) {
+        const storedPrimary =
+          (await uploadImageToCloudStorage(`products/${productId}/primary_${stamp}.jpg`, safePrimary)) ||
+          safePrimary;
+        storedPrimaryUrl = storedPrimary;
+        writes.push(
+          setDoc(doc(mediaCol, 'primary'), {
+            kind: 'primary',
+            dataUrl: storedPrimary,
+            galleryCount: gallery.length > 0 ? gallery.length : 1,
+            updatedAt: nowIso
+          })
+        );
+      }
     }
-  }
 
-  const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
-  for (let idx = 0; idx < gallery.length; idx++) {
-    const storedImg =
-      idx === 0 && storedPrimaryUrl && gallery[idx] === primaryCandidate
-        ? storedPrimaryUrl
-        : await (async () => {
-            const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 1400, 0.88);
-            if (!safeImg) return undefined;
-            return (
-              (await uploadImageToCloudStorage(`products/${productId}/gallery_${idx}_${stamp}.jpg`, safeImg)) ||
-              safeImg
-            );
-          })();
-    if (storedImg) {
-      writes.push(
-        setDoc(doc(mediaCol, `gallery_${idx}`), {
-          kind: 'gallery',
-          index: idx,
-          dataUrl: storedImg,
-          updatedAt: nowIso
-        })
-      );
-    }
-  }
-
-  for (const v of payload.variants || []) {
-    if (v?.id && v.imageData) {
-      const isStaticLocalAsset = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/');
-      if (isStaticLocalAsset) {
+    for (let idx = 0; idx < gallery.length; idx++) {
+      // Avoid double-writing the exact same primary image payload into gallery_0 (saves 50% Firestore write units),
+      // while writing a tiny marker to overwrite any stale legacy gallery_0 blob.
+      if (idx === 0 && storedPrimaryUrl && gallery[idx] === primaryCandidate) {
+        writes.push(
+          setDoc(doc(mediaCol, 'gallery_0'), {
+            kind: 'gallery',
+            index: 0,
+            sameAsPrimary: true,
+            dataUrl: '',
+            updatedAt: nowIso
+          })
+        );
         continue;
       }
-      const safeVarImg = await ensureFirestoreSafeDataUrl(v.imageData, 1200, 0.88);
-      if (safeVarImg) {
-        const cleanVid = String(v.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'var';
-        const storedVar =
-          (await uploadImageToCloudStorage(`products/${productId}/variant_${cleanVid}_${stamp}.jpg`, safeVarImg)) ||
-          safeVarImg;
+
+      const safeImg = await ensureFirestoreSafeDataUrl(gallery[idx], 1080, 0.8);
+      if (!safeImg) continue;
+      const storedImg =
+        (await uploadImageToCloudStorage(`products/${productId}/gallery_${idx}_${stamp}.jpg`, safeImg)) ||
+        safeImg;
+      if (storedImg) {
         writes.push(
-          setDoc(doc(mediaCol, `variant_${v.id}`), {
-            kind: 'variant',
-            variantId: v.id,
-            dataUrl: storedVar,
+          setDoc(doc(mediaCol, `gallery_${idx}`), {
+            kind: 'gallery',
+            index: idx,
+            dataUrl: storedImg,
+            updatedAt: nowIso
+          })
+        );
+      }
+    }
+
+    for (const v of payload.variants || []) {
+      if (v?.id && v.imageData) {
+        const isStaticLocalAsset = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/');
+        if (isStaticLocalAsset) {
+          continue;
+        }
+        const safeVarImg = await ensureFirestoreSafeDataUrl(v.imageData, 960, 0.78);
+        if (safeVarImg) {
+          const cleanVid = String(v.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'var';
+          const storedVar =
+            (await uploadImageToCloudStorage(`products/${productId}/variant_${cleanVid}_${stamp}.jpg`, safeVarImg)) ||
+            safeVarImg;
+          writes.push(
+            setDoc(doc(mediaCol, `variant_${v.id}`), {
+              kind: 'variant',
+              variantId: v.id,
+              dataUrl: storedVar,
+              updatedAt: nowIso
+            })
+          );
+        }
+      }
+    }
+
+    const spin = (payload.spin360Images || []).filter(Boolean).slice(0, 24);
+    for (let idx = 0; idx < spin.length; idx++) {
+      const safeSpin = await ensureFirestoreSafeDataUrl(spin[idx], 720, 0.7);
+      if (safeSpin) {
+        const storedSpin =
+          (await uploadImageToCloudStorage(`products/${productId}/spin_${idx}_${stamp}.jpg`, safeSpin)) ||
+          safeSpin;
+        writes.push(
+          setDoc(doc(mediaCol, `spin_${idx}`), {
+            kind: 'spin360',
+            index: idx,
+            dataUrl: storedSpin,
             updatedAt: nowIso
           })
         );
@@ -1283,54 +1352,107 @@ async function syncProductMediaToFirestore(
     }
   }
 
-  const spin = (payload.spin360Images || []).filter(Boolean).slice(0, 24);
-  for (let idx = 0; idx < spin.length; idx++) {
-    const safeSpin = await ensureFirestoreSafeDataUrl(spin[idx], 800, 0.75);
-    if (safeSpin) {
-      const storedSpin =
-        (await uploadImageToCloudStorage(`products/${productId}/spin_${idx}_${stamp}.jpg`, safeSpin)) ||
-        safeSpin;
-      writes.push(
-        setDoc(doc(mediaCol, `spin_${idx}`), {
-          kind: 'spin360',
-          index: idx,
-          dataUrl: storedSpin,
-          updatedAt: nowIso
-        })
-      );
-    }
-  }
+  let syncResult: CloudSyncResult = { synced: true, quotaExceeded: false, timedOut: false };
 
   if (writes.length > 0) {
-    const mediaTimeout = new Promise<'timeout'>((resolve) =>
-      setTimeout(() => resolve('timeout'), firestoreWriteBackoffSlow ? 1200 : 3500)
-    );
-    const settled = await Promise.race([
-      Promise.allSettled(writes),
-      mediaTimeout,
-    ]);
-    if (settled === 'timeout') {
-      console.warn(`Product media subcollection writes queued in background for ${productId}`);
-    } else {
-      const failedWrites = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-      if (failedWrites.length > 0) {
-        console.warn(`Some product media docs failed to write (${failedWrites.length}):`, failedWrites[0].reason);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const settled = await Promise.race([
+        Promise.allSettled(writes),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), 20000);
+        }),
+      ]);
+      if (settled === 'timeout') {
+        console.warn(`Product media subcollection writes timed out waiting for cloud ack (${productId})`);
+        syncResult = {
+          synced: false,
+          quotaExceeded: false,
+          timedOut: true,
+          error: new Error('Cloud media sync timed out'),
+        };
+      } else {
+        const failedWrites = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        if (failedWrites.length > 0) {
+          const firstReason = failedWrites[0].reason;
+          const quotaHit = failedWrites.some((f) => isQuotaError(f.reason));
+          console.warn(`Product media docs failed to write (${failedWrites.length}):`, firstReason);
+          syncResult = {
+            synced: false,
+            quotaExceeded: quotaHit,
+            timedOut: false,
+            error: firstReason,
+          };
+        }
       }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
   // Update cached memory map immediately, preserving unpassed sections on partial updates
   const existingCached = productMediaCache.get(productId);
-  const variantMap: Record<string, string> = { ...(existingCached?.variantImages || {}) };
-  for (const v of payload.variants || []) {
-    if (v?.id && v.imageData) variantMap[v.id] = v.imageData;
+  if (payload.clearAllImages) {
+    productMediaCache.set(productId, {
+      primaryImage: undefined,
+      images: [],
+      spin360Images: existingCached?.spin360Images || [],
+      variantImages: existingCached?.variantImages || {},
+    });
+  } else {
+    const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
+    const spin = (payload.spin360Images || []).filter(Boolean).slice(0, 24);
+    const primaryCandidate = payload.primaryImage || gallery[0] || existingCached?.primaryImage;
+    const variantMap: Record<string, string> = { ...(existingCached?.variantImages || {}) };
+    for (const v of payload.variants || []) {
+      if (v?.id && v.imageData) variantMap[v.id] = v.imageData;
+    }
+    const mergedGallery = gallery.length > 0 ? gallery : (primaryCandidate ? [primaryCandidate] : (existingCached?.images || []));
+    productMediaCache.set(productId, {
+      primaryImage: primaryCandidate,
+      images: mergedGallery,
+      spin360Images: spin.length > 0 ? spin : (existingCached?.spin360Images || []),
+      variantImages: variantMap
+    });
   }
+
+  return syncResult;
+}
+
+export async function saveProductSpin360Frames(
+  productId: string,
+  frames: string[],
+  syncToCloud = true
+): Promise<CloudSyncResult> {
+  const cleanFrames = (frames || []).filter(Boolean).slice(0, 24);
+  if (!productId || cleanFrames.length === 0) {
+    return { synced: false, quotaExceeded: false, timedOut: false };
+  }
+  try {
+    await saveProduct360(productId, cleanFrames);
+  } catch (e) {
+    console.warn('Could not save 360° frames to local IndexedDB:', e);
+  }
+
+  const existingCached = productMediaCache.get(productId);
   productMediaCache.set(productId, {
-    primaryImage: primaryCandidate || existingCached?.primaryImage,
-    images: gallery.length > 0 ? gallery : (existingCached?.images || []),
-    spin360Images: spin.length > 0 ? spin : (existingCached?.spin360Images || []),
-    variantImages: variantMap
+    primaryImage: existingCached?.primaryImage,
+    images: existingCached?.images || [],
+    spin360Images: cleanFrames,
+    variantImages: existingCached?.variantImages || {},
   });
+
+  if (!syncToCloud) {
+    return { synced: false, quotaExceeded: false, timedOut: false };
+  }
+
+  const res = await syncProductMediaToFirestore(productId, {
+    spin360Images: cleanFrames,
+  });
+  if (res.synced) {
+    notifyServerCatalogInvalidated(productId);
+  }
+  return res;
 }
 
 export async function loadProductMediaFromFirestore(
@@ -1348,17 +1470,19 @@ export async function loadProductMediaFromFirestore(
 
   const task = (async (): Promise<LoadedProductMedia> => {
     const warmLocalAndReturn = (result: LoadedProductMedia): LoadedProductMedia => {
-      if (result.primaryImage) {
-        saveProductFile(productId, result.primaryImage).catch(() => {});
-      }
-      if (result.images.length > 0) {
-        saveProductImages(productId, result.images).catch(() => {});
-      }
-      if (result.spin360Images.length > 0) {
-        saveProduct360(productId, result.spin360Images).catch(() => {});
-      }
-      for (const [vid, dataUrl] of Object.entries(result.variantImages)) {
-        saveVariantFile(vid, dataUrl).catch(() => {});
+      if (!isProductPendingCloudSync(productId)) {
+        if (result.primaryImage) {
+          saveProductFile(productId, result.primaryImage).catch(() => {});
+        }
+        if (result.images.length > 0) {
+          saveProductImages(productId, result.images).catch(() => {});
+        }
+        if (result.spin360Images.length > 0) {
+          saveProduct360(productId, result.spin360Images).catch(() => {});
+        }
+        for (const [vid, dataUrl] of Object.entries(result.variantImages)) {
+          saveVariantFile(vid, dataUrl).catch(() => {});
+        }
       }
       if (
         result.primaryImage ||
@@ -1366,6 +1490,10 @@ export async function loadProductMediaFromFirestore(
         result.spin360Images.length > 0 ||
         Object.keys(result.variantImages).length > 0
       ) {
+        if (productMediaCache.size >= 20) {
+          const oldestKey = productMediaCache.keys().next().value;
+          if (oldestKey) productMediaCache.delete(oldestKey);
+        }
         productMediaCache.set(productId, result);
       }
       return result;
@@ -1381,9 +1509,12 @@ export async function loadProductMediaFromFirestore(
         const validGallery = (Array.isArray(localGallery) ? localGallery : []).filter(isLikelyValidImageSrc);
         const validPrimary = isLikelyValidImageSrc(localPrimary) ? localPrimary : validGallery[0];
         if (validPrimary || validGallery.length > 0 || (Array.isArray(localSpin) && localSpin.length > 0)) {
+          const images = validGallery.length > 0
+            ? (validPrimary && !validGallery.includes(validPrimary) ? [validPrimary, ...validGallery] : validGallery)
+            : (validPrimary ? [validPrimary] : []);
           return {
             primaryImage: validPrimary,
-            images: validGallery.length > 0 ? validGallery : (validPrimary ? [validPrimary] : []),
+            images,
             spin360Images: Array.isArray(localSpin) ? localSpin : [],
             variantImages: {},
           };
@@ -1392,11 +1523,26 @@ export async function loadProductMediaFromFirestore(
       return empty;
     };
 
+    // If this product has unsynced local photo changes waiting for Firestore quota/network recovery,
+    // serve the local IndexedDB photos first so older cloud images don't overwrite them.
+    if (isProductPendingCloudSync(productId)) {
+      const localPending = await loadLocalIdbFallback();
+      if (localPending.primaryImage || localPending.images.length > 0) {
+        productMediaCache.set(productId, localPending);
+        return localPending;
+      }
+    }
+
     try {
-      // 1. Prefer CDN-cached /api/product-media endpoint for public/standard reads (avoids per-visitor Firestore reads)
-      if (!forceRefresh && /^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+      // 1. Prefer versioned CDN-cached /api/product-media endpoint for reads (avoids per-visitor Firestore reads)
+      if (/^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
         try {
-          const resp = await fetch(`/api/product-media?id=${encodeURIComponent(productId)}`, {
+          const cachedProd = latestProductsCache.find((p) => (p.docId || p.id) === productId);
+          const versionToken = String(cachedProd?.mediaSyncedAt || cachedProd?.updatedAt || '').trim();
+          const params = new URLSearchParams({ id: productId });
+          if (versionToken) params.set('v', versionToken);
+          if (forceRefresh) params.set('force', '1');
+          const resp = await fetch(`/api/product-media?${params.toString()}`, {
             method: 'GET',
           });
           if (resp.ok) {
@@ -1413,9 +1559,12 @@ export async function loadProductMediaFromFirestore(
               const resolvedPrimary = isLikelyValidImageSrc(json.media.primaryImage)
                 ? json.media.primaryImage
                 : imgs[0] || firstVar;
+              const combinedImages = resolvedPrimary && !imgs.includes(resolvedPrimary)
+                ? [resolvedPrimary, ...imgs]
+                : (imgs.length > 0 ? imgs : (resolvedPrimary ? [resolvedPrimary] : []));
               const resolvedResult: LoadedProductMedia = {
                 primaryImage: resolvedPrimary,
-                images: imgs.length > 0 ? imgs : (resolvedPrimary ? [resolvedPrimary] : []),
+                images: combinedImages,
                 spin360Images: Array.isArray(json.media.spin360Images) ? json.media.spin360Images : [],
                 variantImages: vImgs,
               };
@@ -1440,16 +1589,24 @@ export async function loadProductMediaFromFirestore(
       // 2. Fallback to direct Firestore subcollection read
       const snap = await getDocs(collection(db, 'products', productId, 'media'));
       let primaryImage: string | undefined;
+      let galleryCountLimit: number | null = null;
       const galleryEntries: { index: number; dataUrl: string }[] = [];
       const spinEntries: { index: number; dataUrl: string }[] = [];
       const variantImages: Record<string, string> = {};
 
       snap.forEach((d) => {
         const data = d.data() as any;
+        if (data?.kind === 'primary' || d.id === 'primary') {
+          if (typeof data?.galleryCount === 'number' && Number.isFinite(data.galleryCount)) {
+            galleryCountLimit = data.galleryCount;
+          }
+          if (data?.dataUrl && isLikelyValidImageSrc(data.dataUrl)) {
+            primaryImage = data.dataUrl;
+          }
+          return;
+        }
         if (!data?.dataUrl || !isLikelyValidImageSrc(data.dataUrl)) return;
-        if (data.kind === 'primary' || d.id === 'primary') {
-          primaryImage = data.dataUrl;
-        } else if (data.kind === 'gallery' || d.id.startsWith('gallery_')) {
+        if (data.kind === 'gallery' || d.id.startsWith('gallery_')) {
           const idx = typeof data.index === 'number' ? data.index : parseInt(d.id.replace('gallery_', ''), 10) || 0;
           galleryEntries.push({ index: idx, dataUrl: data.dataUrl });
         } else if (data.kind === 'variant' || d.id.startsWith('variant_')) {
@@ -1465,7 +1622,14 @@ export async function loadProductMediaFromFirestore(
 
       galleryEntries.sort((a, b) => a.index - b.index);
       spinEntries.sort((a, b) => a.index - b.index);
-      const images = galleryEntries.map(g => g.dataUrl);
+      const boundedGallery =
+        galleryCountLimit !== null
+          ? galleryEntries.filter((g) => g.index < galleryCountLimit!)
+          : galleryEntries;
+      const images = boundedGallery.map(g => g.dataUrl);
+      if (primaryImage && !images.includes(primaryImage)) {
+        images.unshift(primaryImage);
+      }
       const spin360Images = spinEntries.map(s => s.dataUrl);
 
       if (!primaryImage) {
@@ -1652,9 +1816,10 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     }
   }
 
+  let mediaSyncResult: CloudSyncResult = { synced: true, quotaExceeded: false, timedOut: false };
   if (hasAnyMedia) {
     syncedProductMediaIds.add(docRef.id);
-    await syncProductMediaToFirestore(docRef.id, {
+    mediaSyncResult = await syncProductMediaToFirestore(docRef.id, {
       primaryImage,
       images: multiImages,
       spin360Images: spin360Frames,
@@ -1687,7 +1852,7 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     createdAt: serverTimestamp()
   };
 
-  await awaitFirestoreWriteWithTimeout(
+  const docSyncResult = await awaitFirestoreWriteWithTimeout(
     setDoc(docRef, docPayloadFinal),
     `saveProduct(${docRef.id})`
   );
@@ -1706,8 +1871,27 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     }),
   });
   upsertLocalProductCache(localProductEntry);
-  if (typeof window !== 'undefined') {
-    fetch('/api/catalog/invalidate', { method: 'POST' }).catch(() => {});
+
+  const cloudOk = mediaSyncResult.synced && docSyncResult.synced;
+  const hitQuota = mediaSyncResult.quotaExceeded || docSyncResult.quotaExceeded;
+  if (cloudOk) {
+    await markProductCloudSynced(docRef.id);
+    notifyServerCatalogInvalidated(docRef.id);
+  } else {
+    const { createdAt: _ts, ...serializableDocPayload } = docPayloadFinal;
+    await queuePendingCloudSync({
+      docId: docRef.id,
+      isNew: true,
+      docUpdates: { ...serializableDocPayload, updatedAt: new Date().toISOString() },
+      hasMedia: hasAnyMedia,
+      variantIdsWithImages: (finalData.variants || []).filter((v: any) => v?.id && v?.imageData).map((v: any) => v.id),
+      queuedAt: new Date().toISOString(),
+    });
+    if (hitQuota) {
+      throw new Error(
+        'Saved locally on this device, but Firestore daily cloud quota is currently full. Your product & photos are queued to sync to the cloud once quota resets or is upgraded.'
+      );
+    }
   }
 
   return docRef.id;
@@ -1780,30 +1964,343 @@ export const deleteProductsBulk = async (
 const PRODUCTS_IDB_CACHE_KEY = 'srk_products_catalog_cache_v1';
 const PRODUCTS_LAST_SYNC_KEY = 'srk_products_last_sync_at_v1';
 const PRODUCTS_LOCAL_MUTATED_EVENT = 'srk-products-local-mutated';
+const PENDING_CLOUD_SYNC_IDB_KEY = 'srk_pending_product_cloud_sync_v1';
+const PENDING_CLOUD_SYNC_EVENT = 'srk-pending-cloud-sync-changed';
 const PRODUCTS_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for public storefront visitors
-const PRODUCTS_QUERY_LIMIT = 600;
+const PRODUCTS_QUERY_LIMIT = 800;
 
-let firestoreWriteBackoffSlow = false;
+interface PendingCloudSyncEntry {
+  docId: string;
+  isNew?: boolean;
+  docUpdates: Record<string, any>;
+  hasMedia?: boolean;
+  clearAllImages?: boolean;
+  variantIdsWithImages?: string[];
+  queuedAt: string;
+}
+
+let pendingCloudSyncMap: Record<string, PendingCloudSyncEntry> = {};
+let pendingCloudSyncLoaded = false;
+
+const broadcastPendingSyncCount = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(PENDING_CLOUD_SYNC_EVENT, {
+        detail: Object.keys(pendingCloudSyncMap).length,
+      })
+    );
+  }
+};
+
+const ensurePendingCloudSyncLoaded = async (): Promise<void> => {
+  if (pendingCloudSyncLoaded) return;
+  pendingCloudSyncLoaded = true;
+  try {
+    const saved = await idbGet<Record<string, PendingCloudSyncEntry>>(PENDING_CLOUD_SYNC_IDB_KEY);
+    if (saved && typeof saved === 'object') {
+      pendingCloudSyncMap = { ...saved, ...pendingCloudSyncMap };
+      broadcastPendingSyncCount();
+    }
+  } catch {}
+};
+
+if (typeof window !== 'undefined') {
+  void ensurePendingCloudSyncLoaded();
+}
+
+export const isProductPendingCloudSync = (docId?: string): boolean => {
+  if (!docId) return false;
+  return Boolean(pendingCloudSyncMap[docId]);
+};
+
+export const getPendingCloudSyncCount = (): number => Object.keys(pendingCloudSyncMap).length;
+
+export const subscribeToPendingCloudSyncCount = (
+  callback: (count: number) => void
+): (() => void) => {
+  void ensurePendingCloudSyncLoaded().then(() => {
+    callback(Object.keys(pendingCloudSyncMap).length);
+  });
+  callback(Object.keys(pendingCloudSyncMap).length);
+  const handler = (e: Event) => {
+    const detail = (e as CustomEvent<number>)?.detail;
+    callback(typeof detail === 'number' ? detail : Object.keys(pendingCloudSyncMap).length);
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PENDING_CLOUD_SYNC_EVENT, handler);
+  }
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PENDING_CLOUD_SYNC_EVENT, handler);
+    }
+  };
+};
+
+const queuePendingCloudSync = async (entry: PendingCloudSyncEntry): Promise<void> => {
+  await ensurePendingCloudSyncLoaded();
+  const prev = pendingCloudSyncMap[entry.docId];
+  pendingCloudSyncMap = {
+    ...pendingCloudSyncMap,
+    [entry.docId]: {
+      ...prev,
+      ...entry,
+      isNew: prev?.isNew || entry.isNew,
+      docUpdates: { ...(prev?.docUpdates || {}), ...(entry.docUpdates || {}) },
+      hasMedia: Boolean(prev?.hasMedia || entry.hasMedia),
+      clearAllImages: entry.clearAllImages ?? prev?.clearAllImages,
+    },
+  };
+  try {
+    await idbSet(PENDING_CLOUD_SYNC_IDB_KEY, pendingCloudSyncMap);
+  } catch {}
+  broadcastPendingSyncCount();
+};
+
+const markProductCloudSynced = async (docId: string): Promise<void> => {
+  await ensurePendingCloudSyncLoaded();
+  if (!pendingCloudSyncMap[docId]) return;
+  const next = { ...pendingCloudSyncMap };
+  delete next[docId];
+  pendingCloudSyncMap = next;
+  try {
+    await idbSet(PENDING_CLOUD_SYNC_IDB_KEY, pendingCloudSyncMap);
+  } catch {}
+  broadcastPendingSyncCount();
+};
+
+const notifyServerCatalogInvalidated = (productId?: string) => {
+  if (typeof window === 'undefined') return;
+  fetch('/api/catalog/invalidate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(productId ? { productId } : {}),
+  }).catch(() => {});
+};
+
+export const retryPendingCloudSync = async (
+  onProgress?: (done: number, total: number) => void
+): Promise<{ synced: number; failed: number; quotaExceeded: boolean }> => {
+  await ensurePendingCloudSyncLoaded();
+  const entries = Object.values(pendingCloudSyncMap);
+  const total = entries.length;
+  if (total === 0) {
+    return { synced: 0, failed: 0, quotaExceeded: false };
+  }
+
+  let synced = 0;
+  let failed = 0;
+  let quotaExceeded = false;
+  let done = 0;
+  onProgress?.(0, total);
+
+  for (const entry of entries) {
+    try {
+      let mediaRes: CloudSyncResult = { synced: true, quotaExceeded: false, timedOut: false };
+      let refreshedThumb: string | undefined;
+
+      if (entry.clearAllImages) {
+        mediaRes = await syncProductMediaToFirestore(entry.docId, { clearAllImages: true });
+      } else if (entry.hasMedia) {
+        const [localPrimary, localGallery, localSpin] = await Promise.all([
+          getProductFile(entry.docId).catch(() => undefined),
+          getProductImages(entry.docId).catch(() => [] as string[]),
+          getProduct360(entry.docId).catch(() => [] as string[]),
+        ]);
+        const variantObjs: ProductVariant[] = [];
+        for (const vid of entry.variantIdsWithImages || []) {
+          const vImg = await getVariantFile(vid).catch(() => undefined);
+          if (vImg) {
+            variantObjs.push({ id: vid, name: vid, price: '0', imageData: vImg });
+          }
+        }
+        refreshedThumb = await buildCompactThumbnail(
+          localPrimary || localGallery[0] || variantObjs[0]?.imageData,
+          entry.docId
+        );
+        mediaRes = await syncProductMediaToFirestore(entry.docId, {
+          primaryImage: localPrimary,
+          images: localGallery,
+          spin360Images: localSpin,
+          variants: variantObjs,
+        });
+      }
+
+      if (!mediaRes.synced) {
+        failed += 1;
+        if (mediaRes.quotaExceeded) {
+          quotaExceeded = true;
+          break;
+        }
+        continue;
+      }
+
+      const nowIso = new Date().toISOString();
+      const payloadToWrite: Record<string, any> = {
+        ...entry.docUpdates,
+        ...(refreshedThumb ? { thumbnailData: refreshedThumb } : {}),
+        ...(entry.hasMedia || entry.clearAllImages ? { mediaSyncedAt: nowIso } : {}),
+        updatedAt: nowIso,
+      };
+
+      const writeOp = entry.isNew
+        ? setDoc(doc(db, 'products', entry.docId), { ...payloadToWrite, createdAt: serverTimestamp() }, { merge: true })
+        : setDoc(doc(db, 'products', entry.docId), payloadToWrite, { merge: true });
+      const docRes = await awaitFirestoreWriteWithTimeout(writeOp, `retryPendingCloudSync(${entry.docId})`);
+
+      if (docRes.synced) {
+        await markProductCloudSynced(entry.docId);
+        notifyServerCatalogInvalidated(entry.docId);
+        synced += 1;
+      } else {
+        failed += 1;
+        if (docRes.quotaExceeded) {
+          quotaExceeded = true;
+          break;
+        }
+      }
+    } catch (err) {
+      failed += 1;
+      if (isQuotaError(err)) {
+        quotaExceeded = true;
+        break;
+      }
+    } finally {
+      done += 1;
+      onProgress?.(done, total);
+    }
+  }
+
+  return { synced, failed, quotaExceeded };
+};
+
+export const getLocalSavedProductPhotoIds = listLocalSavedProductPhotoIds;
+
+export const recoverLocalSavedPhotosToQueue = async (
+  currentProducts: Product[]
+): Promise<{
+  recoveredCount: number;
+  productIds: string[];
+  updatedProducts: Product[];
+}> => {
+  await ensurePendingCloudSyncLoaded();
+  const [localIds, localVariantIds] = await Promise.all([
+    listLocalSavedProductPhotoIds(),
+    listLocalSavedVariantPhotoIds(),
+  ]);
+  if (localIds.length === 0) {
+    return { recoveredCount: 0, productIds: [], updatedProducts: currentProducts };
+  }
+
+  const productById = new Map<string, Product>();
+  for (const p of currentProducts) {
+    const id = p.docId || p.id;
+    if (id) productById.set(id, p);
+  }
+
+  // Keep ONLY tiny compact thumbnails in memory (<= 28 KB each) so recovering hundreds of products never crashes browser RAM.
+  const recoveredThumbById = new Map<string, string>();
+  const recoveredIds: string[] = [];
+
+  for (let i = 0; i < localIds.length; i++) {
+    const prodId = localIds[i];
+    if (i > 0 && i % 5 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    try {
+      const localPrimary = await getProductFile(prodId).catch(() => undefined);
+      let candidatePrimary = isLikelyValidImageSrc(localPrimary) ? localPrimary : undefined;
+      if (!candidatePrimary) {
+        const localGallery = await getProductImages(prodId).catch(() => [] as string[]);
+        candidatePrimary = (Array.isArray(localGallery) ? localGallery : []).find(
+          isLikelyValidImageSrc
+        );
+      }
+
+      const matched = productById.get(prodId);
+      const variantIdsWithImages = (matched?.variants || [])
+        .map((v) => v?.id)
+        .filter((vid): vid is string => Boolean(vid && localVariantIds.has(vid)));
+
+      if (!candidatePrimary && variantIdsWithImages.length === 0) {
+        continue;
+      }
+
+      const compactThumb = candidatePrimary
+        ? await buildCompactThumbnail(candidatePrimary, prodId).catch(() => undefined)
+        : undefined;
+
+      await queuePendingCloudSync({
+        docId: prodId,
+        docUpdates: compactThumb ? { thumbnailData: compactThumb } : {},
+        hasMedia: true,
+        variantIdsWithImages,
+        queuedAt: new Date().toISOString(),
+      });
+
+      productMediaCache.delete(prodId);
+      recoveredIds.push(prodId);
+      if (compactThumb) {
+        recoveredThumbById.set(prodId, compactThumb);
+      }
+    } catch {}
+  }
+
+  const updatedProducts = currentProducts.map((p) => {
+    const id = p.docId || p.id;
+    const compactThumb = id ? recoveredThumbById.get(id) : undefined;
+    if (!compactThumb) return p;
+    return {
+      ...p,
+      thumbnailData: compactThumb,
+      productImageData: compactThumb,
+    };
+  });
+
+  if (recoveredIds.length > 0 && updatedProducts.length > 0) {
+    latestProductsCache = sortBestSellersFirst(updatedProducts);
+    persistProductsIdbCache(latestProductsCache);
+  }
+
+  return {
+    recoveredCount: recoveredIds.length,
+    productIds: recoveredIds,
+    updatedProducts,
+  };
+};
 
 async function awaitFirestoreWriteWithTimeout(
   writePromise: Promise<void>,
   label: string
-): Promise<void> {
-  const timeoutMs = firestoreWriteBackoffSlow ? 1500 : 7500;
+): Promise<CloudSyncResult> {
+  const timeoutMs = 20000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const res = await Promise.race([
-      writePromise.then(() => 'done' as const),
-      new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), timeoutMs);
+      writePromise
+        .then(() => ({ synced: true, quotaExceeded: false, timedOut: false }) as CloudSyncResult)
+        .catch((err) => ({
+          synced: false,
+          quotaExceeded: isQuotaError(err),
+          timedOut: false,
+          error: err,
+        }) as CloudSyncResult),
+      new Promise<CloudSyncResult>((resolve) => {
+        timer = setTimeout(
+          () =>
+            resolve({
+              synced: false,
+              quotaExceeded: false,
+              timedOut: true,
+              error: new Error(`${label} timed out waiting for cloud confirmation`),
+            }),
+          timeoutMs
+        );
       }),
     ]);
-    if (res === 'timeout') {
-      firestoreWriteBackoffSlow = true;
-      console.warn(`[Firestore] ${label} queued in local persistent cache (syncing in background)`);
-    } else {
-      firestoreWriteBackoffSlow = false;
+    if (!res.synced) {
+      console.warn(`[Firestore] ${label} did not finish cloud sync:`, res.error || (res.timedOut ? 'timeout' : 'error'));
     }
+    return res;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -1848,13 +2345,37 @@ const isQuotaError = (err: any): boolean => {
   );
 };
 
+const isOversizedBase64Image = (val: unknown, maxChars: number): boolean =>
+  typeof val === 'string' && val.startsWith('data:image') && val.length > maxChars;
+
+const stripHeavyBlobsForListCache = (p: Product): Product => {
+  const { spin360Images, images, ...rest } = p;
+  const safeThumb = isOversizedBase64Image(rest.thumbnailData, 95_000)
+    ? undefined
+    : rest.thumbnailData;
+  const safePrimary = isOversizedBase64Image(rest.productImageData, 95_000)
+    ? safeThumb
+    : rest.productImageData;
+  const safeVariants = Array.isArray(rest.variants)
+    ? rest.variants.map((v) =>
+        v && isOversizedBase64Image(v.imageData, 45_000)
+          ? { ...v, imageData: undefined }
+          : v
+      )
+    : rest.variants;
+
+  return {
+    ...rest,
+    thumbnailData: safeThumb,
+    productImageData: safePrimary,
+    variants: safeVariants,
+  } as Product;
+};
+
 const persistProductsIdbCache = (products: Product[]) => {
   if (!Array.isArray(products) || products.length === 0) return;
   try {
-    const compact = products.map((p) => {
-      const { spin360Images, ...rest } = p;
-      return rest;
-    });
+    const compact = products.map(stripHeavyBlobsForListCache);
     void idbSet(PRODUCTS_IDB_CACHE_KEY, compact).catch(() => {});
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, String(Date.now()));
@@ -1862,12 +2383,114 @@ const persistProductsIdbCache = (products: Product[]) => {
   } catch {}
 };
 
+// Shared singleton live listener so switching between Storefront, Showroom, Products, and Quotations
+// does NOT re-read the entire products collection on every tab mount (saves ~80% Firestore read units).
+type SharedLiveSubscriber = {
+  emit: (products: Product[]) => void;
+  onStatus?: (status: { loading: boolean; error: ProductLoadErrorKind }) => void;
+  onError: (err: any) => void;
+};
+
+let sharedLiveUnsubscribe: (() => void) | null = null;
+let sharedLiveIdleTimer: ReturnType<typeof setTimeout> | null = null;
+const sharedLiveSubscribers = new Set<SharedLiveSubscriber>();
+
+const hydrateSnapshotAndEmit = async (
+  snapshot: any,
+  onImmediate: (list: Product[]) => void,
+  onHydrated: (list: Product[]) => void
+) => {
+  await ensurePendingCloudSyncLoaded();
+
+  // Keep product list lightweight in React memory (compact thumbnails only).
+  // Full-res gallery, 360 frames, and variant photos load lazily on demand per visible card or opened product
+  // so 300-500+ products never trigger an Out-Of-Memory ("Aw, Snap!") browser crash.
+  const immediateProducts: Product[] = snapshot.docs.map((docSnap: any) => {
+    const mapped = mapProductDocSnap(docSnap);
+    const pendingEntry = pendingCloudSyncMap[docSnap.id];
+    const pendingThumb = pendingEntry?.docUpdates?.thumbnailData;
+    if (typeof pendingThumb === 'string' && pendingThumb.length > 0 && !isOversizedBase64Image(pendingThumb, 95_000)) {
+      return {
+        ...mapped,
+        thumbnailData: pendingThumb,
+        productImageData: pendingThumb,
+      };
+    }
+    return mapped;
+  });
+
+  onImmediate(immediateProducts);
+  persistProductsIdbCache(immediateProducts);
+  void onHydrated;
+};
+
+const ensureSharedLiveListener = () => {
+  if (sharedLiveIdleTimer !== null) {
+    clearTimeout(sharedLiveIdleTimer);
+    sharedLiveIdleTimer = null;
+  }
+  if (sharedLiveUnsubscribe) return;
+
+  const orderedQuery = query(
+    getProductsCollection(),
+    orderBy('createdAt', 'desc'),
+    limit(PRODUCTS_QUERY_LIMIT)
+  );
+  const unorderedQuery = query(getProductsCollection(), limit(PRODUCTS_QUERY_LIMIT));
+
+  const dispatchSnapshot = (snapshot: any) => {
+    void hydrateSnapshotAndEmit(
+      snapshot,
+      (immediate) => {
+        const sorted = sortBestSellersFirst(immediate);
+        if (sorted.length > 0) latestProductsCache = sorted;
+        sharedLiveSubscribers.forEach((sub) => {
+          sub.emit(sorted);
+          sub.onStatus?.({ loading: false, error: null });
+        });
+      },
+      (hydrated) => {
+        const sorted = sortBestSellersFirst(hydrated);
+        if (sorted.length > 0) latestProductsCache = sorted;
+        sharedLiveSubscribers.forEach((sub) => sub.emit(sorted));
+      }
+    );
+  };
+
+  sharedLiveUnsubscribe = onSnapshot(
+    orderedQuery,
+    dispatchSnapshot,
+    (error) => {
+      if (sharedLiveUnsubscribe) {
+        sharedLiveUnsubscribe();
+        sharedLiveUnsubscribe = null;
+      }
+      if (isQuotaError(error)) {
+        sharedLiveSubscribers.forEach((sub) => sub.onError(error));
+        return;
+      }
+      console.warn('Ordered products query error, retrying without orderBy:', error);
+      sharedLiveUnsubscribe = onSnapshot(
+        unorderedQuery,
+        dispatchSnapshot,
+        (fallbackErr) => {
+          if (sharedLiveUnsubscribe) {
+            sharedLiveUnsubscribe();
+            sharedLiveUnsubscribe = null;
+          }
+          sharedLiveSubscribers.forEach((sub) => sub.onError(fallbackErr));
+        }
+      );
+    }
+  );
+};
+
 export const subscribeToProducts = (
   callback: (products: Product[]) => void,
   options?: SubscribeProductsOptions
 ) => {
   let active = true;
-  let unsubscribeSnapshot: (() => void) | undefined;
+  let registeredLiveSub: SharedLiveSubscriber | null = null;
   let hasEmittedProducts = false;
 
   const emitProducts = (list: Product[]) => {
@@ -1889,110 +2512,16 @@ export const subscribeToProducts = (
   }
 
   const processSnapshot = async (snapshot: any) => {
-    const immediateProducts: Product[] = snapshot.docs.map((docSnap: any) =>
-      mapProductDocSnap(docSnap)
+    await hydrateSnapshotAndEmit(
+      snapshot,
+      (immediate) => {
+        emitProducts(immediate);
+        options?.onStatus?.({ loading: false, error: null });
+      },
+      (hydrated) => {
+        if (active) emitProducts(hydrated);
+      }
     );
-    emitProducts(immediateProducts);
-    persistProductsIdbCache(immediateProducts);
-    options?.onStatus?.({ loading: false, error: null });
-
-    // Hydrate any local IndexedDB-only images asynchronously without blocking initial display
-    let foundLocalHydration = false;
-    const hydratedProducts = await Promise.all(snapshot.docs.map(async (docSnap: any, idx: number) => {
-      const baseProduct = immediateProducts[idx];
-      const data = docSnap.data();
-
-      let images = baseProduct.images || [];
-      let spin360Images = baseProduct.spin360Images || [];
-      let primaryImg = baseProduct.productImageData;
-
-      if (!Array.isArray(data.images) || data.images.length === 0) {
-        try {
-          const loaded = await getProductImages(docSnap.id);
-          if (loaded && loaded.length > 0) {
-            images = loaded;
-            foundLocalHydration = true;
-          }
-        } catch {}
-      }
-
-      if (spin360Images.length === 0) {
-        try {
-          const loaded360 = await getProduct360(docSnap.id);
-          if (loaded360 && loaded360.length > 0) {
-            spin360Images = loaded360;
-            foundLocalHydration = true;
-          }
-        } catch {}
-      }
-
-      if (!data.productImageData) {
-        try {
-          const loadedPrimary = await getProductFile(docSnap.id);
-          if (loadedPrimary && loadedPrimary !== primaryImg) {
-            primaryImg = loadedPrimary;
-            foundLocalHydration = true;
-          }
-        } catch {}
-      }
-
-      if (!primaryImg && images.length > 0) {
-        primaryImg = images[0];
-      }
-      if (images.length === 0 && primaryImg) {
-        images = [primaryImg];
-      }
-
-      const variantsWithImages = await Promise.all((baseProduct.variants || []).map(async (v: any) => {
-        if (v && v.id && !v.imageData) {
-          try {
-            const vImg = await getVariantFile(v.id);
-            if (vImg) {
-              foundLocalHydration = true;
-              return { ...v, imageData: vImg };
-            }
-          } catch {}
-        }
-        return v;
-      }));
-
-      // Only authenticated staff/admin should trigger background one-time media migration
-      const hasLocalMedia = Boolean(primaryImg || images.length > 0 || variantsWithImages.some((v: any) => Boolean(v?.imageData)));
-      if (auth.currentUser && hasLocalMedia && !data.thumbnailData && !data.mediaSyncedAt && !syncedProductMediaIds.has(docSnap.id)) {
-        syncedProductMediaIds.add(docSnap.id);
-        (async () => {
-          try {
-            const firstVarImg = variantsWithImages.find((v: any) => v?.imageData)?.imageData;
-            const thumb = await buildCompactThumbnail(primaryImg || images[0] || firstVarImg, docSnap.id);
-            await syncProductMediaToFirestore(docSnap.id, {
-              primaryImage: primaryImg,
-              images: images,
-              spin360Images: spin360Images,
-              variants: variantsWithImages
-            });
-            await updateDoc(doc(db, 'products', docSnap.id), {
-              ...(thumb ? { thumbnailData: thumb } : {}),
-              mediaSyncedAt: new Date().toISOString()
-            });
-          } catch (syncErr) {
-            console.warn('Background media sync skipped:', syncErr);
-          }
-        })();
-      }
-
-      return {
-        ...baseProduct,
-        productImageData: primaryImg,
-        variants: variantsWithImages,
-        hasVariants: Boolean(variantsWithImages && variantsWithImages.length > 0),
-        images,
-        spin360Images
-      } as Product;
-    }));
-
-    if (active && foundLocalHydration) {
-      emitProducts(hydratedProducts);
-    }
   };
 
   const handleLoadError = async (err: any) => {
@@ -2026,6 +2555,8 @@ export const subscribeToProducts = (
   };
 
   const start = async () => {
+    await ensurePendingCloudSyncLoaded();
+
     // 2. Load persistent IndexedDB catalog cache first so mobile repeat loads are instant & free
     let loadedFromIdb = false;
     if (!hasEmittedProducts) {
@@ -2115,33 +2646,16 @@ export const subscribeToProducts = (
       return;
     }
 
-    // 4. Live admin sessions attach a single bounded onSnapshot listener
-    unsubscribeSnapshot = onSnapshot(
-      orderedQuery,
-      (snapshot) => {
-        void processSnapshot(snapshot);
+    // 4. Live admin sessions share ONE singleton bounded onSnapshot listener across all tabs
+    registeredLiveSub = {
+      emit: emitProducts,
+      onStatus: options?.onStatus,
+      onError: (err) => {
+        void handleLoadError(err);
       },
-      (error) => {
-        if (unsubscribeSnapshot) {
-          unsubscribeSnapshot();
-          unsubscribeSnapshot = undefined;
-        }
-        if (isQuotaError(error)) {
-          void handleLoadError(error);
-          return;
-        }
-        console.warn('Ordered products query error, retrying without orderBy:', error);
-        unsubscribeSnapshot = onSnapshot(
-          unorderedQuery,
-          (fallbackSnap) => {
-            void processSnapshot(fallbackSnap);
-          },
-          (fallbackErr) => {
-            void handleLoadError(fallbackErr);
-          }
-        );
-      }
-    );
+    };
+    sharedLiveSubscribers.add(registeredLiveSub);
+    ensureSharedLiveListener();
   };
 
   const onLocalMutated = (evt: Event) => {
@@ -2161,8 +2675,20 @@ export const subscribeToProducts = (
     if (typeof window !== 'undefined') {
       window.removeEventListener(PRODUCTS_LOCAL_MUTATED_EVENT, onLocalMutated);
     }
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
+    if (registeredLiveSub) {
+      sharedLiveSubscribers.delete(registeredLiveSub);
+      registeredLiveSub = null;
+      if (sharedLiveSubscribers.size === 0 && sharedLiveUnsubscribe) {
+        // Keep the live listener warm for 90s while navigating between admin tabs to avoid repeat full-collection reads
+        if (sharedLiveIdleTimer !== null) clearTimeout(sharedLiveIdleTimer);
+        sharedLiveIdleTimer = setTimeout(() => {
+          if (sharedLiveSubscribers.size === 0 && sharedLiveUnsubscribe) {
+            sharedLiveUnsubscribe();
+            sharedLiveUnsubscribe = null;
+          }
+          sharedLiveIdleTimer = null;
+        }, 90_000);
+      }
     }
   };
 };
@@ -2196,6 +2722,10 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   const multiImages = finalData.images || [];
   const spin360Frames = finalData.spin360Images || [];
   const primaryImage = finalData.productImageData;
+  const explicitlyClearedAllImages =
+    Array.isArray(finalData.images) &&
+    multiImages.length === 0 &&
+    !primaryImage;
 
   const {
     productImageData,
@@ -2256,10 +2786,20 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   const firstVariantImage =
     (finalData.variants || []).find((v: any) => v?.imageData && v.variantType !== 'side_storage')?.imageData ||
     (finalData.variants || []).find((v: any) => v?.imageData)?.imageData;
-  const thumbnailData = await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage, docId);
-  const hasAnyMedia = Boolean(primaryImage || multiImages.length > 0 || spin360Frames.length > 0 || (finalData.variants || []).some((v: any) => v?.imageData && !(typeof v.imageData === 'string' && v.imageData.startsWith('/assets/'))));
+  const thumbnailData = explicitlyClearedAllImages
+    ? ''
+    : await buildCompactThumbnail(primaryImage || multiImages[0] || firstVariantImage, docId);
+  const hasAnyMedia = Boolean(
+    primaryImage ||
+    multiImages.length > 0 ||
+    spin360Frames.length > 0 ||
+    (finalData.variants || []).some((v: any) => v?.imageData && !(typeof v.imageData === 'string' && v.imageData.startsWith('/assets/')))
+  );
 
-  if (thumbnailData) {
+  if (explicitlyClearedAllImages) {
+    updates.thumbnailData = '';
+    updates.mediaSyncedAt = new Date().toISOString();
+  } else if (thumbnailData) {
     updates.thumbnailData = thumbnailData;
   }
   if (hasAnyMedia) {
@@ -2269,16 +2809,24 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     updates.imageCount = multiImages.length;
   }
 
-  if (primaryImage) {
+  // Persist locally in IndexedDB first so this browser always retains updated photos even if cloud quota is hit
+  if (explicitlyClearedAllImages) {
     try {
-      await saveProductFile(docId, primaryImage);
-    } catch (err) {}
-  }
+      await deleteProductFile(docId);
+      await deleteProductImages(docId);
+    } catch {}
+  } else {
+    if (primaryImage) {
+      try {
+        await saveProductFile(docId, primaryImage);
+      } catch (err) {}
+    }
 
-  if (multiImages.length > 0) {
-    try {
-      await saveProductImages(docId, multiImages);
-    } catch (err) {}
+    if (multiImages.length > 0) {
+      try {
+        await saveProductImages(docId, multiImages);
+      } catch (err) {}
+    }
   }
 
   if (spin360Frames.length > 0) {
@@ -2287,9 +2835,13 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     } catch (err) {}
   }
 
-  if (hasAnyMedia) {
+  let mediaSyncResult: CloudSyncResult = { synced: true, quotaExceeded: false, timedOut: false };
+  if (explicitlyClearedAllImages) {
     syncedProductMediaIds.add(docId);
-    await syncProductMediaToFirestore(docId, {
+    mediaSyncResult = await syncProductMediaToFirestore(docId, { clearAllImages: true });
+  } else if (hasAnyMedia) {
+    syncedProductMediaIds.add(docId);
+    mediaSyncResult = await syncProductMediaToFirestore(docId, {
       primaryImage,
       images: multiImages,
       spin360Images: spin360Frames,
@@ -2299,7 +2851,7 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
 
   updates.updatedAt = new Date().toISOString();
 
-  await awaitFirestoreWriteWithTimeout(
+  const docSyncResult = await awaitFirestoreWriteWithTimeout(
     updateDoc(doc(db, 'products', docId), updates),
     `updateProductData(${docId})`
   );
@@ -2326,13 +2878,36 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
         docId,
         nextSuppressed
       ),
-      ...(primaryImage ? { productImageData: primaryImage } : {}),
-      ...(multiImages.length > 0 ? { images: multiImages } : {}),
+      ...(explicitlyClearedAllImages
+        ? { productImageData: undefined, thumbnailData: '', images: [] }
+        : {
+            ...(primaryImage ? { productImageData: primaryImage } : {}),
+            ...(multiImages.length > 0 ? { images: multiImages } : {}),
+          }),
     }),
   });
   upsertLocalProductCache(mergedLocalProduct);
-  if (typeof window !== 'undefined') {
-    fetch('/api/catalog/invalidate', { method: 'POST' }).catch(() => {});
+
+  const cloudOk = mediaSyncResult.synced && docSyncResult.synced;
+  const hitQuota = mediaSyncResult.quotaExceeded || docSyncResult.quotaExceeded;
+  if (cloudOk) {
+    await markProductCloudSynced(docId);
+    notifyServerCatalogInvalidated(docId);
+  } else {
+    await queuePendingCloudSync({
+      docId,
+      isNew: false,
+      docUpdates: updates,
+      hasMedia: hasAnyMedia,
+      clearAllImages: explicitlyClearedAllImages,
+      variantIdsWithImages: (finalData.variants || []).filter((v: any) => v?.id && v?.imageData).map((v: any) => v.id),
+      queuedAt: new Date().toISOString(),
+    });
+    if (hitQuota) {
+      throw new Error(
+        'Saved locally on this device, but Firestore daily cloud quota is currently full. Your photos are queued to sync to the cloud once quota resets or is upgraded.'
+      );
+    }
   }
 
   return docId;

@@ -171,6 +171,7 @@ export function NewProductModal({
 
   // 5 Product Angles state
   const [productImages, setProductImages] = useState<string[]>([]);
+  const userEditedImagesRef = useRef<boolean>(false);
   const targetSlotRef = useRef<number>(0);
   const specificSlotInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -611,6 +612,7 @@ export function NewProductModal({
       ctx.drawImage(video, 0, 0, width, height);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
 
+      userEditedImagesRef.current = true;
       setProductImages(prev => [...prev, dataUrl]);
       stopCamera();
     } catch (err: any) {
@@ -627,6 +629,7 @@ export function NewProductModal({
   // Load existing variants, images, and 360 data if editing
   useEffect(() => {
     let cancelled = false;
+    userEditedImagesRef.current = false;
     if (isOpen && initialData) {
       const targetId = initialData.docId || initialData.id;
 
@@ -695,6 +698,7 @@ export function NewProductModal({
       }
 
       // Load product images
+      const thumbSrc = initialData.thumbnailData;
       const initialImgs: string[] = [];
       if (initialData.productImageData) initialImgs.push(initialData.productImageData);
       if (initialData.details?.productImageData) initialImgs.push(initialData.details.productImageData);
@@ -710,18 +714,25 @@ export function NewProductModal({
           getProductFile(targetId).catch(() => undefined),
           loadProductMediaFromFirestore(targetId).catch(() => ({ images: [], spin360Images: [], variantImages: {} } as any))
         ]).then(([idbImgs, idbPrimary, cloud]) => {
-          if (cancelled) return;
-          const merged = Array.from(new Set([
-            ...dedupedInitial,
-            ...(cloud?.primaryImage ? [cloud.primaryImage] : []),
-            ...(Array.isArray(cloud?.images) ? cloud.images : []),
-            ...(idbPrimary ? [idbPrimary] : []),
-            ...(Array.isArray(idbImgs) ? idbImgs : [])
-          ].filter(Boolean)));
+          if (cancelled || userEditedImagesRef.current) return;
+          const fullResList = Array.from(
+            new Set(
+              [
+                ...(cloud?.primaryImage ? [cloud.primaryImage] : []),
+                ...(Array.isArray(cloud?.images) ? cloud.images : []),
+                ...(idbPrimary ? [idbPrimary] : []),
+                ...(Array.isArray(idbImgs) ? idbImgs : []),
+              ].filter(Boolean)
+            )
+          );
+          const nonThumbInitial = fullResList.length > 0 && thumbSrc
+            ? dedupedInitial.filter((img) => img !== thumbSrc)
+            : dedupedInitial;
+          const merged = Array.from(new Set([...fullResList, ...nonThumbInitial].filter(Boolean)));
           if (merged.length > 0) {
             setProductImages(merged);
-          } else if (initialData.thumbnailData) {
-            setProductImages([initialData.thumbnailData]);
+          } else if (thumbSrc) {
+            setProductImages([thumbSrc]);
           }
         });
       }
@@ -838,17 +849,22 @@ export function NewProductModal({
         const dataUrl = await compressImageFile(file);
         if (dataUrl) newImages.push(dataUrl);
       }
-      setProductImages(prev => [...prev, ...newImages]);
+      if (newImages.length > 0) {
+        userEditedImagesRef.current = true;
+        setProductImages(prev => [...prev, ...newImages]);
+      }
     } catch (err) {
       console.error("Error processing product images", err);
     }
   };
 
   const removeProductImage = (indexToRemove: number) => {
+    userEditedImagesRef.current = true;
     setProductImages(prev => prev.filter((_, idx) => idx !== indexToRemove));
   };
 
   const setPrimaryProductImage = (indexToPrimary: number) => {
+    userEditedImagesRef.current = true;
     setProductImages(prev => {
       const selected = prev[indexToPrimary];
       const rest = prev.filter((_, idx) => idx !== indexToPrimary);
@@ -2035,6 +2051,7 @@ export function NewProductModal({
                               if (e.target.files && e.target.files[0]) {
                                 const dataUrl = await compressImageFile(e.target.files[0]);
                                 if (dataUrl) {
+                                  userEditedImagesRef.current = true;
                                   setProductImages(prev => {
                                     const copy = [...prev];
                                     copy[slot.index] = dataUrl;

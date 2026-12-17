@@ -90,11 +90,17 @@ let bannerWarmCache: WarmCache<string | null> | null = null;
 const mediaWarmCache = new Map<string, WarmCache<any>>();
 
 const CATALOG_WARM_TTL_MS = 5 * 60 * 1000;
-const MEDIA_WARM_TTL_MS = 15 * 60 * 1000;
+const MEDIA_WARM_TTL_MS = 10 * 60 * 1000;
+const EMPTY_MEDIA_WARM_TTL_MS = 30 * 1000;
 const BANNER_WARM_TTL_MS = 15 * 60 * 1000;
 
-export function invalidateCatalogWarmCache(): void {
+export function invalidateCatalogWarmCache(productId?: string): void {
   catalogWarmCache = null;
+  if (productId && isValidFirestoreDocId(productId)) {
+    mediaWarmCache.delete(productId);
+  } else {
+    mediaWarmCache.clear();
+  }
 }
 
 function toMillis(val: any): number {
@@ -122,19 +128,27 @@ export async function fetchCatalogFromFirestoreRest(force = false): Promise<{
 
   try {
     const collected: any[] = [];
-    let pageToken: string | undefined;
-    const maxPages = 3;
+    let lastDocName: string | undefined;
+    const pageSize = 150;
+    const maxPages = 6;
 
     for (let page = 0; page < maxPages; page++) {
-      const url = new URL(`${FIRESTORE_BASE_URL}/products`);
-      url.searchParams.set('pageSize', '100');
-      if (pageToken) {
-        url.searchParams.set('pageToken', pageToken);
+      const structuredQuery: Record<string, any> = {
+        from: [{ collectionId: 'products' }],
+        orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+        limit: pageSize,
+      };
+      if (lastDocName) {
+        structuredQuery.startAt = {
+          values: [{ referenceValue: lastDocName }],
+          before: false,
+        };
       }
 
-      const resp = await fetch(url.toString(), {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
+      const resp = await fetch(`${FIRESTORE_BASE_URL}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
       });
 
       if (resp.status === 429) {
@@ -148,8 +162,8 @@ export async function fetchCatalogFromFirestoreRest(force = false): Promise<{
         throw new Error(`Firestore REST error ${resp.status}`);
       }
 
-      const json = (await resp.json()) as { documents?: any[]; nextPageToken?: string };
-      const docs = Array.isArray(json.documents) ? json.documents : [];
+      const rows = (await resp.json()) as Array<{ document?: any }>;
+      const docs = Array.isArray(rows) ? rows.map((r) => r?.document).filter(Boolean) : [];
       for (const d of docs) {
         const decoded = decodeFirestoreDocument(d);
         if (decoded) {
@@ -157,10 +171,11 @@ export async function fetchCatalogFromFirestoreRest(force = false): Promise<{
         }
       }
 
-      if (!json.nextPageToken || collected.length >= 300) {
+      if (docs.length < pageSize || collected.length >= 800) {
         break;
       }
-      pageToken = json.nextPageToken;
+      lastDocName = docs[docs.length - 1]?.name;
+      if (!lastDocName) break;
     }
 
     collected.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -175,7 +190,10 @@ export async function fetchCatalogFromFirestoreRest(force = false): Promise<{
   }
 }
 
-export async function fetchProductMediaFromFirestoreRest(productId: string): Promise<{
+export async function fetchProductMediaFromFirestoreRest(
+  productId: string,
+  force = false
+): Promise<{
   media: {
     primaryImage?: string;
     images: string[];
@@ -191,15 +209,28 @@ export async function fetchProductMediaFromFirestoreRest(productId: string): Pro
 
   const now = Date.now();
   const cached = mediaWarmCache.get(productId);
-  if (cached && now - cached.fetchedAt < MEDIA_WARM_TTL_MS) {
-    return { media: cached.data, stale: false, quotaExceeded: false };
+  if (!force && cached) {
+    const hasMedia =
+      Boolean(cached.data?.primaryImage) ||
+      (Array.isArray(cached.data?.images) && cached.data.images.length > 0) ||
+      Object.keys(cached.data?.variantImages || {}).length > 0;
+    const ttl = hasMedia ? MEDIA_WARM_TTL_MS : EMPTY_MEDIA_WARM_TTL_MS;
+    if (now - cached.fetchedAt < ttl) {
+      return { media: cached.data, stale: false, quotaExceeded: false };
+    }
   }
 
   try {
-    const url = `${FIRESTORE_BASE_URL}/products/${encodeURIComponent(productId)}/media?pageSize=60`;
+    const url = `${FIRESTORE_BASE_URL}/products/${encodeURIComponent(productId)}:runQuery`;
     const resp = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'media' }],
+          limit: 60,
+        },
+      }),
     });
 
     if (resp.status === 429) {
@@ -221,20 +252,29 @@ export async function fetchProductMediaFromFirestoreRest(productId: string): Pro
       throw new Error(`Firestore REST media error ${resp.status}`);
     }
 
-    const json = (await resp.json()) as { documents?: any[] };
-    const docs = Array.isArray(json.documents) ? json.documents : [];
+    const rows = (await resp.json()) as Array<{ document?: any }>;
+    const docs = Array.isArray(rows) ? rows.map((r) => r?.document).filter(Boolean) : [];
 
     let primaryImage: string | undefined;
+    let galleryCountLimit: number | null = null;
     const galleryEntries: { index: number; dataUrl: string }[] = [];
     const spinEntries: { index: number; dataUrl: string }[] = [];
     const variantImages: Record<string, string> = {};
 
     for (const rawDoc of docs) {
       const d = decodeFirestoreDocument(rawDoc);
-      if (!d || typeof d.dataUrl !== 'string' || !d.dataUrl) continue;
+      if (!d) continue;
       if (d.docId === 'primary' || d.kind === 'primary') {
-        primaryImage = d.dataUrl;
-      } else if (d.kind === 'gallery' || d.docId.startsWith('gallery_')) {
+        if (typeof d.galleryCount === 'number' && Number.isFinite(d.galleryCount)) {
+          galleryCountLimit = d.galleryCount;
+        }
+        if (typeof d.dataUrl === 'string' && d.dataUrl) {
+          primaryImage = d.dataUrl;
+        }
+        continue;
+      }
+      if (typeof d.dataUrl !== 'string' || !d.dataUrl) continue;
+      if (d.kind === 'gallery' || d.docId.startsWith('gallery_')) {
         galleryEntries.push({
           index: typeof d.index === 'number' ? d.index : galleryEntries.length,
           dataUrl: d.dataUrl,
@@ -253,9 +293,20 @@ export async function fetchProductMediaFromFirestoreRest(productId: string): Pro
     galleryEntries.sort((a, b) => a.index - b.index);
     spinEntries.sort((a, b) => a.index - b.index);
 
+    const boundedGallery =
+      galleryCountLimit !== null
+        ? galleryEntries.filter((e) => e.index < galleryCountLimit!)
+        : galleryEntries;
+
+    const resolvedImages = boundedGallery.map((e) => e.dataUrl);
+    if (primaryImage && !resolvedImages.includes(primaryImage)) {
+      resolvedImages.unshift(primaryImage);
+    }
+
+    const firstVariantImg = Object.values(variantImages).find((v) => typeof v === 'string' && v.length > 0);
     const media = {
-      primaryImage: primaryImage || galleryEntries[0]?.dataUrl,
-      images: galleryEntries.map((e) => e.dataUrl),
+      primaryImage: primaryImage || resolvedImages[0] || firstVariantImg,
+      images: resolvedImages,
       spin360Images: spinEntries.map((e) => e.dataUrl),
       variantImages,
     };

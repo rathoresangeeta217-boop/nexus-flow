@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, onSnapshot, deleteDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, deleteDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 
@@ -22,6 +22,57 @@ export interface Vendor {
 
 const getVendorsCollection = () => collection(db, 'vendors');
 
+const VENDORS_CACHE_TTL_MS = 10 * 60 * 1000;
+const VENDORS_QUERY_LIMIT = 500;
+let vendorsCache: Vendor[] | null = null;
+let vendorsLastFetchedAt = 0;
+let vendorsInFlight: Promise<Vendor[]> | null = null;
+const vendorListeners = new Set<(vendors: Vendor[]) => void>();
+
+function notifyVendorListeners(list: Vendor[]) {
+  vendorsCache = list;
+  vendorListeners.forEach((cb) => {
+    try {
+      cb(list);
+    } catch {}
+  });
+}
+
+async function fetchVendorsCached(force = false): Promise<Vendor[]> {
+  const now = Date.now();
+  if (!force && vendorsCache && now - vendorsLastFetchedAt < VENDORS_CACHE_TTL_MS) {
+    return vendorsCache;
+  }
+  if (!force && vendorsInFlight) return vendorsInFlight;
+
+  const run = (async (): Promise<Vendor[]> => {
+    try {
+      const q = query(getVendorsCollection(), orderBy('createdAt', 'desc'), limit(VENDORS_QUERY_LIMIT));
+      const snapshot = await getDocs(q);
+      const vendors = snapshot.docs.map(docSnap => ({
+        ...docSnap.data(),
+        id: docSnap.id,
+        docId: docSnap.id
+      })) as Vendor[];
+      if (!snapshot.empty || !snapshot.metadata.fromCache) {
+        vendorsLastFetchedAt = Date.now();
+        notifyVendorListeners(vendors);
+      }
+      return vendorsCache || vendors;
+    } catch (error) {
+      console.warn("Error fetching vendors:", error);
+      return vendorsCache || [];
+    }
+  })();
+
+  vendorsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (vendorsInFlight === run) vendorsInFlight = null;
+  }
+}
+
 export const saveVendor = async (vendorData: Partial<Vendor>) => {
   const finalData = Object.fromEntries(
     Object.entries(vendorData).filter(([_, v]) => v !== undefined)
@@ -30,51 +81,49 @@ export const saveVendor = async (vendorData: Partial<Vendor>) => {
     ...finalData,
     createdAt: serverTimestamp()
   });
+  const created = {
+    ...finalData,
+    id: docRef.id,
+    docId: docRef.id,
+    createdAt: new Date().toISOString()
+  } as Vendor;
+  notifyVendorListeners([created, ...(vendorsCache || [])]);
   return docRef.id;
 };
 
 export const deleteVendor = async (docId: string) => {
   await deleteDoc(doc(db, 'vendors', docId));
+  if (vendorsCache) {
+    notifyVendorListeners(vendorsCache.filter(v => v.docId !== docId && v.id !== docId));
+  }
 };
 
 export const subscribeToVendors = (callback: (vendors: Vendor[]) => void) => {
-  let unsubscribeSnapshot: () => void;
-  
+  let active = true;
+  vendorListeners.add(callback);
+
+  if (vendorsCache) {
+    callback(vendorsCache);
+  }
+
   const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+    if (!active) return;
     if (user) {
-      const q = query(getVendorsCollection(), orderBy('createdAt', 'desc'));
-      unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
-        const vendors = snapshot.docs.map(docSnap => ({
-          ...docSnap.data(),
-          id: docSnap.id,
-          docId: docSnap.id
-        })) as Vendor[];
-        callback(vendors);
-      }, (error) => {
-        console.warn("Error fetching vendors:", error);
-        callback([]);
+      void fetchVendorsCached(false).then((list) => {
+        if (active) callback(list);
       });
     } else {
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
-      }
       callback([]);
     }
   });
 
   return () => {
+    active = false;
+    vendorListeners.delete(callback);
     unsubscribeAuth();
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
-    }
   };
 };
 
-export const getAllVendors = async (): Promise<Vendor[]> => {
-  const snapshot = await getDocs(getVendorsCollection());
-  return snapshot.docs.map(docSnap => ({
-    ...docSnap.data(),
-    id: docSnap.id,
-    docId: docSnap.id
-  })) as Vendor[];
+export const getAllVendors = async (force = false): Promise<Vendor[]> => {
+  return fetchVendorsCached(force);
 };

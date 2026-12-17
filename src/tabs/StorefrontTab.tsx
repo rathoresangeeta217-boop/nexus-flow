@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle, sortBestSellersFirst } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
@@ -160,6 +160,11 @@ export function StorefrontTab({
   const [selectedSizeFilters, setSelectedSizeFilters] = useState<string[]>([]);
   const [bestSellerOnly, setBestSellerOnly] = useState(false);
   const [copiedShareToast, setCopiedShareToast] = useState(false);
+  const [pendingCloudSyncCount, setPendingCloudSyncCount] = useState(0);
+  const [localSavedPhotoCount, setLocalSavedPhotoCount] = useState(0);
+  const [isRecoveringLocalPhotos, setIsRecoveringLocalPhotos] = useState(false);
+  const [isRetryingCloudSync, setIsRetryingCloudSync] = useState(false);
+  const [cloudSyncNotice, setCloudSyncNotice] = useState<string | null>(null);
   const { user, profile, isAdminSession } = useAuth();
   const isStaffOrAdmin = profile?.role === 'admin' || profile?.role === 'super_admin' || profile?.role === 'sales_executive' || profile?.role === 'employee';
   const canManageStorefront = Boolean(user && profile?.isActive && isStaffOrAdmin && isAdminSession);
@@ -198,7 +203,7 @@ export function StorefrontTab({
     const targetImg = activeImageSrc || activeVarImg;
     if (targetImg) {
       const link = document.createElement('a');
-      const cleanName = (selectedProduct?.name || 'workstation').toLowerCase().replace(/[^a-z0-9]/g, '-');
+      const cleanName = (selectedProduct?.name || 'product').toLowerCase().replace(/[^a-z0-9]/g, '-');
       link.download = `${cleanName}-picture-${Date.now()}.png`;
       link.href = targetImg;
       link.click();
@@ -288,10 +293,70 @@ export function StorefrontTab({
   useEffect(() => {
     if (!canManageStorefront) return;
     const unsubVendors = subscribeToVendors(setVendors);
+    const unsubPending = subscribeToPendingCloudSyncCount(setPendingCloudSyncCount);
+    void getLocalSavedProductPhotoIds().then((ids) => setLocalSavedPhotoCount(ids.length));
     return () => {
       unsubVendors();
+      unsubPending();
     };
   }, [canManageStorefront]);
+
+  const handleRecoverLocalPhotos = async () => {
+    if (isRecoveringLocalPhotos || isRetryingCloudSync) return;
+    setIsRecoveringLocalPhotos(true);
+    setCloudSyncNotice(null);
+    try {
+      const recovered = await recoverLocalSavedPhotosToQueue(products);
+      if (recovered.recoveredCount === 0) {
+        setLocalSavedPhotoCount(0);
+        setCloudSyncNotice('No saved product photos were found in this browser storage.');
+        return;
+      }
+      setProducts(recovered.updatedProducts);
+      setLocalSavedPhotoCount(recovered.recoveredCount);
+
+      const syncRes = await retryPendingCloudSync();
+      if (syncRes.quotaExceeded) {
+        setCloudSyncNotice(
+          syncRes.synced > 0
+            ? `Recovered ${recovered.recoveredCount} photo(s) onto your screen and synced ${syncRes.synced} to cloud before hitting today's free Firestore quota. Click "Sync to Cloud Now" after midnight Pacific or after upgrading Firebase.`
+            : `Recovered ${recovered.recoveredCount} photo(s) from this browser onto your screen! Click "Sync to Cloud Now" after midnight Pacific or after upgrading Firebase to save them permanently.`
+        );
+      } else if (syncRes.failed > 0) {
+        setCloudSyncNotice(
+          `Recovered ${recovered.recoveredCount} photo(s) onto your screen, synced ${syncRes.synced} to cloud, and kept ${syncRes.failed} queued.`
+        );
+      } else if (syncRes.synced > 0) {
+        setCloudSyncNotice(`Recovered and synced all ${syncRes.synced} product photo(s) to cloud.`);
+        setTimeout(() => setCloudSyncNotice(null), 5000);
+      }
+    } finally {
+      setIsRecoveringLocalPhotos(false);
+    }
+  };
+
+  const handleRetryPendingCloudSync = async () => {
+    if (isRetryingCloudSync) return;
+    setIsRetryingCloudSync(true);
+    setCloudSyncNotice(null);
+    try {
+      const res = await retryPendingCloudSync();
+      if (res.quotaExceeded) {
+        setCloudSyncNotice(
+          res.synced > 0
+            ? `Synced ${res.synced} item(s), then paused because Firestore daily cloud quota is still full.`
+            : 'Firestore daily cloud quota is still full. Try again after midnight Pacific or after upgrading your Firestore database.'
+        );
+      } else if (res.failed > 0) {
+        setCloudSyncNotice(`Synced ${res.synced} item(s); ${res.failed} still waiting.`);
+      } else if (res.synced > 0) {
+        setCloudSyncNotice(`All ${res.synced} pending update(s) synced to cloud.`);
+        setTimeout(() => setCloudSyncNotice(null), 4500);
+      }
+    } finally {
+      setIsRetryingCloudSync(false);
+    }
+  };
 
   // Keep selectedProduct synced with live Firestore updates (e.g., after editing names, variants, or photos)
   useEffect(() => {
@@ -367,13 +432,17 @@ export function StorefrontTab({
         images: merged
       });
 
-      const refreshedCloud = await loadProductMediaFromFirestore(targetId, true);
-      setSelectedProductCloudMedia(refreshedCloud);
+      setSelectedProductCloudMedia((prev) => ({
+        primaryImage: merged[0],
+        images: merged,
+        spin360Images: prev?.spin360Images || [],
+        variantImages: prev?.variantImages || {},
+      }));
       setActiveImageSrc(merged[0]);
       setVisualizerView('photo');
     } catch (error: any) {
       console.error('Quick photo upload failed:', error);
-      alert(`Failed to upload product photo: ${error?.message || 'Unexpected error'}`);
+      setCloudSyncNotice(error?.message || 'Failed to sync photo to cloud (saved on this device).');
     } finally {
       setIsQuickUploadingPhoto(false);
       if (quickPhotoInputRef.current) quickPhotoInputRef.current.value = '';
@@ -485,11 +554,19 @@ export function StorefrontTab({
           }
         }
         await updateProductData(editingStorefrontProduct.docId, normalizedData);
-        const refreshedCloud = await loadProductMediaFromFirestore(editingStorefrontProduct.docId, true);
-        setSelectedProductCloudMedia(refreshedCloud);
-        if (normalizedData.productImageData || refreshedCloud.primaryImage) {
-          setActiveImageSrc(normalizedData.productImageData || refreshedCloud.primaryImage || null);
+        const savedImages = Array.isArray(normalizedData.images) ? normalizedData.images.filter(Boolean) : [];
+        const savedPrimary = normalizedData.productImageData || savedImages[0];
+        const savedVariantImages: Record<string, string> = { ...(selectedProductCloudMedia?.variantImages || {}) };
+        for (const v of normalizedData.variants || []) {
+          if (v?.id && v?.imageData) savedVariantImages[v.id] = v.imageData;
         }
+        setSelectedProductCloudMedia((prev) => ({
+          primaryImage: savedPrimary,
+          images: savedImages,
+          spin360Images: prev?.spin360Images || [],
+          variantImages: savedVariantImages,
+        }));
+        setActiveImageSrc(savedPrimary || null);
         setEditingStorefrontProduct(null);
       } else {
         await saveProduct(normalizedData);
@@ -1345,6 +1422,44 @@ export function StorefrontTab({
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-none px-4 sm:px-8 lg:px-12 py-5 lg:py-7">
+        {canManageStorefront && (pendingCloudSyncCount > 0 || cloudSyncNotice) && (
+          <div className="max-w-[1520px] mx-auto mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-sm text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="font-medium">
+                {cloudSyncNotice ||
+                  `${pendingCloudSyncCount} product photo update${pendingCloudSyncCount === 1 ? '' : 's'} saved on this device and waiting to sync to cloud.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {pendingCloudSyncCount > 0 && (
+                <button
+                  type="button"
+                  disabled={isRetryingCloudSync}
+                  onClick={() => void handleRetryPendingCloudSync()}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isRetryingCloudSync ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isRetryingCloudSync ? 'Syncing...' : 'Sync to Cloud Now'}</span>
+                </button>
+              )}
+              {cloudSyncNotice && (
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncNotice(null)}
+                  className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
+                  aria-label="Dismiss notice"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {selectedProduct ? (
           <div className="max-w-[1520px] mx-auto w-full">
             {/* Breadcrumbs */}
@@ -1407,6 +1522,9 @@ export function StorefrontTab({
                   (selectedProduct.name || '').toLowerCase().includes('workstation') ||
                   (selectedProduct.name || '').toLowerCase().includes('alfa') ||
                   (selectedProduct.name || '').toLowerCase().includes('alpha')
+                );
+                const isExecutiveTable = !isWorkstation && !selectedProduct.customizedProjectId && isExecutiveTableCategory(
+                  selectedProduct.category || selectedProduct.details?.category
                 );
                 const isPhotoMode = !isWorkstation || visualizerView === 'photo';
                 const allVariants = (selectedProduct.variants || []).filter(Boolean);
@@ -1825,14 +1943,14 @@ export function StorefrontTab({
                             </div>
 
                             {/* Main Studio Gallery Stage */}
-                            <div className={`flex-1 w-full ${isWorkstation && visualizerView === '3d' ? 'h-[480px] sm:h-[560px] lg:h-[640px] bg-[#F7F8FA]' : 'aspect-square max-w-[660px] mx-auto bg-white border border-slate-100'} rounded-2xl flex flex-col items-center justify-center relative overflow-hidden group`}>
-                              {/* Top-left 3D / Photo Switcher (Workstations only) */}
+                            <div className={`flex-1 w-full ${isWorkstation && visualizerView === '3d' ? 'h-[480px] sm:h-[560px] lg:h-[620px] bg-[#f4f5f7] border border-slate-200/80' : 'aspect-square max-w-[660px] mx-auto bg-white border border-slate-100'} rounded-2xl flex flex-col items-center justify-center relative overflow-hidden group`}>
+                              {/* Top-left 3D / Photo Switcher (Workstations) */}
                               {isWorkstation && (
                                 <div className="absolute top-3 left-3 z-20 flex items-center bg-white/95 backdrop-blur-sm border border-slate-200/80 rounded-lg p-0.5 shadow-2xs text-xs font-semibold gap-0.5">
                                   <button
                                     type="button"
                                     onClick={() => setVisualizerView('photo')}
-                                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer font-semibold ${
+                                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer font-semibold whitespace-nowrap ${
                                       visualizerView === 'photo' 
                                         ? 'bg-slate-900 text-white' 
                                         : 'text-slate-600 hover:text-slate-900'
@@ -1843,7 +1961,7 @@ export function StorefrontTab({
                                   <button
                                     type="button"
                                     onClick={() => setVisualizerView('3d')}
-                                    className={`px-2.5 py-1 rounded-md flex items-center gap-1.5 transition-colors cursor-pointer font-semibold ${
+                                    className={`px-2.5 py-1 rounded-md flex items-center gap-1.5 transition-colors cursor-pointer font-semibold whitespace-nowrap ${
                                       visualizerView === '3d' 
                                         ? 'bg-slate-900 text-white' 
                                         : 'text-slate-600 hover:text-slate-900'
@@ -1857,52 +1975,52 @@ export function StorefrontTab({
 
                               {/* Bottom-right subtle image actions */}
                               <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
-                                {canManageStorefront && visualizerView === 'photo' && (
+                                  {canManageStorefront && visualizerView === 'photo' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleEnhanceSelectedProductImage()}
+                                      disabled={isEnhancingPhoto}
+                                      className="px-3.5 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                                      title="Upgrade image to crisp 1200×1200 1:1 HD studio quality"
+                                    >
+                                      {isEnhancingPhoto ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Sparkles className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>{isEnhancingPhoto ? 'Enhancing...' : 'HD Enhance'}</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => void handleEnhanceSelectedProductImage()}
-                                    disabled={isEnhancingPhoto}
-                                    className="px-3.5 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
-                                    title="Upgrade image to crisp 1200×1200 1:1 HD studio quality"
+                                    onClick={handleCaptureSnapshotPicture}
+                                    className="px-3.5 py-1.5 rounded-full bg-white/95 hover:bg-white border border-slate-200 text-slate-700 shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                    title="Download product image"
                                   >
-                                    {isEnhancingPhoto ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    ) : (
-                                      <Sparkles className="w-3.5 h-3.5" />
-                                    )}
-                                    <span>{isEnhancingPhoto ? 'Enhancing...' : 'HD Enhance'}</span>
+                                    <Camera className="w-3.5 h-3.5 text-slate-600" />
+                                    <span>Save Image</span>
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={handleCaptureSnapshotPicture}
-                                  className="px-3.5 py-1.5 rounded-full bg-white/95 hover:bg-white border border-slate-200 text-slate-700 shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                                  title="Download product image"
-                                >
-                                  <Camera className="w-3.5 h-3.5 text-slate-600" />
-                                  <span>Save Image</span>
-                                </button>
 
-                                {isWorkstation && (
+                                  {isWorkstation && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setIsInfographicOpen(true)}
+                                      className="px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-black text-white shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                      title="2D CAD Specs Sheet"
+                                    >
+                                      <FileText className="w-3.5 h-3.5" />
+                                      <span className="hidden sm:inline">2D Specs</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => setIsInfographicOpen(true)}
-                                    className="px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-black text-white shadow-xs text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                                    title="2D CAD Specs Sheet"
+                                    onClick={() => setIsPhotoFullscreen(true)}
+                                    className="p-2 rounded-full bg-white/95 hover:bg-white border border-slate-200 text-slate-700 shadow-xs transition-colors cursor-pointer"
+                                    title="Fullscreen View"
                                   >
-                                    <FileText className="w-3.5 h-3.5" />
-                                    <span className="hidden sm:inline">2D Specs</span>
+                                    <Maximize2 className="w-4 h-4 text-slate-700" />
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setIsPhotoFullscreen(true)}
-                                  className="p-2 rounded-full bg-white/95 hover:bg-white border border-slate-200 text-slate-700 shadow-xs transition-colors cursor-pointer"
-                                  title="Fullscreen View"
-                                >
-                                  <Maximize2 className="w-4 h-4 text-slate-700" />
-                                </button>
-                              </div>
+                                </div>
 
                               {/* Snapshot & HD enhance feedback toast */}
                               {pictureToast && (
@@ -2035,7 +2153,7 @@ export function StorefrontTab({
                                   </div>
 
                                   <div 
-                                    className="w-full max-w-[min(85vh,85vw)] aspect-square flex items-center justify-center p-4"
+                                    className="w-full max-w-[min(88vh,92vw)] h-[82vh] flex items-center justify-center p-4"
                                     onClick={e => e.stopPropagation()}
                                   >
                                     {isWorkstation && visualizerView === '3d' ? (
@@ -3105,6 +3223,24 @@ export function StorefrontTab({
                       )}
                     </>
                   )}
+                  {localSavedPhotoCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={isRecoveringLocalPhotos || isRetryingCloudSync}
+                      onClick={() => void handleRecoverLocalPhotos()}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm cursor-pointer disabled:opacity-60"
+                      title="Restore product photos saved on this browser and sync them to cloud"
+                    >
+                      {isRecoveringLocalPhotos ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-4 h-4" />
+                      )}
+                      {isRecoveringLocalPhotos
+                        ? 'Recovering...'
+                        : `Recover Local Photos (${localSavedPhotoCount})`}
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setQualityModalTab('enhance');
@@ -3889,8 +4025,21 @@ function StorefrontProductImage({
   const [src, setSrc] = useState<string | null>(customSrc || null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState<boolean>(Boolean(customSrc));
+  const [syncRevision, setSyncRevision] = useState(0);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const lookupId = docId || productId;
+
+  useEffect(() => {
+    const onPendingChanged = () => setSyncRevision((n) => n + 1);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('srk-pending-cloud-sync-changed', onPendingChanged);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('srk-pending-cloud-sync-changed', onPendingChanged);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (customSrc) {
@@ -3929,15 +4078,16 @@ function StorefrontProductImage({
 
     if (customSrc) {
       setSrc(customSrc);
+      return;
     }
 
-    if (!isNearViewport && !customSrc) return;
+    if (!isNearViewport) return;
 
     const resolveImage = async () => {
       if (variantId) {
         try {
           const vUrl = await getVariantFile(variantId);
-          if (!cancelled && vUrl && (!customSrc || vUrl.length > customSrc.length)) {
+          if (!cancelled && vUrl) {
             setSrc(vUrl);
             return;
           }
@@ -3947,35 +4097,58 @@ function StorefrontProductImage({
       if (lookupId) {
         try {
           const pUrl = await getProductFile(lookupId);
-          if (!cancelled && pUrl && (!customSrc || pUrl.length > customSrc.length)) {
+          if (!cancelled && pUrl) {
             setSrc(pUrl);
             return;
           }
         } catch {}
 
-        if (!customSrc) {
-          try {
-            const cloud = await loadProductMediaFromFirestore(lookupId);
-            const cloudBest =
-              (variantId ? cloud.variantImages[variantId] : undefined) ||
-              cloud.primaryImage ||
-              cloud.images[0];
-            if (!cancelled && cloudBest) {
-              setSrc(cloudBest);
-              return;
-            }
-          } catch {}
-        }
+        try {
+          const cloud = await loadProductMediaFromFirestore(lookupId);
+          const cloudBest =
+            (variantId ? cloud.variantImages[variantId] : undefined) ||
+            cloud.primaryImage ||
+            cloud.images[0];
+          if (!cancelled && cloudBest) {
+            setSrc(cloudBest);
+            return;
+          }
+        } catch {}
       }
 
-      if (!cancelled && !customSrc) setSrc(null);
+      if (!cancelled) setSrc(null);
     };
 
     void resolveImage();
     return () => {
       cancelled = true;
     };
-  }, [lookupId, variantId, customSrc, isNearViewport, productName]);
+  }, [lookupId, variantId, customSrc, isNearViewport, productName, syncRevision]);
+
+  const handleImageError = async () => {
+    const failedSrc = src;
+    if (lookupId) {
+      try {
+        const localUrl = await getProductFile(lookupId);
+        if (localUrl && localUrl !== failedSrc) {
+          setSrc(localUrl);
+          return;
+        }
+      } catch {}
+      try {
+        const cloud = await loadProductMediaFromFirestore(lookupId);
+        const cloudAlt =
+          (variantId ? cloud.variantImages[variantId] : undefined) ||
+          cloud.primaryImage ||
+          cloud.images.find((u) => u && u !== failedSrc);
+        if (cloudAlt && cloudAlt !== failedSrc) {
+          setSrc(cloudAlt);
+          return;
+        }
+      } catch {}
+    }
+    setLoadFailed(true);
+  };
 
   if (src && !loadFailed) {
     return (
@@ -3986,7 +4159,7 @@ function StorefrontProductImage({
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
-        onError={() => setLoadFailed(true)}
+        onError={() => void handleImageError()}
       />
     );
   }

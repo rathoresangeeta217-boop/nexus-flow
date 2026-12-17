@@ -91,16 +91,26 @@ export default async function handler(req: any, res: any) {
 
     const baseUrl = getFirestoreBaseUrl();
     const collected: any[] = [];
-    let pageToken: string | undefined;
+    let lastDocName: string | undefined;
+    const pageSize = 150;
 
-    for (let page = 0; page < 5; page++) {
-      const url = new URL(`${baseUrl}/products`);
-      url.searchParams.set('pageSize', '100');
-      if (pageToken) url.searchParams.set('pageToken', pageToken);
+    for (let page = 0; page < 6; page++) {
+      const structuredQuery: Record<string, any> = {
+        from: [{ collectionId: 'products' }],
+        orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+        limit: pageSize,
+      };
+      if (lastDocName) {
+        structuredQuery.startAt = {
+          values: [{ referenceValue: lastDocName }],
+          before: false,
+        };
+      }
 
-      const resp = await fetch(url.toString(), {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
+      const resp = await fetch(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
       });
 
       if (resp.status === 429) {
@@ -120,15 +130,16 @@ export default async function handler(req: any, res: any) {
         throw new Error(`Firestore REST error ${resp.status}`);
       }
 
-      const json = (await resp.json()) as { documents?: any[]; nextPageToken?: string };
-      const docs = Array.isArray(json.documents) ? json.documents : [];
+      const rows = (await resp.json()) as Array<{ document?: any }>;
+      const docs = Array.isArray(rows) ? rows.map((r) => r?.document).filter(Boolean) : [];
       for (const d of docs) {
         const decoded = decodeDoc(d);
         if (decoded) collected.push(decoded);
       }
 
-      if (!json.nextPageToken || collected.length >= 500) break;
-      pageToken = json.nextPageToken;
+      if (docs.length < pageSize || collected.length >= 800) break;
+      lastDocName = docs[docs.length - 1]?.name;
+      if (!lastDocName) break;
     }
 
     collected.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));

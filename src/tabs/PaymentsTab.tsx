@@ -170,34 +170,6 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
   useEffect(() => {
     let isMounted = true;
 
-    const loadInitialFallback = async () => {
-      try {
-        const [allP, allO] = await Promise.all([
-          getAllPayments(), 
-          getDocs(collection(db, 'orders'))
-        ]);
-        if (isMounted) {
-          if (allP && allP.length > 0) {
-            setCustomerPayments(allP);
-          }
-          if (allO && !allO.empty) {
-            const rawOrders = allO.docs.map(doc => ({ 
-              ...doc.data(), 
-              id: doc.data().id || doc.id, 
-              docId: doc.id 
-            } as Order));
-            setOrders(filterOrdersForUser(rawOrders, profile, user));
-          }
-        }
-      } catch (e: any) {
-        console.warn('Initial payments fallback fetch warning:', e);
-        if (e?.message?.includes('Quota') || e?.code === 'resource-exhausted') {
-          setQuotaExceeded(true);
-        }
-      }
-    };
-    loadInitialFallback();
-
     const unsubOrders = subscribeToOrders((fetchedOrders) => {
       if (!isMounted) return;
       setOrders(filterOrdersForUser(fetchedOrders || [], profile, user));
@@ -208,11 +180,16 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
       }
     });
     const unsubCustPayments = subscribeToPayments((fetched) => {
+      if (!isMounted) return;
       if (fetched && fetched.length > 0) {
         setCustomerPayments(fetched);
+        if (fetched.length > BASELINE_PAYMENTS.length) {
+          setQuotaExceeded(false);
+        }
       }
     });
     const unsubVendPayments = subscribeToVendorPayments((fetched) => {
+      if (!isMounted) return;
       if (fetched && fetched.length > 0) {
         setVendorPayments(fetched);
       }

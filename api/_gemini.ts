@@ -5,7 +5,10 @@ export function getAiClient() {
   if (!apiKeyToUse) {
     throw new Error("GEMINI_API_KEY environment variable is missing on the server. Please check your Vercel settings.");
   }
-  return new GoogleGenAI({ apiKey: apiKeyToUse });
+  return new GoogleGenAI({
+    apiKey: apiKeyToUse,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
 }
 
 export function parseJsonOutput(text: string) {

@@ -11,10 +11,36 @@ import {
   onSnapshot, 
   deleteDoc, 
   setDoc,
-  getDoc
+  getDoc,
+  limit
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
+
+export type InventoryLoadErrorKind = 'quota_exceeded' | 'permission_denied' | 'network' | null;
+
+function classifyInventoryFirestoreError(err: any): InventoryLoadErrorKind {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  if (
+    code.includes('resource-exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('429')
+  ) {
+    return 'quota_exceeded';
+  }
+  if (code.includes('permission-denied') || msg.includes('insufficient permissions')) {
+    return 'permission_denied';
+  }
+  return 'network';
+}
+
+function compactHistoryImageForFirestore(img?: string): string {
+  if (!img || typeof img !== 'string') return '';
+  if (img.startsWith('data:') && img.length > 8192) return '';
+  return img;
+}
 
 export interface RawMaterialItem {
   id: string;
@@ -287,6 +313,25 @@ export function getLocalRawMaterials(): RawMaterialItem[] {
   return [];
 }
 
+const rawMaterialListeners = new Set<(items: RawMaterialItem[]) => void>();
+const inventoryHistoryListeners = new Set<(history: InventoryHistoryEntry[]) => void>();
+
+function notifyRawMaterialListeners(items: RawMaterialItem[]) {
+  rawMaterialListeners.forEach((cb) => {
+    try {
+      cb(items);
+    } catch {}
+  });
+}
+
+function notifyInventoryHistoryListeners(history: InventoryHistoryEntry[]) {
+  inventoryHistoryListeners.forEach((cb) => {
+    try {
+      cb(history);
+    } catch {}
+  });
+}
+
 export function setLocalRawMaterials(items: RawMaterialItem[]) {
   const deleted = getDeletedMaterialIds();
   const cleanItems = items.filter(i => !deleted.includes(i.id) && (!i.docId || !deleted.includes(i.docId)));
@@ -300,6 +345,7 @@ export function setLocalRawMaterials(items: RawMaterialItem[]) {
       console.warn('localStorage quota exceeded for raw materials (using in-memory cache):', err);
     }
   }
+  notifyRawMaterialListeners(cleanItems);
 }
 
 export function getLocalHistory(): InventoryHistoryEntry[] {
@@ -333,6 +379,7 @@ export function setLocalHistory(history: InventoryHistoryEntry[]) {
       console.warn('localStorage quota exceeded for inventory history (using in-memory cache):', err);
     }
   }
+  notifyInventoryHistoryListeners(cleanHistory);
 }
 
 
@@ -353,122 +400,196 @@ const removeUndefined = (obj: any): any => {
   return obj;
 };
 
-// Realtime Raw Materials Subscription
-export function subscribeToRawMaterials(callback: (items: RawMaterialItem[]) => void) {
-  let unsubscribeSnapshot: (() => void) | null = null;
+const INVENTORY_CACHE_TTL_MS = 10 * 60 * 1000;
+const INVENTORY_QUERY_LIMIT = 500;
+
+let rawMaterialsLastFetchedAt = 0;
+let rawMaterialsInFlight: Promise<InventoryLoadErrorKind> | null = null;
+let inventoryHistoryLastFetchedAt = 0;
+let inventoryHistoryInFlight: Promise<InventoryLoadErrorKind> | null = null;
+
+async function fetchRawMaterialsOnce(force = false): Promise<InventoryLoadErrorKind> {
+  const now = Date.now();
+  if (!force && rawMaterialsLastFetchedAt > 0 && now - rawMaterialsLastFetchedAt < INVENTORY_CACHE_TTL_MS) {
+    return null;
+  }
+  if (rawMaterialsInFlight) return rawMaterialsInFlight;
+
+  rawMaterialsInFlight = (async (): Promise<InventoryLoadErrorKind> => {
+    try {
+      const q = query(getRawMaterialsCol(), orderBy('name', 'asc'), limit(INVENTORY_QUERY_LIMIT));
+      const snapshot = await getDocs(q);
+
+      // Never wipe local cached data when Firestore returns an empty offline cache snapshot
+      if (snapshot.empty) {
+        if (!snapshot.metadata.fromCache) {
+          setLocalRawMaterials([]);
+          rawMaterialsLastFetchedAt = Date.now();
+        } else {
+          notifyRawMaterialListeners(getLocalRawMaterials());
+        }
+        return null;
+      }
+
+      const deleted = getDeletedMaterialIds();
+      const seenDocIds = new Set<string>();
+      const items = snapshot.docs
+        .filter((d) => {
+          if (seenDocIds.has(d.id)) return false;
+          seenDocIds.add(d.id);
+          return true;
+        })
+        .map((d) => ({
+          ...d.data(),
+          id: d.data().id || d.id,
+          docId: d.id,
+        })) as RawMaterialItem[];
+
+      const activeItems = items.filter(
+        (item) => !deleted.includes(item.id) && (!item.docId || !deleted.includes(item.docId))
+      );
+
+      setLocalRawMaterials(activeItems);
+      if (!snapshot.metadata.fromCache) {
+        rawMaterialsLastFetchedAt = Date.now();
+      }
+      return null;
+    } catch (err) {
+      console.warn('Firestore raw_materials fetch warning:', err);
+      notifyRawMaterialListeners(getLocalRawMaterials());
+      return classifyInventoryFirestoreError(err);
+    } finally {
+      rawMaterialsInFlight = null;
+    }
+  })();
+
+  return rawMaterialsInFlight;
+}
+
+async function fetchInventoryHistoryOnce(force = false): Promise<InventoryLoadErrorKind> {
+  const now = Date.now();
+  if (!force && inventoryHistoryLastFetchedAt > 0 && now - inventoryHistoryLastFetchedAt < INVENTORY_CACHE_TTL_MS) {
+    return null;
+  }
+  if (inventoryHistoryInFlight) return inventoryHistoryInFlight;
+
+  inventoryHistoryInFlight = (async (): Promise<InventoryLoadErrorKind> => {
+    try {
+      const q = query(getInventoryHistoryCol(), orderBy('rawDate', 'desc'), limit(INVENTORY_QUERY_LIMIT));
+      const snapshot = await getDocs(q);
+
+      if (snapshot.empty) {
+        if (!snapshot.metadata.fromCache) {
+          setLocalHistory([]);
+          inventoryHistoryLastFetchedAt = Date.now();
+        } else {
+          notifyInventoryHistoryListeners(getLocalHistory());
+        }
+        return null;
+      }
+
+      const deleted = getDeletedHistoryIds();
+      const seenDocIds = new Set<string>();
+      const history = snapshot.docs
+        .filter((d) => {
+          if (seenDocIds.has(d.id)) return false;
+          seenDocIds.add(d.id);
+          return true;
+        })
+        .map((d) => ({
+          ...d.data(),
+          id: d.data().id || d.id,
+          docId: d.id,
+        })) as InventoryHistoryEntry[];
+
+      const activeHistory = history.filter(
+        (h) => !deleted.includes(h.id) && (!h.docId || !deleted.includes(h.docId))
+      );
+
+      setLocalHistory(activeHistory);
+      if (!snapshot.metadata.fromCache) {
+        inventoryHistoryLastFetchedAt = Date.now();
+      }
+      return null;
+    } catch (err) {
+      console.warn('Firestore inventory_history fetch warning:', err);
+      notifyInventoryHistoryListeners(getLocalHistory());
+      return classifyInventoryFirestoreError(err);
+    } finally {
+      inventoryHistoryInFlight = null;
+    }
+  })();
+
+  return inventoryHistoryInFlight;
+}
+
+export async function refreshInventoryFromFirestore(): Promise<InventoryLoadErrorKind> {
+  if (!auth.currentUser) {
+    notifyRawMaterialListeners(getLocalRawMaterials());
+    notifyInventoryHistoryListeners(getLocalHistory());
+    return null;
+  }
+  const [matErr, histErr] = await Promise.all([
+    fetchRawMaterialsOnce(true),
+    fetchInventoryHistoryOnce(true),
+  ]);
+  return matErr || histErr;
+}
+
+// Session-cached Raw Materials Subscription (avoids burning Firestore daily read units on tab switches)
+export function subscribeToRawMaterials(
+  callback: (items: RawMaterialItem[]) => void,
+  onError?: (err: InventoryLoadErrorKind) => void
+) {
+  let active = true;
+  rawMaterialListeners.add(callback);
 
   // Immediately invoke with local cache so UI is non-blocking
-  const cached = getLocalRawMaterials();
-  callback(cached);
+  callback(getLocalRawMaterials());
 
   const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
-      unsubscribeSnapshot = null;
-    }
+    if (!active) return;
     if (user) {
-      try {
-        const q = query(getRawMaterialsCol(), orderBy('name', 'asc'));
-        unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
-          if (snapshot.empty) {
-            setLocalRawMaterials([]);
-            callback([]);
-            return;
-          }
-
-          const deleted = getDeletedMaterialIds();
-          const seenDocIds = new Set<string>();
-          const items = snapshot.docs
-            .filter(d => {
-              if (seenDocIds.has(d.id)) return false;
-              seenDocIds.add(d.id);
-              return true;
-            })
-            .map(d => ({
-              ...d.data(),
-              id: d.data().id || d.id,
-              docId: d.id
-            })) as RawMaterialItem[];
-
-          const activeItems = items.filter(item => !deleted.includes(item.id) && (!item.docId || !deleted.includes(item.docId)));
-
-          setLocalRawMaterials(activeItems);
-          callback(activeItems);
-        }, (error) => {
-          console.warn('Firestore raw_materials onSnapshot warning:', error);
-          callback(getLocalRawMaterials());
-        });
-      } catch (err) {
-        console.warn('Failed to listen to raw_materials:', err);
-        callback(getLocalRawMaterials());
-      }
+      void fetchRawMaterialsOnce(false).then((err) => {
+        if (active && onError) onError(err);
+      });
     } else {
       callback(getLocalRawMaterials());
     }
   });
 
   return () => {
+    active = false;
+    rawMaterialListeners.delete(callback);
     unsubscribeAuth();
-    if (unsubscribeSnapshot) unsubscribeSnapshot();
   };
 }
 
-// Realtime Inventory History Subscription
-export function subscribeToInventoryHistory(callback: (history: InventoryHistoryEntry[]) => void) {
-  let unsubscribeSnapshot: (() => void) | null = null;
+// Session-cached Inventory History Subscription
+export function subscribeToInventoryHistory(
+  callback: (history: InventoryHistoryEntry[]) => void,
+  onError?: (err: InventoryLoadErrorKind) => void
+) {
+  let active = true;
+  inventoryHistoryListeners.add(callback);
 
-  const cached = getLocalHistory();
-  callback(cached);
+  callback(getLocalHistory());
 
   const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
-      unsubscribeSnapshot = null;
-    }
+    if (!active) return;
     if (user) {
-      try {
-        const q = query(getInventoryHistoryCol(), orderBy('rawDate', 'desc'));
-        unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
-          if (snapshot.empty) {
-            setLocalHistory([]);
-            callback([]);
-            return;
-          }
-
-          const deleted = getDeletedHistoryIds();
-          const seenDocIds = new Set<string>();
-          const history = snapshot.docs
-            .filter(d => {
-              if (seenDocIds.has(d.id)) return false;
-              seenDocIds.add(d.id);
-              return true;
-            })
-            .map(d => ({
-              ...d.data(),
-              id: d.data().id || d.id,
-              docId: d.id
-            })) as InventoryHistoryEntry[];
-
-          const activeHistory = history.filter(h => !deleted.includes(h.id) && (!h.docId || !deleted.includes(h.docId)));
-
-          setLocalHistory(activeHistory);
-          callback(activeHistory);
-        }, (error) => {
-          console.warn('Firestore inventory_history onSnapshot warning:', error);
-          callback(getLocalHistory());
-        });
-      } catch (err) {
-        console.warn('Failed to listen to inventory_history:', err);
-        callback(getLocalHistory());
-      }
+      void fetchInventoryHistoryOnce(false).then((err) => {
+        if (active && onError) onError(err);
+      });
     } else {
       callback(getLocalHistory());
     }
   });
 
   return () => {
+    active = false;
+    inventoryHistoryListeners.delete(callback);
     unsubscribeAuth();
-    if (unsubscribeSnapshot) unsubscribeSnapshot();
   };
 }
 
@@ -686,6 +807,7 @@ export async function saveRawMaterialItem(material: Partial<RawMaterialItem>): P
 
     const cleanHistory = removeUndefined({
       ...historyEntry,
+      materialImage: compactHistoryImageForFirestore(historyEntry.materialImage),
       createdAt: serverTimestamp()
     });
     setDoc(doc(db, 'inventory_history', historyEntry.id), cleanHistory).catch(() => {});
@@ -844,6 +966,7 @@ export async function saveRawMaterialItem(material: Partial<RawMaterialItem>): P
 
     const cleanHistory = removeUndefined({
       ...historyEntry,
+      materialImage: compactHistoryImageForFirestore(historyEntry.materialImage),
       createdAt: serverTimestamp()
     });
     setDoc(doc(db, 'inventory_history', historyEntry.id), cleanHistory).catch((err) => {
@@ -1024,6 +1147,7 @@ export async function receiveRawMaterialStock(params: ReceiveMaterialParams): Pr
 
     const cleanHistory = removeUndefined({
       ...historyEntry,
+      materialImage: compactHistoryImageForFirestore(historyEntry.materialImage),
       createdAt: serverTimestamp()
     });
     await setDoc(doc(db, 'inventory_history', historyId), cleanHistory);
@@ -1128,6 +1252,7 @@ export async function dispatchRawMaterialStock(params: {
 
     const cleanHistory = removeUndefined({
       ...historyEntry,
+      materialImage: compactHistoryImageForFirestore(historyEntry.materialImage),
       createdAt: serverTimestamp()
     });
     await setDoc(doc(db, 'inventory_history', historyId), cleanHistory);

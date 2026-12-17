@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, onSnapshot, deleteDoc, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, deleteDoc, updateDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 
@@ -36,6 +36,56 @@ export interface Purchase {
 
 const getPurchasesCollection = () => collection(db, 'purchases');
 
+const PURCHASES_CACHE_TTL_MS = 10 * 60 * 1000;
+const PURCHASES_QUERY_LIMIT = 500;
+let purchasesCache: Purchase[] | null = null;
+let purchasesLastFetchedAt = 0;
+let purchasesInFlight: Promise<Purchase[]> | null = null;
+const purchaseListeners = new Set<(purchases: Purchase[]) => void>();
+
+function notifyPurchaseListeners(list: Purchase[]) {
+  purchasesCache = list;
+  purchaseListeners.forEach((cb) => {
+    try {
+      cb(list);
+    } catch {}
+  });
+}
+
+async function fetchPurchasesCached(force = false): Promise<Purchase[]> {
+  const now = Date.now();
+  if (!force && purchasesCache && now - purchasesLastFetchedAt < PURCHASES_CACHE_TTL_MS) {
+    return purchasesCache;
+  }
+  if (!force && purchasesInFlight) return purchasesInFlight;
+
+  const run = (async (): Promise<Purchase[]> => {
+    try {
+      const q = query(getPurchasesCollection(), orderBy('createdAt', 'desc'), limit(PURCHASES_QUERY_LIMIT));
+      const snapshot = await getDocs(q);
+      const purchases = snapshot.docs.map(d => ({
+        ...d.data(),
+        id: d.data().id || d.id,
+        docId: d.id
+      })) as Purchase[];
+      if (!snapshot.empty || !snapshot.metadata.fromCache) {
+        purchasesLastFetchedAt = Date.now();
+        notifyPurchaseListeners(purchases);
+      }
+      return purchasesCache || purchases;
+    } catch (error) {
+      console.warn("Error fetching purchases:", error);
+      return purchasesCache || [];
+    }
+  })();
+
+  purchasesInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (purchasesInFlight === run) purchasesInFlight = null;
+  }
+}
 
 const removeUndefined = (obj: any): any => {
   if (Array.isArray(obj)) {
@@ -57,10 +107,15 @@ export const savePurchase = async (purchaseData: Partial<Purchase>) => {
   let finalData = removeUndefined(purchaseData);
   delete finalData.docId;
 
-
   if (purchaseData.docId) {
     const docRef = doc(db, 'purchases', purchaseData.docId);
     await updateDoc(docRef, finalData);
+    const list = purchasesCache ? [...purchasesCache] : [];
+    const idx = list.findIndex(p => p.docId === purchaseData.docId);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...finalData, docId: purchaseData.docId };
+      notifyPurchaseListeners(list);
+    }
     return purchaseData.docId;
   }
 
@@ -68,42 +123,45 @@ export const savePurchase = async (purchaseData: Partial<Purchase>) => {
     ...finalData,
     createdAt: serverTimestamp()
   });
+  const created = {
+    ...finalData,
+    id: finalData.id || docRef.id,
+    docId: docRef.id,
+    createdAt: new Date().toISOString()
+  } as Purchase;
+  notifyPurchaseListeners([created, ...(purchasesCache || [])]);
   return docRef.id;
 };
 
 export const deletePurchase = async (docId: string) => {
   await deleteDoc(doc(db, 'purchases', docId));
+  if (purchasesCache) {
+    notifyPurchaseListeners(purchasesCache.filter(p => p.docId !== docId));
+  }
 };
 
 export const subscribeToPurchases = (callback: (purchases: Purchase[]) => void) => {
-  let unsubscribeSnapshot: () => void;
-  
+  let active = true;
+  purchaseListeners.add(callback);
+
+  if (purchasesCache) {
+    callback(purchasesCache);
+  }
+
   const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+    if (!active) return;
     if (user) {
-      const q = query(getPurchasesCollection(), orderBy('createdAt', 'desc'));
-      unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
-        const purchases = snapshot.docs.map(doc => ({
-          ...doc.data(),
-          id: doc.data().id || doc.id,
-          docId: doc.id
-        })) as Purchase[];
-        callback(purchases);
-      }, (error) => {
-        console.warn("Error fetching purchases:", error);
-        callback([]);
+      void fetchPurchasesCached(false).then((list) => {
+        if (active) callback(list);
       });
     } else {
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
-      }
       callback([]);
     }
   });
 
   return () => {
+    active = false;
+    purchaseListeners.delete(callback);
     unsubscribeAuth();
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
-    }
   };
 };

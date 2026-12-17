@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, query, where, updateDoc, doc, serverTimestamp, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, where, updateDoc, doc, serverTimestamp, deleteDoc, limit } from 'firebase/firestore';
 import { db } from './firebase';
 
 export interface VendorPaymentPhase {
@@ -28,22 +28,76 @@ export interface VendorPaymentRecord {
 
 const getVendorPaymentsCollection = () => collection(db, 'vendor_payments');
 
-export const getAllVendorPayments = async (): Promise<VendorPaymentRecord[]> => {
-  const snapshot = await getDocs(getVendorPaymentsCollection());
-  return snapshot.docs.map(doc => ({ docId: doc.id, ...doc.data() } as VendorPaymentRecord));
+const VENDOR_PAYMENTS_CACHE_TTL_MS = 10 * 60 * 1000;
+const VENDOR_PAYMENTS_QUERY_LIMIT = 500;
+let vendorPaymentsCache: VendorPaymentRecord[] | null = null;
+let vendorPaymentsLastFetchedAt = 0;
+let vendorPaymentsInFlight: Promise<VendorPaymentRecord[]> | null = null;
+const vendorPaymentListeners = new Set<(payments: VendorPaymentRecord[]) => void>();
+
+function notifyVendorPaymentListeners(list: VendorPaymentRecord[]) {
+  vendorPaymentsCache = list;
+  vendorPaymentListeners.forEach((cb) => {
+    try {
+      cb(list);
+    } catch {}
+  });
+}
+
+export const getAllVendorPayments = async (force = false): Promise<VendorPaymentRecord[]> => {
+  const now = Date.now();
+  if (!force && vendorPaymentsCache && now - vendorPaymentsLastFetchedAt < VENDOR_PAYMENTS_CACHE_TTL_MS) {
+    return vendorPaymentsCache;
+  }
+  if (!force && vendorPaymentsInFlight) return vendorPaymentsInFlight;
+
+  const run = (async (): Promise<VendorPaymentRecord[]> => {
+    try {
+      const snapshot = await getDocs(query(getVendorPaymentsCollection(), limit(VENDOR_PAYMENTS_QUERY_LIMIT)));
+      const payments = snapshot.docs.map(d => ({ docId: d.id, ...d.data() } as VendorPaymentRecord));
+      if (!snapshot.empty || !snapshot.metadata.fromCache) {
+        vendorPaymentsLastFetchedAt = Date.now();
+        notifyVendorPaymentListeners(payments);
+      }
+      return vendorPaymentsCache || payments;
+    } catch (error) {
+      console.warn('Firestore fetch error in src/lib/vendorPayments.ts:', error);
+      return vendorPaymentsCache || [];
+    }
+  })();
+
+  vendorPaymentsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (vendorPaymentsInFlight === run) vendorPaymentsInFlight = null;
+  }
 };
 
 export const subscribeToVendorPayments = (callback: (payments: VendorPaymentRecord[]) => void) => {
-  const q = query(getVendorPaymentsCollection());
-  return onSnapshot(q, (snapshot) => {
-    const payments = snapshot.docs.map(doc => ({ docId: doc.id, ...doc.data() } as VendorPaymentRecord));
-    callback(payments);
-  }, (error) => { console.warn('Firestore snapshot error in src/lib/vendorPayments.ts:', error); callback([]); });
+  let active = true;
+  vendorPaymentListeners.add(callback);
+
+  if (vendorPaymentsCache) {
+    callback(vendorPaymentsCache);
+  }
+
+  void getAllVendorPayments(false).then((list) => {
+    if (active) callback(list);
+  });
+
+  return () => {
+    active = false;
+    vendorPaymentListeners.delete(callback);
+  };
 };
 
-
 export const getPaymentForPO = async (poNumber: string): Promise<VendorPaymentRecord | null> => {
-  const q = query(getVendorPaymentsCollection(), where("poNumber", "==", poNumber));
+  if (vendorPaymentsCache) {
+    const found = vendorPaymentsCache.find(p => p.poNumber === poNumber);
+    if (found) return found;
+  }
+  const q = query(getVendorPaymentsCollection(), where("poNumber", "==", poNumber), limit(5));
   const snapshot = await getDocs(q);
   if (!snapshot.empty) {
     const docData = snapshot.docs[0];
@@ -53,7 +107,11 @@ export const getPaymentForPO = async (poNumber: string): Promise<VendorPaymentRe
 };
 
 export const getPaymentForProjectVendor = async (projectVendorId: string): Promise<VendorPaymentRecord | null> => {
-  const q = query(getVendorPaymentsCollection(), where("projectVendorId", "==", projectVendorId));
+  if (vendorPaymentsCache) {
+    const found = vendorPaymentsCache.find(p => p.projectVendorId === projectVendorId);
+    if (found) return found;
+  }
+  const q = query(getVendorPaymentsCollection(), where("projectVendorId", "==", projectVendorId), limit(5));
   const snapshot = await getDocs(q);
   if (!snapshot.empty) {
     const docData = snapshot.docs[0];
@@ -86,12 +144,20 @@ export const saveVendorPaymentRecord = async (record: Partial<VendorPaymentRecor
         ...updateData,
         updatedAt: serverTimestamp()
       });
+      const updatedRec = { ...cleanData, docId } as VendorPaymentRecord;
+      const list = vendorPaymentsCache ? [...vendorPaymentsCache] : [];
+      const idx = list.findIndex(p => p.docId === docId);
+      if (idx >= 0) list[idx] = { ...list[idx], ...updatedRec };
+      else list.unshift(updatedRec);
+      notifyVendorPaymentListeners(list);
       return docId;
     } else {
       const docRef = await addDoc(getVendorPaymentsCollection(), {
         ...cleanData,
         updatedAt: serverTimestamp()
       });
+      const createdRec = { ...cleanData, docId: docRef.id } as VendorPaymentRecord;
+      notifyVendorPaymentListeners([createdRec, ...(vendorPaymentsCache || [])]);
       return docRef.id;
     }
   } catch (err) {
@@ -103,6 +169,9 @@ export const saveVendorPaymentRecord = async (record: Partial<VendorPaymentRecor
 export const deleteVendorPaymentRecord = async (docId: string) => {
   try {
     await deleteDoc(doc(db, 'vendor_payments', docId));
+    if (vendorPaymentsCache) {
+      notifyVendorPaymentListeners(vendorPaymentsCache.filter(p => p.docId !== docId));
+    }
   } catch (err) {
     console.error("Firebase deleteVendorPaymentRecord Error: ", err);
     throw err;

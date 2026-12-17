@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, doc, deleteDoc, updateDoc, onSnapshot, query, where, orderBy, serverTimestamp, getDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, doc, deleteDoc, updateDoc, onSnapshot, query, where, orderBy, serverTimestamp, getDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 import { getCachedOrders, setCachedOrders } from './ordersCache';
@@ -474,126 +474,164 @@ export const filterOrdersForUser = (
   return orders;
 };
 
-export const subscribeToOrders = (callback: (orders: Order[]) => void) => {
-  const q = query(getOrdersCollection());
-  let lastDocs: any[] | null = null;
-  let currentProfile: OrderViewerProfile | null = null;
-  let profileResolved = !auth.currentUser;
-  let isUnsubscribed = false;
+const ORDERS_QUERY_LIMIT = 500;
+const ORDERS_IDLE_TEARDOWN_MS = 60_000;
 
-  const canDeliverWithCurrentIdentity = () => {
-    if (profileResolved) return true;
-    if (!auth.currentUser) return true;
-    return isAdminOrSuperAdmin(currentProfile, auth.currentUser) || isSalesExecutiveUser(currentProfile, auth.currentUser);
-  };
+const sharedOrdersSubscribers = new Set<(orders: Order[]) => void>();
+let sharedOrdersLatest: Order[] | null = null;
+let sharedOrdersUnsubscribe: (() => void) | null = null;
+let sharedOrdersAuthUnsubscribe: (() => void) | null = null;
+let sharedOrdersIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let sharedViewerProfile: OrderViewerProfile | null = null;
+let sharedViewerProfileUid: string | null = null;
+let sharedProfileResolved = !auth.currentUser;
 
-  const applyFilter = (orders: Order[]) => filterOrdersForUser(orders, currentProfile, auth.currentUser);
+function canDeliverOrdersWithCurrentIdentity() {
+  if (sharedProfileResolved) return true;
+  if (!auth.currentUser) return true;
+  return (
+    isAdminOrSuperAdmin(sharedViewerProfile, auth.currentUser) ||
+    isSalesExecutiveUser(sharedViewerProfile, auth.currentUser)
+  );
+}
 
-  const deliverCached = async () => {
+function sortOrdersDesc(orders: Order[]): Order[] {
+  return [...orders].sort((a, b) => {
+    const getTime = (o: Order) => {
+      if (o.createdAt?.seconds) return o.createdAt.seconds * 1000;
+      if (o.date) {
+        const t = new Date(o.date).getTime();
+        if (!isNaN(t)) return t;
+      }
+      return 0;
+    };
+    return getTime(b) - getTime(a);
+  });
+}
+
+function emitOrdersToSubscribers(orders: Order[]) {
+  if (!canDeliverOrdersWithCurrentIdentity()) return;
+  const filtered = filterOrdersForUser(orders, sharedViewerProfile, auth.currentUser);
+  sharedOrdersSubscribers.forEach((cb) => {
     try {
-      const cached = await getCachedOrders();
-      if (!isUnsubscribed && cached && !lastDocs && canDeliverWithCurrentIdentity()) {
-        callback(applyFilter(cached));
-      }
-    } catch (e) {
-      console.warn("Initial cache fetch notice:", e);
-    }
-  };
+      cb(filtered);
+    } catch {}
+  });
+}
 
-  // Immediately deliver filtered cached orders when user role is already known
-  deliverCached();
+function ensureSharedOrdersListener() {
+  if (sharedOrdersIdleTimer !== null) {
+    clearTimeout(sharedOrdersIdleTimer);
+    sharedOrdersIdleTimer = null;
+  }
 
-  const processAndDeliver = () => {
-    if (isUnsubscribed) return;
-    if (!canDeliverWithCurrentIdentity()) return;
-    if (!lastDocs) {
-      deliverCached();
-      return;
-    }
-
-    const orders = lastDocs.map(doc => ({
-      ...doc.data(),
-      id: doc.data().id || doc.id,
-      docId: doc.id
-    })) as Order[];
-
-    // Sort in memory by createdAt/date descending
-    orders.sort((a, b) => {
-      const getTime = (o: Order) => {
-        if (o.createdAt?.seconds) return o.createdAt.seconds * 1000;
-        if (o.date) {
-          const t = new Date(o.date).getTime();
-          if (!isNaN(t)) return t;
+  if (!sharedOrdersAuthUnsubscribe) {
+    sharedOrdersAuthUnsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        if (sharedViewerProfileUid !== user.uid) {
+          sharedViewerProfileUid = user.uid;
+          sharedProfileResolved = false;
+          try {
+            const { getUserProfile } = await import('./users');
+            const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 2500));
+            sharedViewerProfile = await Promise.race([getUserProfile(user.uid), timeoutPromise]);
+          } catch (err) {
+            console.warn('Profile fetch error in subscribeToOrders:', err);
+          }
         }
-        return 0;
-      };
-      return getTime(b) - getTime(a);
+      } else {
+        sharedViewerProfile = null;
+        sharedViewerProfileUid = null;
+      }
+      sharedProfileResolved = true;
+      if (sharedOrdersLatest) {
+        emitOrdersToSubscribers(sharedOrdersLatest);
+      } else {
+        getCachedOrders()
+          .then((cached) => {
+            if (cached && cached.length > 0 && !sharedOrdersLatest) {
+              emitOrdersToSubscribers(cached);
+            }
+          })
+          .catch(() => {});
+      }
     });
+  }
 
-    if (orders.length > 0) {
-      setCachedOrders(orders);
-    }
-
-    callback(applyFilter(orders));
-  };
-
-  // Execute an immediate getDocs query
-  getDocs(q).then((snapshot) => {
-    if (isUnsubscribed) return;
-    if (!lastDocs || lastDocs.length === 0) {
-      if (!snapshot.empty) {
-        lastDocs = snapshot.docs;
-        processAndDeliver();
+  if (!sharedOrdersUnsubscribe) {
+    const q = query(getOrdersCollection(), limit(ORDERS_QUERY_LIMIT));
+    sharedOrdersUnsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        if (snapshot.empty && snapshot.metadata.fromCache) {
+          return;
+        }
+        const raw = snapshot.docs.map((d) => ({
+          ...d.data(),
+          id: d.data().id || d.id,
+          docId: d.id,
+        })) as Order[];
+        const sorted = sortOrdersDesc(raw);
+        sharedOrdersLatest = sorted;
+        if (sorted.length > 0) {
+          setCachedOrders(sorted);
+        }
+        emitOrdersToSubscribers(sorted);
+      },
+      async (error) => {
+        console.warn("Error fetching orders snapshot:", error);
+        if (error?.message?.includes('Quota') || (error as any)?.code === 'resource-exhausted') {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: error.message } }));
+          }
+        }
+        if (sharedOrdersUnsubscribe) {
+          sharedOrdersUnsubscribe();
+          sharedOrdersUnsubscribe = null;
+        }
+        const cached = await getCachedOrders();
+        if (cached) {
+          emitOrdersToSubscribers(cached);
+        }
       }
-    }
-  }).catch((err) => {
-    console.warn("Immediate getDocs fallback notice:", err);
-    if (err?.message?.includes('Quota') || err?.code === 'resource-exhausted') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: err.message } }));
-      }
-    }
-  });
+    );
+  }
+}
 
-  const unsubAuth = onAuthStateChanged(auth, async (user) => {
-    if (isUnsubscribed) return;
-    if (user) {
-      try {
-        const { getUserProfile } = await import('./users');
-        const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 2500));
-        currentProfile = await Promise.race([getUserProfile(user.uid), timeoutPromise]);
-      } catch (err) {
-        console.warn('Profile fetch error in subscribeToOrders:', err);
-      }
-    } else {
-      currentProfile = null;
-    }
-    profileResolved = true;
-    processAndDeliver();
-  });
+export const subscribeToOrders = (callback: (orders: Order[]) => void) => {
+  sharedOrdersSubscribers.add(callback);
 
-  const unsubSnapshot = onSnapshot(q, (snapshot) => {
-    if (isUnsubscribed) return;
-    lastDocs = snapshot.docs;
-    processAndDeliver();
-  }, async (error) => {
-    if (isUnsubscribed) return;
-    console.warn("Error fetching orders snapshot:", error);
-    if (error?.message?.includes('Quota') || (error as any)?.code === 'resource-exhausted') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: error.message } }));
-      }
-    }
-    // Deliver role-filtered cached orders on error instead of leaking all orders
-    const cached = await getCachedOrders();
-    if (!isUnsubscribed && canDeliverWithCurrentIdentity()) {
-      callback(applyFilter(cached));
-    }
-  });
+  // Immediately deliver in-memory live orders or IndexedDB cache (0 extra reads)
+  if (sharedOrdersLatest && canDeliverOrdersWithCurrentIdentity()) {
+    callback(filterOrdersForUser(sharedOrdersLatest, sharedViewerProfile, auth.currentUser));
+  } else {
+    getCachedOrders()
+      .then((cached) => {
+        if (sharedOrdersSubscribers.has(callback) && cached && !sharedOrdersLatest && canDeliverOrdersWithCurrentIdentity()) {
+          callback(filterOrdersForUser(cached, sharedViewerProfile, auth.currentUser));
+        }
+      })
+      .catch((e) => console.warn("Initial cache fetch notice:", e));
+  }
+
+  ensureSharedOrdersListener();
 
   return () => {
-    isUnsubscribed = true;
-    unsubAuth();
-    unsubSnapshot();
+    sharedOrdersSubscribers.delete(callback);
+    if (sharedOrdersSubscribers.size === 0 && sharedOrdersIdleTimer === null) {
+      sharedOrdersIdleTimer = setTimeout(() => {
+        sharedOrdersIdleTimer = null;
+        if (sharedOrdersSubscribers.size === 0) {
+          if (sharedOrdersUnsubscribe) {
+            sharedOrdersUnsubscribe();
+            sharedOrdersUnsubscribe = null;
+          }
+          if (sharedOrdersAuthUnsubscribe) {
+            sharedOrdersAuthUnsubscribe();
+            sharedOrdersAuthUnsubscribe = null;
+          }
+        }
+      }, ORDERS_IDLE_TEARDOWN_MS);
+    }
   };
 };

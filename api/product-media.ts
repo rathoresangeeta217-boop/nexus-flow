@@ -63,7 +63,8 @@ function decodeDoc(docObj: any): Record<string, any> | null {
 }
 
 const mediaWarmCache = new Map<string, { media: any; fetchedAt: number }>();
-const WARM_TTL_MS = 15 * 60 * 1000;
+const WARM_TTL_MS = 10 * 60 * 1000;
+const EMPTY_WARM_TTL_MS = 30 * 1000;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {
@@ -74,27 +75,56 @@ export default async function handler(req: any, res: any) {
   if (typeof rawId !== 'string' || !SAFE_DOC_ID_RE.test(rawId)) {
     return res.status(400).json({ error: 'Invalid product id' });
   }
+  const rawVersion = Array.isArray(req.query?.v) ? req.query.v[0] : req.query?.v;
+  const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
+  const forceRefresh = rawForce === '1' || rawForce === 'true';
+  const hasVersion = typeof rawVersion === 'string' && rawVersion.trim().length > 0;
+  const cacheKey = hasVersion ? `${rawId}::${rawVersion.trim()}` : rawId;
+
+  const setCacheHeaders = (hasMedia: boolean) => {
+    if (forceRefresh || !hasMedia) {
+      res.setHeader('Cache-Control', 'no-store');
+      return;
+    }
+    const header = hasVersion
+      ? 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
+      : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
+    res.setHeader('Cache-Control', header);
+    res.setHeader('CDN-Cache-Control', header);
+    res.setHeader('Vercel-CDN-Cache-Control', header);
+  };
 
   try {
     const now = Date.now();
-    const cached = mediaWarmCache.get(rawId);
-    if (cached && now - cached.fetchedAt < WARM_TTL_MS) {
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
-      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
-      return res.status(200).json({ media: cached.media, stale: false });
+    const cached = mediaWarmCache.get(cacheKey);
+    if (!forceRefresh && cached) {
+      const hasMedia =
+        Boolean(cached.media?.primaryImage) ||
+        (Array.isArray(cached.media?.images) && cached.media.images.length > 0) ||
+        Object.keys(cached.media?.variantImages || {}).length > 0;
+      const ttl = hasMedia ? WARM_TTL_MS : EMPTY_WARM_TTL_MS;
+      if (now - cached.fetchedAt < ttl) {
+        setCacheHeaders(hasMedia);
+        return res.status(200).json({ media: cached.media, stale: false });
+      }
     }
 
     const baseUrl = getFirestoreBaseUrl();
-    const url = `${baseUrl}/products/${encodeURIComponent(rawId)}/media?pageSize=60`;
+    const url = `${baseUrl}/products/${encodeURIComponent(rawId)}:runQuery`;
     const resp = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'media' }],
+          limit: 60,
+        },
+      }),
     });
 
     if (resp.status === 429) {
       if (cached) {
-        res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
+        setCacheHeaders(true);
         return res.status(200).json({ media: cached.media, stale: true });
       }
       res.setHeader('Cache-Control', 'no-store');
@@ -107,7 +137,7 @@ export default async function handler(req: any, res: any) {
 
     if (resp.status === 404) {
       const empty = { images: [], spin360Images: [], variantImages: {} };
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
+      setCacheHeaders(false);
       return res.status(200).json({ media: empty, stale: false });
     }
 
@@ -115,20 +145,29 @@ export default async function handler(req: any, res: any) {
       throw new Error(`Firestore REST media error ${resp.status}`);
     }
 
-    const json = (await resp.json()) as { documents?: any[] };
-    const docs = Array.isArray(json.documents) ? json.documents : [];
+    const rows = (await resp.json()) as Array<{ document?: any }>;
+    const docs = Array.isArray(rows) ? rows.map((r) => r?.document).filter(Boolean) : [];
 
     let primaryImage: string | undefined;
+    let galleryCountLimit: number | null = null;
     const galleryEntries: { index: number; dataUrl: string }[] = [];
     const spinEntries: { index: number; dataUrl: string }[] = [];
     const variantImages: Record<string, string> = {};
 
     for (const rawDoc of docs) {
       const d = decodeDoc(rawDoc);
-      if (!d || typeof d.dataUrl !== 'string' || !d.dataUrl) continue;
+      if (!d) continue;
       if (d.docId === 'primary' || d.kind === 'primary') {
-        primaryImage = d.dataUrl;
-      } else if (d.kind === 'gallery' || d.docId.startsWith('gallery_')) {
+        if (typeof d.galleryCount === 'number' && Number.isFinite(d.galleryCount)) {
+          galleryCountLimit = d.galleryCount;
+        }
+        if (typeof d.dataUrl === 'string' && d.dataUrl) {
+          primaryImage = d.dataUrl;
+        }
+        continue;
+      }
+      if (typeof d.dataUrl !== 'string' || !d.dataUrl) continue;
+      if (d.kind === 'gallery' || d.docId.startsWith('gallery_')) {
         galleryEntries.push({
           index: typeof d.index === 'number' ? d.index : galleryEntries.length,
           dataUrl: d.dataUrl,
@@ -147,9 +186,18 @@ export default async function handler(req: any, res: any) {
     galleryEntries.sort((a, b) => a.index - b.index);
     spinEntries.sort((a, b) => a.index - b.index);
 
+    const boundedGallery =
+      galleryCountLimit !== null
+        ? galleryEntries.filter((e) => e.index < galleryCountLimit!)
+        : galleryEntries;
+
+    const resolvedImages = boundedGallery.map((e) => e.dataUrl);
+    if (primaryImage && !resolvedImages.includes(primaryImage)) {
+      resolvedImages.unshift(primaryImage);
+    }
+
     const firstVariantImg = Object.values(variantImages).find((v) => typeof v === 'string' && v.length > 0);
-    let resolvedPrimary = primaryImage || galleryEntries[0]?.dataUrl || firstVariantImg;
-    const resolvedImages = galleryEntries.map((e) => e.dataUrl);
+    let resolvedPrimary = primaryImage || resolvedImages[0] || firstVariantImg;
 
     // If media subcollection had no primary/gallery image, check parent product document (older/legacy products)
     if (!resolvedPrimary && resolvedImages.length === 0) {
@@ -185,15 +233,18 @@ export default async function handler(req: any, res: any) {
       variantImages,
     };
 
+    const hasMedia =
+      Boolean(media.primaryImage) ||
+      media.images.length > 0 ||
+      Object.keys(media.variantImages).length > 0;
+
     if (mediaWarmCache.size > 120) {
       const oldest = mediaWarmCache.keys().next().value;
       if (oldest) mediaWarmCache.delete(oldest);
     }
-    mediaWarmCache.set(rawId, { media, fetchedAt: Date.now() });
+    mediaWarmCache.set(cacheKey, { media, fetchedAt: Date.now() });
 
-    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
-    res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
-    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    setCacheHeaders(hasMedia);
     return res.status(200).json({ media, stale: false });
   } catch (error: any) {
     console.error('[api/product-media] Error:', error);
