@@ -220,7 +220,8 @@ export function DispatchView({ order, onBack, isInstallationView = false }: Disp
           name: '',
           quantity: 1,
           size: '',
-          isDispatched: false,
+          isDispatched: true,
+          dispatchedQuantity: 1,
           scheduledQuantity: 0
         }));
         setProducts(mockProducts);
@@ -370,11 +371,22 @@ export function DispatchView({ order, onBack, isInstallationView = false }: Disp
   };
 
   const handleSave = () => {
-    // Check if any product is dispatched
+    // If no items are explicitly checked yet, auto-select remaining unscheduled items so scheduling is never blocked
     const anyDispatched = products.some(p => p.isDispatched);
-    if (!anyDispatched) {
-      setAlertMessage('Please select at least one product to dispatch.');
-      return;
+    if (!anyDispatched && products.length > 0) {
+      const unscheduled = products.filter(p => !isProductFullyScheduled(p));
+      const pool = unscheduled.length > 0 ? unscheduled : products;
+      const autoSelected = products.map(p => {
+        const inPool = pool.some(item => item.id === p.id);
+        const rem = getRemainingQty(p);
+        const defaultQty = rem > 0 ? rem : (p.quantity || 1);
+        return {
+          ...p,
+          isDispatched: inPool,
+          dispatchedQuantity: inPool ? defaultQty : 0
+        };
+      });
+      setProducts(autoSelected);
     }
     // Set default address from quotation if empty
     if (!dispatchAddress && order.details?.address) {
@@ -880,7 +892,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
 
 
   const handleConfirmDispatchedClick = () => {
-    if (order.customer.toLowerCase().includes('autoexim')) {
+    if ((order.customer || '').toLowerCase().includes('autoexim')) {
       markAsDispatched();
     } else {
       setShowOCUpload(true);
@@ -888,7 +900,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
   };
 
   const markAsDispatched = async () => {
-    if (!order || !order.docId) return;
+    if (!order || (!order.docId && !order.id)) return;
     setIsSaving(true);
     try {
       const updatedOrder = {
@@ -904,21 +916,37 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
       if (ocDocument) {
         const reader = new FileReader();
         reader.onloadend = async () => {
-          const base64data = reader.result as string;
-          const existingFiles = await getOrderFiles(order.id || order.docId);
-          await saveOrderFiles(order.id || order.docId, {
-            ...existingFiles,
-            ocFileData: base64data
-          });
-          setAlertMessage('Order marked as Dispatched successfully!');
+          try {
+            const base64data = reader.result as string;
+            const targetKey = order.id || order.docId || '';
+            if (targetKey && base64data) {
+              const existingFiles = await getOrderFiles(targetKey);
+              await saveOrderFiles(targetKey, {
+                ...existingFiles,
+                ocFileData: base64data
+              });
+            }
+          } catch (fileErr) {
+            console.warn('Could not save OC document locally:', fileErr);
+          } finally {
+            setAlertMessage('Order marked as Dispatched successfully!');
+            setIsSaving(false);
+            setShowOCUpload(false);
+            setOcDocument(null);
+          }
+        };
+        reader.onerror = () => {
+          setAlertMessage('Order marked as Dispatched, but the OC file could not be read.');
           setIsSaving(false);
           setShowOCUpload(false);
+          setOcDocument(null);
         };
         reader.readAsDataURL(ocDocument);
         return; // wait for async reader
       }
 
       setAlertMessage('Order marked as Dispatched successfully!');
+      setShowOCUpload(false);
     } catch (error) {
       console.error('Failed to mark as dispatched:', error);
       setAlertMessage('Failed to update status.');

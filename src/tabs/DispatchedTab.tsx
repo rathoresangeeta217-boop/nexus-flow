@@ -90,13 +90,14 @@ export function DispatchedTab({ searchQuery = '' }: { searchQuery?: string }) {
 
   // Stats
   
-  const pendingStatuses = ['New Order', 'New', 'Processing', 'Pending'];
   const scheduledStatuses = ['Scheduled Dispatched', 'Shipped', 'Out for Delivery'];
-  const historyStatuses = ['Dispatched', 'Installation Pending', 'Installation In Progress', 'Installation Complete', 'Delivered', 'Completed'];
+  const historyStatuses = ['Dispatched', 'Installation Pending', 'Installation In Progress', 'Installation Complete', 'Installation Scheduled', 'Delivered', 'Completed'];
+  const isPendingDispatchOrder = (status?: string) =>
+    !scheduledStatuses.includes(status || '') && !historyStatuses.includes(status || '');
 
   const displayedOrders = orders.filter(o => {
     if (activeSection === 'pending') {
-      if (!pendingStatuses.includes(o.status)) return false;
+      if (!isPendingDispatchOrder(o.status)) return false;
     } else if (activeSection === 'scheduled') {
       if (!scheduledStatuses.includes(o.status)) return false;
     } else {
@@ -113,7 +114,7 @@ export function DispatchedTab({ searchQuery = '' }: { searchQuery?: string }) {
     return true;
   });
 
-  const pendingCount = orders.filter(o => pendingStatuses.includes(o.status)).length;
+  const pendingCount = orders.filter(o => isPendingDispatchOrder(o.status)).length;
   const scheduledCount = orders.filter(o => scheduledStatuses.includes(o.status)).length;
   const historyCount = orders.filter(o => historyStatuses.includes(o.status)).length;
 

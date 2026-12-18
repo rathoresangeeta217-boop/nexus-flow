@@ -6,19 +6,33 @@ import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle } from 'lucide-react';
+import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
-import { getProductFile, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
+import { getProductFile, getProductImages, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
 import { enhanceProductImageHD } from '../lib/imageEnhancer';
 import { computeImageFingerprint } from '../lib/imageHash';
 import fa701d32hHdImg from '../assets/images/executive_table_fa701d32h_hd_1796904083971.jpg';
+import vertexTableManSittingImg from '../assets/images/vertex_table_man_sitting_1797508851105.jpg';
 import { ProductColorThumb } from '../components/ProductColorThumb';
 
 const resolveRestoredHdImage = (productName?: string, specification?: string): string | null => {
   const hay = `${productName || ''} ${specification || ''}`.toUpperCase();
   if (hay.includes('FA701D32H') || hay.includes('FA701D')) {
     return fa701d32hHdImg;
+  }
+  return null;
+};
+
+const resolveFeaturedHoverImage = (productName?: string): string | null => {
+  const hay = (productName || '').toLowerCase();
+  if (
+    hay.includes('rtex') &&
+    hay.includes('executive') &&
+    hay.includes('table') &&
+    hay.includes('metal')
+  ) {
+    return vertexTableManSittingImg;
   }
   return null;
 };
@@ -127,10 +141,14 @@ const extractProductTokenFromUrl = (): string | null => {
 
 export function StorefrontTab({
   setActiveTab,
+  onOpenAdminLogin,
+  onOpenAdminPanel,
   initialProduct,
   initialProductToken
 }: {
   setActiveTab?: (tab: any) => void;
+  onOpenAdminLogin?: () => void;
+  onOpenAdminPanel?: (tab?: any) => void;
   initialProduct?: Product | null;
   initialProductToken?: string | null;
 }) {
@@ -1274,13 +1292,37 @@ export function StorefrontTab({
               ))}
             </div>
 
-            <div className="flex items-center gap-4">
-              {canManageStorefront && setActiveTab && (
-                <button 
-                  onClick={() => { window.history.pushState({}, '', '/admin'); setActiveTab('Products'); }}
-                  className="hidden md:flex items-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors shadow-2xs cursor-pointer"
+            <div className="flex items-center gap-3">
+              {canManageStorefront ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAdminPanel) {
+                      onOpenAdminPanel('Products');
+                    } else if (setActiveTab) {
+                      window.history.pushState({}, '', '/admin');
+                      setActiveTab('Products');
+                    }
+                  }}
+                  className="hidden md:flex items-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors shadow-2xs cursor-pointer whitespace-nowrap"
                 >
                   Admin Panel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAdminLogin) {
+                      onOpenAdminLogin();
+                    } else {
+                      window.location.href = '/adminlogin';
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 hover:border-slate-900 text-slate-700 hover:text-slate-900 bg-white rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  title="Staff & Admin Login"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Login</span>
                 </button>
               )}
               <button 
@@ -1436,6 +1478,41 @@ export function StorefrontTab({
                 )}
               </div>
             ))}
+            <div className="pt-3 border-t border-slate-100">
+              {canManageStorefront ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    if (onOpenAdminPanel) {
+                      onOpenAdminPanel('Products');
+                    } else if (setActiveTab) {
+                      window.history.pushState({}, '', '/admin');
+                      setActiveTab('Products');
+                    }
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Admin Panel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    if (onOpenAdminLogin) {
+                      onOpenAdminLogin();
+                    } else {
+                      window.location.href = '/adminlogin';
+                    }
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 border border-slate-200 bg-slate-50 text-slate-800 rounded-xl text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Staff & Admin Login</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </header>
@@ -1925,6 +2002,14 @@ export function StorefrontTab({
                           angleImages.push(selectedProduct.thumbnailData);
                         }
                         const uniqueAngles = Array.from(new Set(angleImages.filter(Boolean)));
+                        const featuredHoverImg = resolveFeaturedHoverImage(selectedProduct.name);
+                        if (featuredHoverImg && !uniqueAngles.includes(featuredHoverImg)) {
+                          if (uniqueAngles.length >= 1) {
+                            uniqueAngles.splice(1, 0, featuredHoverImg);
+                          } else {
+                            uniqueAngles.push(featuredHoverImg);
+                          }
+                        }
                         const currentImgIdx = uniqueAngles.indexOf(activeImageSrc || '');
 
                         const handlePrevImg = () => {
@@ -3695,118 +3780,100 @@ export function StorefrontTab({
                       });
 
                       return (
-                        <div
+                        <StorefrontCardHoverContainer
                           key={product.docId || product.id}
-                          className="group flex flex-col cursor-pointer bg-white transition-transform duration-200 hover:-translate-y-0.5"
                           onClick={() => setSelectedProduct(product)}
                         >
-                          <div className="aspect-[4/3] w-full bg-[#F6F6F6] relative overflow-hidden flex items-center justify-center p-2">
-                            <div className="w-full h-full relative flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.03]">
-                              <StorefrontProductImage
-                                productId={product.docId || product.id}
-                                docId={product.docId}
-                                customSrc={product.productImageData || product.images?.[0] || product.thumbnailData || product.variants?.find(v => v?.imageData)?.imageData}
-                                productName={product.name}
-                                className="w-full h-full object-contain mix-blend-multiply"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="pt-3 pb-1 flex flex-col flex-1">
-                            <div className="flex items-center justify-between gap-3">
-                              <h3
-                                title={product.name}
-                                className="text-[16px] font-medium text-slate-900 leading-snug line-clamp-1 group-hover:text-slate-700 transition-colors"
-                              >
-                                {product.name}
-                              </h3>
-                              <span
-                                aria-hidden="true"
-                                className="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:translate-x-0.5"
-                              >
-                                <ArrowRight className="w-3.5 h-3.5" />
-                              </span>
-                            </div>
-
-                            <div className="mt-1.5 mb-2.5 flex items-center justify-between gap-2 text-xs text-slate-500">
-                              <div className="truncate">
-                                {[
-                                  product.isBestSeller ? 'Best Seller' : null,
-                                  tableType || null,
-                                  ...tableStyles,
-                                  distinctSizes.length > 0
-                                    ? `${distinctSizes.length} ${distinctSizes.length === 1 ? 'Size' : 'Sizes'}`
-                                    : null
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ') || product.category || 'Standard'}
+                          {(isCardHovered) => (
+                            <>
+                              <div className="aspect-[4/3] w-full bg-[#F6F6F6] relative overflow-hidden">
+                                <StorefrontProductCardImageSlider
+                                  product={product}
+                                  isHovered={isCardHovered}
+                                />
                               </div>
 
-                              {uniqueColorSwatches.length > 0 && (
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {uniqueColorSwatches.slice(0, 4).map((vMatch, ci) => (
-                                    <span
-                                      key={vMatch.id || ci}
-                                      className="w-3 h-3 rounded-full border border-slate-300"
-                                      style={getVariantSwatchStyle(vMatch)}
-                                      title={vMatch.color || vMatch.name || ''}
-                                    />
-                                  ))}
-                                  {uniqueColorSwatches.length > 4 && (
-                                    <span className="text-[10px] text-slate-400 font-medium tabular-nums">
-                                      +{uniqueColorSwatches.length - 4}
-                                    </span>
+                              <div className="pt-3 pb-1 flex flex-col flex-1">
+                                <div className="flex items-center justify-between gap-3">
+                                  <h3
+                                    title={product.name}
+                                    className="text-[16px] font-medium text-slate-900 leading-snug line-clamp-1 group-hover:text-slate-700 transition-colors"
+                                  >
+                                    {product.name}
+                                  </h3>
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:translate-x-0.5"
+                                  >
+                                    <ArrowRight className="w-3.5 h-3.5" />
+                                  </span>
+                                </div>
+
+                                <div className="mt-1.5 mb-2.5 flex items-center justify-between gap-2 text-xs text-slate-500">
+                                  <div className="truncate">
+                                    {[
+                                      product.isBestSeller ? 'Best Seller' : null,
+                                      tableType || null,
+                                      ...tableStyles,
+                                      distinctSizes.length > 0
+                                        ? `${distinctSizes.length} ${distinctSizes.length === 1 ? 'Size' : 'Sizes'}`
+                                        : null
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ') || product.category || 'Standard'}
+                                  </div>
+
+                                  {uniqueColorSwatches.length > 0 && (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {uniqueColorSwatches.slice(0, 4).map((vMatch, ci) => (
+                                        <span
+                                          key={vMatch.id || ci}
+                                          className="w-3 h-3 rounded-full border border-slate-300"
+                                          style={getVariantSwatchStyle(vMatch)}
+                                          title={vMatch.color || vMatch.name || ''}
+                                        />
+                                      ))}
+                                      {uniqueColorSwatches.length > 4 && (
+                                        <span className="text-[10px] text-slate-400 font-medium tabular-nums">
+                                          +{uniqueColorSwatches.length - 4}
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
-                              )}
-                            </div>
 
-                            <div className="mt-auto pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                              <div className="text-[15px] font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                                {lowestPrice > 0 ? (
-                                  <>
-                                    {hasVariants && (
-                                      <span className="text-xs font-normal text-slate-500 mr-1">From</span>
+                                <div className="mt-auto pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                                  <div className="text-[15px] font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                                    {lowestPrice > 0 ? (
+                                      <>
+                                        {hasVariants && (
+                                          <span className="text-xs font-normal text-slate-500 mr-1">From</span>
+                                        )}
+                                        ₹{lowestPrice.toLocaleString('en-IN')}
+                                      </>
+                                    ) : (
+                                      <span className="text-xs font-medium text-slate-500">Price on Request</span>
                                     )}
-                                    ₹{lowestPrice.toLocaleString('en-IN')}
-                                  </>
-                                ) : (
-                                  <span className="text-xs font-medium text-slate-500">Price on Request</span>
-                                )}
-                              </div>
+                                  </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    addToCart(product, undefined, hasVariants ? product.variants![0] : undefined);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-900 text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                                >
-                                  <ShoppingCart className="w-3.5 h-3.5" />
-                                  Add to Quote
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setQuotationCartItems(null);
-                                    setQuotationProduct(product);
-                                    setQuotationVariant(hasVariants ? product.variants![0] : null);
-                                    setQuotationImageSrc(null);
-                                    setQuotationVariantIds(hasVariants && product.variants![0]?.id ? [product.variants![0].id] : undefined);
-                                    setIsQuotationModalOpen(true);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-md border border-slate-200 hover:border-slate-900 hover:bg-slate-900 hover:text-white text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                                >
-                                  <FileText className="w-3.5 h-3.5" />
-                                  Quotation
-                                </button>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        addToCart(product, undefined, hasVariants ? product.variants![0] : undefined);
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-900 text-xs font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                    >
+                                      <ShoppingCart className="w-3.5 h-3.5" />
+                                      Add to Quote
+                                    </button>
+                                  </div>
+                                </div>
                               </div>
-                            </div>
-                          </div>
-                        </div>
+                            </>
+                          )}
+                        </StorefrontCardHoverContainer>
                       );
                     })}
                   </div>
@@ -4119,6 +4186,237 @@ export function StorefrontTab({
         </div>
       )}
 
+    </div>
+  );
+}
+
+// Isolates hover state per product card so hovering doesn't re-render the full storefront grid
+function StorefrontCardHoverContainer({
+  onClick,
+  children,
+}: {
+  onClick: () => void;
+  children: (isHovered: boolean) => React.ReactNode;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+
+  return (
+    <div
+      className="group flex flex-col cursor-pointer bg-white transition-transform duration-200 hover:-translate-y-0.5"
+      onClick={onClick}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+    >
+      {children(isHovered)}
+    </div>
+  );
+}
+
+// Product card image frame that slides smoothly to the next product photo on card hover
+function StorefrontProductCardImageSlider({
+  product,
+  isHovered,
+}: {
+  product: Product;
+  isHovered: boolean;
+}) {
+  const lookupId = product.docId || product.id;
+  const restoredHd = resolveRestoredHdImage(
+    product.name,
+    product.specification || product.details?.specification
+  );
+
+  const inlineSlides = React.useMemo(() => {
+    const list: string[] = [];
+    const add = (src?: string | null) => {
+      if (typeof src !== 'string') return;
+      const trimmed = src.trim();
+      if (!trimmed || list.includes(trimmed)) return;
+      list.push(trimmed);
+    };
+    if (restoredHd) add(restoredHd);
+    add(product.productImageData);
+    add(product.details?.productImageData);
+    if (Array.isArray(product.images)) {
+      for (const img of product.images) add(img);
+    }
+    add(product.thumbnailData);
+    if (Array.isArray(product.variants)) {
+      for (const v of product.variants) {
+        if (v?.imageData) add(v.imageData);
+      }
+    }
+    return list;
+  }, [
+    restoredHd,
+    product.productImageData,
+    product.details?.productImageData,
+    product.images,
+    product.thumbnailData,
+    product.variants,
+  ]);
+
+  const [extraSlides, setExtraSlides] = useState<string[]>([]);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const hasFetchedExtraRef = React.useRef(false);
+  const activeLookupRef = React.useRef(lookupId);
+
+  useEffect(() => {
+    activeLookupRef.current = lookupId;
+    hasFetchedExtraRef.current = false;
+    setExtraSlides([]);
+    setFailedUrls([]);
+    setActiveIndex(0);
+    return () => {
+      activeLookupRef.current = '';
+    };
+  }, [lookupId]);
+
+  // Lazily load gallery/variant images on first hover (uses local IndexedDB + CDN-cached /api/product-media)
+  useEffect(() => {
+    if (!isHovered || !lookupId || hasFetchedExtraRef.current) return;
+    hasFetchedExtraRef.current = true;
+    const targetId = lookupId;
+
+    const appendUnique = (urls: Array<string | undefined | null>) => {
+      if (activeLookupRef.current !== targetId) return;
+      const clean = urls
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter(Boolean);
+      if (clean.length === 0) return;
+      setExtraSlides((prev) => {
+        const next = [...prev];
+        let changed = false;
+        for (const u of clean) {
+          if (!next.includes(u)) {
+            next.push(u);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    const loadExtra = async () => {
+      try {
+        const [localPrimary, localGallery] = await Promise.all([
+          inlineSlides.length === 0 ? getProductFile(targetId).catch(() => undefined) : Promise.resolve(undefined),
+          getProductImages(targetId).catch(() => [] as string[]),
+        ]);
+        appendUnique([localPrimary, ...(Array.isArray(localGallery) ? localGallery : [])]);
+      } catch {}
+
+      try {
+        const cloud = await loadProductMediaFromFirestore(targetId);
+        if (activeLookupRef.current !== targetId) return;
+        const variantUrls = cloud.variantImages ? Object.values(cloud.variantImages) : [];
+        appendUnique([cloud.primaryImage, ...cloud.images, ...variantUrls]);
+      } catch {}
+    };
+
+    void loadExtra();
+  }, [isHovered, lookupId, inlineSlides.length]);
+
+  const featuredHoverImg = resolveFeaturedHoverImage(product.name);
+
+  const slides = React.useMemo(() => {
+    const merged: string[] = [];
+    for (const u of [...inlineSlides, ...extraSlides]) {
+      if (u && !failedUrls.includes(u) && !merged.includes(u)) {
+        merged.push(u);
+      }
+    }
+    if (featuredHoverImg && !failedUrls.includes(featuredHoverImg)) {
+      const existingIdx = merged.indexOf(featuredHoverImg);
+      if (existingIdx !== -1) {
+        merged.splice(existingIdx, 1);
+      }
+      if (merged.length >= 1) {
+        merged.splice(1, 0, featuredHoverImg);
+      }
+    }
+    return merged;
+  }, [inlineSlides, extraSlides, failedUrls, featuredHoverImg]);
+
+  useEffect(() => {
+    if (!isHovered || slides.length < 2) {
+      setActiveIndex(0);
+      return;
+    }
+
+    // Immediately slide to the next image on hover
+    setActiveIndex(1);
+
+    // If 3+ images exist, continue sliding smoothly while hovering
+    if (slides.length <= 2) return;
+    const intervalId = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % slides.length);
+    }, 2000);
+    return () => window.clearInterval(intervalId);
+  }, [isHovered, slides.length]);
+
+  const safeIndex = slides.length > 0 ? Math.min(activeIndex, slides.length - 1) : 0;
+
+  if (slides.length < 2) {
+    return (
+      <div className="w-full h-full flex items-center justify-center p-2">
+        <div className="w-full h-full relative flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.03]">
+          <StorefrontProductImage
+            productId={lookupId}
+            docId={product.docId}
+            customSrc={slides[0]}
+            productName={product.name}
+            className="w-full h-full object-contain mix-blend-multiply"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full h-full relative overflow-hidden">
+      <div
+        className="flex w-full h-full transition-transform duration-500 ease-out will-change-transform"
+        style={{ transform: `translateX(-${safeIndex * 100}%)` }}
+      >
+        {slides.map((imgSrc, idx) => (
+          <div
+            key={`${lookupId}-slide-${idx}`}
+            className="w-full h-full shrink-0 flex items-center justify-center p-2"
+          >
+            <img
+              src={imgSrc}
+              alt={idx === 0 ? product.name : `${product.name} - view ${idx + 1}`}
+              className="w-full h-full object-contain mix-blend-multiply transition-transform duration-300 group-hover:scale-[1.02]"
+              loading={idx === 0 ? 'lazy' : 'eager'}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={() => {
+                setFailedUrls((prev) => (prev.includes(imgSrc) ? prev : [...prev, imgSrc]));
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1 rounded-full bg-white/85 backdrop-blur-xs shadow-xs transition-opacity duration-200 ${
+          isHovered ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        {slides.slice(0, 6).map((_, dotIdx) => (
+          <span
+            key={dotIdx}
+            className={`h-1.5 rounded-full transition-all duration-300 ${
+              safeIndex % Math.min(slides.length, 6) === dotIdx
+                ? 'w-4 bg-slate-900'
+                : 'w-1.5 bg-slate-300'
+            }`}
+          />
+        ))}
+      </div>
     </div>
   );
 }

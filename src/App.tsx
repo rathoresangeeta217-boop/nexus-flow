@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { ScanLine } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { BottomNav } from './components/BottomNav';
@@ -106,15 +106,54 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  const handleOpenAdminLogin = () => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState({}, '', '/adminlogin');
+      } catch {}
+    }
+    setCurrentPath('/adminlogin');
+  };
+
+  const handleOpenAdminPanel = (targetTab?: TabName) => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState({}, '', '/admin');
+      } catch {}
+    }
+    setCurrentPath('/admin');
+    setActiveTab(targetTab && targetTab !== 'Storefront' ? targetTab : 'Orders');
+  };
+
+  const handleReturnToStorefront = () => {
+    try {
+      localStorage.setItem('srk_active_tab', 'Storefront');
+    } catch {}
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState({}, '', '/');
+      } catch {}
+    }
+    setActiveTab('Storefront');
+    setCurrentPath('/');
+  };
+
+  const prevActiveTabRef = useRef<TabName>(activeTab);
+
   useEffect(() => {
     if (activeTab) {
       localStorage.setItem('srk_active_tab', activeTab);
     }
-    if (typeof window !== 'undefined') {
-      if (activeTab === 'Storefront' && isAdminPanelUrl(window.location.pathname)) {
-        window.history.replaceState({}, '', '/');
-        setCurrentPath('/');
-      }
+    const prevTab = prevActiveTabRef.current;
+    prevActiveTabRef.current = activeTab;
+    if (
+      typeof window !== 'undefined' &&
+      prevTab !== 'Storefront' &&
+      activeTab === 'Storefront' &&
+      isAdminPanelUrl(window.location.pathname)
+    ) {
+      window.history.replaceState({}, '', '/');
+      setCurrentPath('/');
     }
   }, [activeTab]);
 
@@ -122,13 +161,15 @@ export default function App() {
     localStorage.setItem('srk_showroom_subtab', showroomSubTab);
   }, [showroomSubTab]);
 
-  // After signing in via /adminlogin, mark admin session and navigate into the Admin Panel
+  // After signing in via /adminlogin or /admin, mark admin session and enter the Admin Panel
   useEffect(() => {
     if (loading) return;
-    if (isAdminLoginUrl(currentPath) && user && profile && profile.isActive) {
+    if ((isAdminLoginUrl(currentPath) || isAdminPanelUrl(currentPath)) && user && profile && profile.isActive) {
       markAdminLoginSession();
-      window.history.replaceState({}, '', '/admin');
-      setCurrentPath('/admin');
+      if (isAdminLoginUrl(currentPath)) {
+        window.history.replaceState({}, '', '/admin');
+        setCurrentPath('/admin');
+      }
       setActiveTab(prev => (prev === 'Storefront' ? 'Orders' : prev));
     }
   }, [currentPath, user, profile, loading, markAdminLoginSession]);
@@ -228,18 +269,20 @@ export default function App() {
 
   // Show Admin Login screen whenever visiting /adminlogin (not logged in) or accessing admin tabs without auth
   if (onAdminLoginRoute && !isAuthenticatedAdmin) {
-    return <AuthView />;
+    return <AuthView onReturnToStorefront={handleReturnToStorefront} />;
   }
 
   if ((onAdminRoute || activeTab !== 'Storefront') && (!isAuthenticatedAdmin || !isAdminSession)) {
     if (onAdminRoute || onAdminLoginRoute) {
-      return <AuthView />;
+      return <AuthView onReturnToStorefront={handleReturnToStorefront} />;
     }
     // Public root URL '/' without an admin login session always shows the public Storefront
     return (
       <>
         <StorefrontTab
           setActiveTab={setActiveTab}
+          onOpenAdminLogin={handleOpenAdminLogin}
+          onOpenAdminPanel={handleOpenAdminPanel}
           initialProduct={scannedProductLaunch?.product}
           initialProductToken={scannedProductLaunch?.token}
         />
@@ -309,6 +352,8 @@ export default function App() {
               <>
                 <StorefrontTab
                   setActiveTab={setActiveTab}
+                  onOpenAdminLogin={handleOpenAdminLogin}
+                  onOpenAdminPanel={handleOpenAdminPanel}
                   initialProduct={scannedProductLaunch?.product}
                   initialProductToken={scannedProductLaunch?.token}
                 />

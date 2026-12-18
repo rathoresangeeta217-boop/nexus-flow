@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, doc, deleteDoc, updateDoc, onSnapshot, query, where, orderBy, serverTimestamp, getDoc, limit } from 'firebase/firestore';
+import { collection, addDoc, getDocs, doc, deleteDoc, updateDoc, setDoc, onSnapshot, query, where, orderBy, serverTimestamp, getDoc, limit } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 import { getCachedOrders, setCachedOrders } from './ordersCache';
@@ -164,34 +164,85 @@ export const saveOrder = async (orderData: Partial<Order>) => {
   }
   finalData.id = targetId;
 
-  // Persist to local cache immediately so zero data is lost
+  const originalDocId = typeof finalData.docId === 'string' && finalData.docId.trim() ? finalData.docId.trim() : undefined;
+
+  // Persist to local cache and immediately update live subscribers so UI transitions right away
   try {
-    const cached = await getCachedOrders();
-    const existingIndex = cached.findIndex(o => o.id === targetId || (finalData.docId && o.docId === finalData.docId));
+    const baseList = sharedOrdersLatest && sharedOrdersLatest.length > 0
+      ? sharedOrdersLatest
+      : await getCachedOrders();
+    const existingIndex = baseList.findIndex(
+      o => o.id === targetId || (originalDocId && (o.docId === originalDocId || o.id === originalDocId))
+    );
     let updated: Order[];
     if (existingIndex >= 0) {
-      updated = [...cached];
-      updated[existingIndex] = { ...updated[existingIndex], ...finalData } as Order;
+      updated = [...baseList];
+      updated[existingIndex] = {
+        ...updated[existingIndex],
+        ...finalData,
+        id: targetId,
+        docId: originalDocId || updated[existingIndex].docId || targetId,
+      } as Order;
     } else {
-      updated = [{ ...finalData, id: targetId, docId: finalData.docId || targetId } as Order, ...cached];
+      updated = [{ ...finalData, id: targetId, docId: originalDocId || targetId } as Order, ...baseList];
     }
-    await setCachedOrders(updated);
+    const sorted = sortOrdersDesc(updated);
+    sharedOrdersLatest = sorted;
+    emitOrdersToSubscribers(sorted);
+    await setCachedOrders(sorted);
   } catch (cacheErr) {
     console.warn("Local orders cache write warning:", cacheErr);
   }
 
   try {
-    if (finalData.docId) {
-      const docId = finalData.docId as string;
-      delete finalData.docId;
-      await updateDoc(doc(db, 'orders', docId), {
-        ...finalData,
-        updatedAt: serverTimestamp()
-      });
-      return docId;
+    const payload = { ...finalData };
+    delete payload.docId;
+
+    if (originalDocId) {
+      try {
+        await updateDoc(doc(db, 'orders', originalDocId), {
+          ...payload,
+          updatedAt: serverTimestamp()
+        });
+        return originalDocId;
+      } catch (updateErr: any) {
+        // If docId was actually the order.id rather than the Firestore auto-ID, locate the real doc
+        if (updateErr?.code === 'not-found' && targetId) {
+          const qs = await getDocs(query(getOrdersCollection(), where('id', '==', targetId)));
+          if (!qs.empty) {
+            const realDocId = qs.docs[0].id;
+            await updateDoc(qs.docs[0].ref, {
+              ...payload,
+              updatedAt: serverTimestamp()
+            });
+            return realDocId;
+          }
+          await setDoc(doc(db, 'orders', originalDocId), {
+            ...payload,
+            createdAt: payload.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp()
+          }, { merge: true });
+          return originalDocId;
+        }
+        throw updateErr;
+      }
     } else {
+      // Check if an existing Firestore doc already matches targetId before creating a duplicate
+      try {
+        const qs = await getDocs(query(getOrdersCollection(), where('id', '==', targetId)));
+        if (!qs.empty) {
+          const realDocId = qs.docs[0].id;
+          await updateDoc(qs.docs[0].ref, {
+            ...payload,
+            updatedAt: serverTimestamp()
+          });
+          return realDocId;
+        }
+      } catch {
+        // Fall through to addDoc
+      }
       const docRef = await addDoc(getOrdersCollection(), {
-        ...finalData,
+        ...payload,
         createdAt: serverTimestamp()
       });
       return docRef.id;
@@ -203,7 +254,7 @@ export const saveOrder = async (orderData: Partial<Order>) => {
         window.dispatchEvent(new CustomEvent('firestore-quota-exceeded', { detail: { message: firestoreErr.message } }));
       }
     }
-    return finalData.docId || targetId;
+    return originalDocId || targetId;
   }
 };
 
@@ -261,14 +312,18 @@ export const resetOrderToPendingDispatch = async (order: Order): Promise<string>
     deliveryChallans: [],
   });
 
-  // Update persistent local cache immediately
+  // Update persistent local cache and live subscribers immediately
   try {
-    const cached = await getCachedOrders();
-    const updatedCache = cached.map((o) =>
+    const baseList = sharedOrdersLatest && sharedOrdersLatest.length > 0
+      ? sharedOrdersLatest
+      : await getCachedOrders();
+    const updatedCache = baseList.map((o) =>
       o.id === order.id || (targetDocId && o.docId === targetDocId)
         ? { ...o, status: 'New Order', details: cleanedDetails }
         : o
     );
+    sharedOrdersLatest = updatedCache;
+    emitOrdersToSubscribers(updatedCache);
     await setCachedOrders(updatedCache);
   } catch (cacheErr) {
     console.warn('Local orders cache reset warning:', cacheErr);
@@ -311,8 +366,12 @@ export const getOrder = async (docId: string): Promise<Order | null> => {
 
 export const deleteOrder = async (docId: string) => {
   try {
-    const cached = await getCachedOrders();
-    const filtered = cached.filter(o => o.docId !== docId && o.id !== docId);
+    const baseList = sharedOrdersLatest && sharedOrdersLatest.length > 0
+      ? sharedOrdersLatest
+      : await getCachedOrders();
+    const filtered = baseList.filter(o => o.docId !== docId && o.id !== docId);
+    sharedOrdersLatest = filtered;
+    emitOrdersToSubscribers(filtered);
     await setCachedOrders(filtered);
   } catch (err) {
     console.warn("Error deleting from local cache:", err);

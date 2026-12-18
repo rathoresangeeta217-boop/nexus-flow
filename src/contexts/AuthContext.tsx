@@ -143,13 +143,23 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const signInWithGoogle = async () => {
+    setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
-      if (typeof window !== 'undefined' && isAdminRoutePath(window.location.pathname)) {
-        markAdminLoginSession();
-      }
-    } catch (error) {
+      markAdminLoginSession();
+    } catch (error: any) {
       console.error("Error signing in with Google", error);
+      const code = String(error?.code || '');
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Sign-in popup was blocked by your browser. Please allow popups and try again.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Sign-in popup was closed before completing.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError('This domain is not yet authorized in Firebase Authentication settings.');
+      } else {
+        setAuthError(error?.message || 'Unable to sign in with Google right now.');
+      }
+      throw error;
     }
   };
 
