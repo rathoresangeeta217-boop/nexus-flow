@@ -25,9 +25,10 @@ import {
   Copy
 } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
-import { Product, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, TableFilterType, resolveProductTableType, TableStyleOption, TABLE_STYLE_OPTIONS, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle } from '../lib/products';
+import { Product, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, isProductPendingCloudSync, TableFilterType, resolveProductTableType, TableStyleOption, TABLE_STYLE_OPTIONS, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantSwatchStyle } from '../lib/products';
 import { Vendor } from '../lib/vendors';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
+import { dedupeImagesVisual } from '../lib/imageHash';
 
 interface ProductDetailModalProps {
   isOpen: boolean;
@@ -96,33 +97,65 @@ export function ProductDetailModal({ isOpen, onClose, product, vendor, onAddToCa
         setImageSrc(uniqueList[0]);
       }
 
+      let cancelled = false;
       const lookupId = product.docId || product.id;
       if (lookupId) {
-        getProductFile(lookupId).then((data) => {
-          if (data) {
-            setImageSrc(prev => prev || data);
-            setAllImages(prev => Array.from(new Set([data, ...prev])));
-          }
-        }).catch(console.error);
+        const inlineVariantImgs = (product.variants || [])
+          .map(v => v.imageData)
+          .filter((img): img is string => Boolean(img));
 
-        getProductImages(lookupId).then((loaded) => {
-          if (loaded && loaded.length > 0) {
-            setAllImages(prev => Array.from(new Set([...prev, ...loaded])));
-          }
-        }).catch(console.error);
+        Promise.all([
+          getProductFile(lookupId).catch(() => undefined),
+          getProductImages(lookupId).catch(() => [] as string[]),
+          loadProductMediaFromFirestore(lookupId).catch(() => ({ images: [], spin360Images: [], variantImages: {} } as any))
+        ]).then(async ([idbPrimary, idbImgs, cloud]) => {
+          if (cancelled) return;
+          const cloudGallery = Array.from(
+            new Set(
+              [
+                ...(cloud?.primaryImage ? [cloud.primaryImage] : []),
+                ...(Array.isArray(cloud?.images) ? cloud.images : []),
+              ].filter(Boolean)
+            )
+          );
+          const idbClean = Array.isArray(idbImgs) ? idbImgs.filter(Boolean) : [];
+          const idbGallery = Array.from(
+            new Set(
+              (idbClean.length > 0 ? idbClean : (idbPrimary ? [idbPrimary] : [])).filter(Boolean)
+            )
+          );
+          const pendingLocal = isProductPendingCloudSync(lookupId);
 
-        loadProductMediaFromFirestore(lookupId).then((cloud) => {
-          const cloudList = [
-            ...(cloud.primaryImage ? [cloud.primaryImage] : []),
-            ...cloud.images,
-            ...Object.values(cloud.variantImages)
-          ].filter(Boolean);
-          if (cloudList.length > 0) {
-            setAllImages(prev => Array.from(new Set([...cloudList, ...prev])));
-            setImageSrc(prev => (!prev || prev === product.thumbnailData) ? (cloud.primaryImage || cloudList[0]) : prev);
+          let gallery: string[] = [];
+          if (pendingLocal && idbGallery.length > 0) {
+            gallery = idbGallery;
+          } else if (cloudGallery.length > 0 && idbGallery.length > cloudGallery.length) {
+            gallery = idbGallery;
+          } else if (cloudGallery.length > 0) {
+            gallery = cloudGallery;
+          } else if (idbGallery.length > 0) {
+            gallery = idbGallery;
+          }
+
+          const variantImgs = Array.from(
+            new Set([
+              ...Object.values((cloud?.variantImages || {}) as Record<string, string>).filter(Boolean),
+              ...inlineVariantImgs,
+            ])
+          );
+
+          const rawList = Array.from(new Set([...gallery, ...variantImgs].filter(Boolean)));
+          const finalList = await dedupeImagesVisual(rawList);
+          if (!cancelled && finalList.length > 0) {
+            setAllImages(finalList);
+            setImageSrc(prev => (!prev || prev === product.thumbnailData) ? (gallery[0] || finalList[0]) : prev);
           }
         }).catch(console.error);
       }
+
+      return () => {
+        cancelled = true;
+      };
     }
   }, [product, isOpen]);
 

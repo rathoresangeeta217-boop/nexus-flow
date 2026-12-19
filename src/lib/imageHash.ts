@@ -168,3 +168,37 @@ export function areImageFingerprintsDuplicate(
   }
   return false;
 }
+
+/**
+ * Deduplicates an ordered list of image URLs / data URIs using both exact keys
+ * and perceptual dHash similarity (catches Cloud 1080px vs IndexedDB 1600px copies
+ * or duplicate re-uploads of the same photo).
+ */
+export async function dedupeImagesVisual(
+  sources: Array<string | null | undefined>,
+  maxHammingDistance = 6
+): Promise<string[]> {
+  const cleaned: string[] = [];
+  const seenRaw = new Set<string>();
+  for (const s of sources) {
+    if (typeof s !== 'string') continue;
+    const trimmed = s.trim();
+    if (!trimmed || seenRaw.has(trimmed)) continue;
+    seenRaw.add(trimmed);
+    cleaned.push(trimmed);
+  }
+  if (cleaned.length <= 1) return cleaned;
+
+  const fps = await Promise.all(cleaned.map((s) => computeImageFingerprint(s)));
+  const kept: { src: string; fp: ImageFingerprint }[] = [];
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const src = cleaned[i];
+    const fp = fps[i];
+    const isDup = kept.some((k) => areImageFingerprintsDuplicate(k.fp, fp, maxHammingDistance));
+    if (!isDup) {
+      kept.push({ src, fp });
+    }
+  }
+  return kept.map((k) => k.src);
+}

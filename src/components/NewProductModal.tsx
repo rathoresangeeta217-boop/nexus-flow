@@ -27,6 +27,7 @@ import {
   parsePriceNumber,
   resolveVariantPriceMode,
   loadProductMediaFromFirestore,
+  isProductPendingCloudSync,
   isExecutiveTableCategory,
   ensureExecutiveTableStandardVariants,
   computeSuppressedExecutiveStandardVariants,
@@ -53,6 +54,8 @@ import {
   getVariantSwatchStyle
 } from '../lib/products';
 import { getVariantFile, compressImageFile, getProductImages, getProductFile } from '../lib/fileStorage';
+import { dedupeImagesVisual } from '../lib/imageHash';
+import vertexTableManSittingImg from '../assets/images/vertex_table_man_sitting_1797508851105.jpg';
 
 interface NewProductModalProps {
   initialData?: any;
@@ -169,8 +172,10 @@ export function NewProductModal({
     { label: '', value: '' }
   ]);
 
-  // 5 Product Angles state
+  // Product Angles & Gallery Photos state
   const [productImages, setProductImages] = useState<string[]>([]);
+  const productImagesRef = useRef<string[]>([]);
+  productImagesRef.current = productImages;
   const userEditedImagesRef = useRef<boolean>(false);
   const targetSlotRef = useRef<number>(0);
   const specificSlotInputRef = useRef<HTMLInputElement>(null);
@@ -713,24 +718,47 @@ export function NewProductModal({
           getProductImages(targetId).catch(() => [] as string[]),
           getProductFile(targetId).catch(() => undefined),
           loadProductMediaFromFirestore(targetId).catch(() => ({ images: [], spin360Images: [], variantImages: {} } as any))
-        ]).then(([idbImgs, idbPrimary, cloud]) => {
+        ]).then(async ([idbImgs, idbPrimary, cloud]) => {
           if (cancelled || userEditedImagesRef.current) return;
-          const fullResList = Array.from(
+          const cloudList = Array.from(
             new Set(
               [
                 ...(cloud?.primaryImage ? [cloud.primaryImage] : []),
                 ...(Array.isArray(cloud?.images) ? cloud.images : []),
-                ...(idbPrimary ? [idbPrimary] : []),
-                ...(Array.isArray(idbImgs) ? idbImgs : []),
               ].filter(Boolean)
             )
           );
-          const nonThumbInitial = fullResList.length > 0 && thumbSrc
-            ? dedupedInitial.filter((img) => img !== thumbSrc)
-            : dedupedInitial;
-          const merged = Array.from(new Set([...fullResList, ...nonThumbInitial].filter(Boolean)));
-          if (merged.length > 0) {
-            setProductImages(merged);
+          const idbGallery = Array.isArray(idbImgs) ? idbImgs.filter(Boolean) : [];
+          const idbList = Array.from(
+            new Set(
+              (idbGallery.length > 0 ? idbGallery : (idbPrimary ? [idbPrimary] : [])).filter(Boolean)
+            )
+          );
+          const nonThumbInitial = dedupedInitial.filter((img) => img && img !== thumbSrc);
+          const pendingLocal = isProductPendingCloudSync(targetId);
+
+          // Cloud stores re-compressed (1080px / Storage URL) copies while IndexedDB stores original (1600px) copies.
+          // Pick one canonical source instead of merging both (which would duplicate every photo).
+          let resolvedList: string[] = [];
+          if (pendingLocal && idbList.length > 0) {
+            resolvedList = idbList;
+          } else if (cloudList.length > 0 && idbList.length > cloudList.length) {
+            resolvedList = idbList;
+          } else if (cloudList.length > 0) {
+            resolvedList = cloudList;
+          } else if (idbList.length > 0) {
+            resolvedList = idbList;
+          } else if (nonThumbInitial.length > 0) {
+            resolvedList = nonThumbInitial;
+          } else if (dedupedInitial.length > 0) {
+            resolvedList = dedupedInitial;
+          }
+
+          if (resolvedList.length > 0) {
+            const visualClean = await dedupeImagesVisual(resolvedList);
+            if (!cancelled && !userEditedImagesRef.current) {
+              setProductImages(visualClean.length > 0 ? visualClean : resolvedList);
+            }
           } else if (thumbSrc) {
             setProductImages([thumbSrc]);
           }
@@ -839,22 +867,34 @@ export function NewProductModal({
     }));
   };
 
-  // Multiple image file handling
-  const handleMultipleImageFiles = async (files: FileList | null) => {
+  // Multiple image file handling (supports unlimited product photos without duplicates)
+  const handleMultipleImageFiles = async (files: FileList | null, inputEl?: HTMLInputElement | null) => {
     if (!files || files.length === 0) return;
     try {
+      const seenFiles = new Set<string>();
       const newImages: string[] = [];
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
+        const fileKey = `${file.name}_${file.size}_${file.lastModified}`;
+        if (seenFiles.has(fileKey)) continue;
+        seenFiles.add(fileKey);
         const dataUrl = await compressImageFile(file);
-        if (dataUrl) newImages.push(dataUrl);
+        if (dataUrl && !newImages.includes(dataUrl)) {
+          newImages.push(dataUrl);
+        }
       }
       if (newImages.length > 0) {
+        const currentClean = productImagesRef.current.filter(
+          (img): img is string => typeof img === 'string' && img.trim().length > 0
+        );
+        const dedupedCombined = await dedupeImagesVisual([...currentClean, ...newImages]);
         userEditedImagesRef.current = true;
-        setProductImages(prev => [...prev, ...newImages]);
+        setProductImages(dedupedCombined);
       }
     } catch (err) {
       console.error("Error processing product images", err);
+    } finally {
+      if (inputEl) inputEl.value = '';
     }
   };
 
@@ -1903,16 +1943,21 @@ export function NewProductModal({
                   </div>
                 </div>
 
-                {/* 3. PRODUCT IMAGES SECTION (5 Studio Angles) */}
+                {/* 3. PRODUCT IMAGES SECTION (Studio Angles + Unlimited Gallery Photos) */}
                 <div className="border-t border-slate-200 pt-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
                     <div>
                       <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                         <Camera className="w-4 h-4 text-indigo-600" />
-                        5 Product Angles (Shown in Left Corner on Product Page)
+                        <span>Product Angles &amp; Gallery Photos</span>
+                        {productImages.filter(Boolean).length > 0 && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {productImages.filter(Boolean).length} Photos
+                          </span>
+                        )}
                       </h4>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Upload up to 5 angles of your product (Front, Side, 3/4 View, Back, Detail). These thumbnails appear in the left corner strip on the product page.
+                        Upload the 5 studio angles plus any additional lifestyle or detail photos. All uploaded photos appear in the product page gallery.
                       </p>
                     </div>
 
@@ -1938,8 +1983,32 @@ export function NewProductModal({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Upload All 5 Angles</span>
+                        <span>Upload Multiple Photos</span>
                       </button>
+
+                      {/* Hidden single-slot replacement input (supports both 0..4 slots and extra 5+ photos) */}
+                      <input
+                        type="file"
+                        ref={specificSlotInputRef}
+                        className="hidden"
+                        accept="image/*"
+                        onChange={async (e) => {
+                          const inputEl = e.target;
+                          if (inputEl.files && inputEl.files[0]) {
+                            const dataUrl = await compressImageFile(inputEl.files[0]);
+                            if (dataUrl) {
+                              const idx = targetSlotRef.current;
+                              userEditedImagesRef.current = true;
+                              setProductImages(prev => {
+                                const copy = [...prev];
+                                copy[idx] = dataUrl;
+                                return copy;
+                              });
+                            }
+                          }
+                          inputEl.value = '';
+                        }}
+                      />
 
                       {/* Hidden multi-file input */}
                       <input 
@@ -1948,7 +2017,7 @@ export function NewProductModal({
                         className="hidden" 
                         multiple
                         accept="image/*"
-                        onChange={(e) => handleMultipleImageFiles(e.target.files)}
+                        onChange={(e) => handleMultipleImageFiles(e.target.files, e.target)}
                       />
 
                       {/* Hidden native camera capture input fallback */}
@@ -1958,7 +2027,7 @@ export function NewProductModal({
                         className="hidden"
                         accept="image/*"
                         capture="environment"
-                        onChange={(e) => handleMultipleImageFiles(e.target.files)}
+                        onChange={(e) => handleMultipleImageFiles(e.target.files, e.target)}
                       />
                     </div>
                   </div>
@@ -2036,31 +2105,12 @@ export function NewProductModal({
                     )}
                   </AnimatePresence>
 
-                  {/* 5 Dedicated Angle Upload Slots */}
+                  {/* 5 Dedicated Angle Upload Slots + All Additional Gallery Photos */}
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 mb-3">
                     {PRODUCT_ANGLE_SLOTS.map((slot) => {
                       const existingImage = productImages[slot.index];
                       return (
                         <div key={slot.index} className="flex flex-col">
-                          <input 
-                            type="file"
-                            id={`angle-slot-input-${slot.index}`}
-                            className="hidden"
-                            accept="image/*"
-                            onChange={async (e) => {
-                              if (e.target.files && e.target.files[0]) {
-                                const dataUrl = await compressImageFile(e.target.files[0]);
-                                if (dataUrl) {
-                                  userEditedImagesRef.current = true;
-                                  setProductImages(prev => {
-                                    const copy = [...prev];
-                                    copy[slot.index] = dataUrl;
-                                    return copy;
-                                  });
-                                }
-                              }
-                            }}
-                          />
                           {existingImage ? (
                             <div className="relative group rounded-xl border border-indigo-200 bg-white overflow-hidden shadow-2xs aspect-square flex flex-col items-center justify-center p-2">
                               <img 
@@ -2072,12 +2122,21 @@ export function NewProductModal({
                                 {slot.tag}
                               </span>
 
-                              <div className="absolute inset-0 bg-slate-900/80 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5 p-2 text-white z-10">
+                              <div className="absolute inset-0 bg-slate-900/80 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 p-2 text-white z-10">
+                                {slot.index > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrimaryProductImage(slot.index)}
+                                    className="px-2 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded text-[10px] font-bold w-full cursor-pointer"
+                                  >
+                                    Set Cover
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    const el = document.getElementById(`angle-slot-input-${slot.index}`);
-                                    if (el) (el as HTMLInputElement).click();
+                                    targetSlotRef.current = slot.index;
+                                    specificSlotInputRef.current?.click();
                                   }}
                                   className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 rounded text-[10px] font-bold w-full cursor-pointer"
                                 >
@@ -2096,8 +2155,8 @@ export function NewProductModal({
                             <button
                               type="button"
                               onClick={() => {
-                                const el = document.getElementById(`angle-slot-input-${slot.index}`);
-                                if (el) (el as HTMLInputElement).click();
+                                targetSlotRef.current = slot.index;
+                                specificSlotInputRef.current?.click();
                               }}
                               className="rounded-xl border-2 border-dashed border-slate-200 hover:border-indigo-500 hover:bg-indigo-50/30 bg-slate-50/60 aspect-square flex flex-col items-center justify-center p-2 text-center transition-all cursor-pointer group"
                             >
@@ -2111,10 +2170,132 @@ export function NewProductModal({
                         </div>
                       );
                     })}
+
+                    {/* Render all additional photos beyond the first 5 slots */}
+                    {productImages
+                      .map((src, idx) => ({ src, idx }))
+                      .filter((item) => item.idx >= PRODUCT_ANGLE_SLOTS.length && Boolean(item.src))
+                      .map(({ src, idx }) => (
+                        <div key={`extra-photo-${idx}`} className="flex flex-col">
+                          <div className="relative group rounded-xl border border-indigo-200 bg-white overflow-hidden shadow-2xs aspect-square flex flex-col items-center justify-center p-2">
+                            <img
+                              src={src}
+                              alt={`Product photo ${idx + 1}`}
+                              className="w-full h-full object-contain mix-blend-multiply"
+                            />
+                            <span className="absolute top-1 left-1 bg-slate-700 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow-xs">
+                              Photo {idx + 1}
+                            </span>
+
+                            <div className="absolute inset-0 bg-slate-900/80 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 p-2 text-white z-10">
+                              <button
+                                type="button"
+                                onClick={() => setPrimaryProductImage(idx)}
+                                className="px-2 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded text-[10px] font-bold w-full cursor-pointer"
+                              >
+                                Set Cover
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  targetSlotRef.current = idx;
+                                  specificSlotInputRef.current?.click();
+                                }}
+                                className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 rounded text-[10px] font-bold w-full cursor-pointer"
+                              >
+                                Change
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeProductImage(idx)}
+                                className="px-2 py-1 bg-rose-600 hover:bg-rose-700 rounded text-[10px] font-bold w-full cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+
+                    {/* Inline button to keep adding more photos once the 5 studio slots are filled */}
+                    {productImages.filter(Boolean).length >= PRODUCT_ANGLE_SLOTS.length && (
+                      <button
+                        type="button"
+                        onClick={() => imageInputRef.current?.click()}
+                        className="rounded-xl border-2 border-dashed border-indigo-200 hover:border-indigo-500 hover:bg-indigo-50/40 bg-indigo-50/20 aspect-square flex flex-col items-center justify-center p-2 text-center transition-all cursor-pointer group"
+                      >
+                        <div className="w-7 h-7 rounded-full bg-white border border-indigo-200 flex items-center justify-center mb-1 text-indigo-500 group-hover:text-indigo-700 group-hover:border-indigo-400">
+                          <Plus className="w-3.5 h-3.5" />
+                        </div>
+                        <span className="text-[10px] font-bold text-indigo-700">Add More</span>
+                        <span className="text-[9px] text-slate-500 mt-0.5 leading-tight">Multiple photos</span>
+                      </button>
+                    )}
                   </div>
 
+                  {/* Variant & Auto Lifestyle Photos that also appear in the Storefront Product Gallery Strip */}
+                  {(() => {
+                    const nameLower = (formData.productName || initialData?.name || '').toLowerCase();
+                    const hasFeaturedManSitting =
+                      nameLower.includes('rtex') &&
+                      nameLower.includes('executive') &&
+                      nameLower.includes('table') &&
+                      nameLower.includes('metal') &&
+                      !productImages.includes(vertexTableManSittingImg);
+                    const variantPhotos = variants.filter((v) => Boolean(v?.imageData));
+                    const totalExtra = (hasFeaturedManSitting ? 1 : 0) + variantPhotos.length;
+                    if (totalExtra === 0) return null;
+
+                    return (
+                      <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            Variant &amp; Lifestyle Photos Also Shown on Product Page ({totalExtra})
+                          </span>
+                          <span className="text-[10px] text-slate-500">
+                            Edit option photos in the variants section below
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {hasFeaturedManSitting && (
+                            <div className="relative w-14 h-14 rounded-lg border border-indigo-200 bg-white overflow-hidden p-0.5 shrink-0" title="Featured 2nd Lifestyle View (Man Sitting)">
+                              <img src={vertexTableManSittingImg} alt="Lifestyle view" className="w-full h-full object-cover rounded" />
+                              <span className="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[8px] font-bold px-1 py-0.5 truncate text-center">
+                                View #2
+                              </span>
+                            </div>
+                          )}
+                          {variantPhotos.map((v) => (
+                            <div
+                              key={`gal-var-${v.id}`}
+                              className="relative group w-14 h-14 rounded-lg border border-slate-200 bg-white overflow-hidden p-0.5 shrink-0"
+                              title={v.sideStorage || v.color || v.size || v.electricOption || v.name}
+                            >
+                              <img
+                                src={v.imageData}
+                                alt={v.name}
+                                className="w-full h-full object-contain"
+                              />
+                              <span className="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[8px] font-semibold px-1 py-0.5 truncate text-center">
+                                {v.color || v.sideStorage || v.size || v.electricOption || v.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveVariantImage(v.id)}
+                                title="Remove this variant photo"
+                                className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <p className="text-[11px] text-slate-500 font-medium">
-                    Tip: Uploading all 5 angles displays a full left-corner gallery when users open your product page.
+                    Tip: All uploaded photos ({productImages.filter(Boolean).length}) appear in the left-corner gallery on the product page and slide when customers hover on the product card.
                   </p>
                 </div>
 
@@ -2888,8 +3069,10 @@ export function NewProductModal({
             {/* Footer Buttons */}
             <div className="px-6 py-4 border-t border-slate-100 bg-slate-50 flex items-center justify-between rounded-b-2xl">
               <span className="text-xs text-slate-500 font-medium hidden sm:inline">
-                {productImages.length > 0 ? `${productImages.length} image(s) attached` : 'No images attached yet'}
-                {productImages.length >= 5 ? ' • 5 Studio Angles Active' : ''}
+                {(() => {
+                  const count = productImages.filter(Boolean).length;
+                  return count > 0 ? `${count} image(s) attached` : 'No images attached yet';
+                })()}
               </span>
               <div className="flex items-center gap-3 ml-auto">
                 <button 

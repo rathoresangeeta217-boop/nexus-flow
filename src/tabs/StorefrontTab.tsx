@@ -11,7 +11,7 @@ import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getProductImages, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
 import { enhanceProductImageHD } from '../lib/imageEnhancer';
-import { computeImageFingerprint } from '../lib/imageHash';
+import { computeImageFingerprint, dedupeImagesVisual } from '../lib/imageHash';
 import fa701d32hHdImg from '../assets/images/executive_table_fa701d32h_hd_1796904083971.jpg';
 import vertexTableManSittingImg from '../assets/images/vertex_table_man_sitting_1797508851105.jpg';
 import { ProductColorThumb } from '../components/ProductColorThumb';
@@ -192,6 +192,7 @@ export function StorefrontTab({
   const [lastImageVariantId, setLastImageVariantId] = useState<string | null>(null);
   const [activeImageSrc, setActiveImageSrc] = useState<string | null>(null);
   const [selectedProductCloudMedia, setSelectedProductCloudMedia] = useState<LoadedProductMedia | null>(null);
+  const [detailGalleryDropSet, setDetailGalleryDropSet] = useState<Set<string>>(new Set());
   const [currentWorkstationSetup, setCurrentWorkstationSetup] = useState<any>(null);
   const [visualizerView, setVisualizerView] = useState<'3d' | 'photo'>('photo');
   const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
@@ -1109,6 +1110,73 @@ export function StorefrontTab({
     };
   }, [selectedProduct]);
 
+  // Visually deduplicate product detail gallery angles (catches uploaded Man Sitting vs featuredHoverImg,
+  // variant re-uploads, or Cloud vs local copy resolution differences).
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedProduct) {
+      setDetailGalleryDropSet(new Set());
+      return;
+    }
+    const rawCandidates: string[] = [];
+    const restoredHd = resolveRestoredHdImage(
+      selectedProduct.name,
+      selectedProduct.specification || selectedProduct.details?.specification
+    );
+    if (restoredHd) rawCandidates.push(restoredHd);
+    const hasCloudPrimary = Boolean(selectedProductCloudMedia?.primaryImage);
+    const cloudGallery = Array.isArray(selectedProductCloudMedia?.images)
+      ? selectedProductCloudMedia.images.filter(Boolean)
+      : [];
+    const hasCloudGallery = hasCloudPrimary || cloudGallery.length > 0;
+    if (selectedProductCloudMedia?.primaryImage && !restoredHd) {
+      rawCandidates.push(selectedProductCloudMedia.primaryImage);
+    }
+    if (cloudGallery.length > 0) rawCandidates.push(...cloudGallery);
+    if (!hasCloudGallery) {
+      if (!restoredHd && selectedProduct.productImageData && selectedProduct.productImageData !== selectedProduct.thumbnailData) {
+        rawCandidates.push(selectedProduct.productImageData);
+      }
+      if (selectedProduct.details?.productImageData) rawCandidates.push(selectedProduct.details.productImageData);
+      if (Array.isArray(selectedProduct.images)) {
+        selectedProduct.images.forEach((img) => {
+          if (img && img !== selectedProduct.thumbnailData) rawCandidates.push(img);
+        });
+      }
+      if (Array.isArray(selectedProduct.details?.images)) rawCandidates.push(...selectedProduct.details.images);
+    }
+    if (Array.isArray(selectedProduct.variants)) {
+      const isSimple = resolveProductTableStyles(selectedProduct).includes('Simple');
+      selectedProduct.variants.forEach((v) => {
+        if (isSimple && (v.variantType === 'side_storage' || Boolean(v.sideStorage))) return;
+        const vImg = v.imageData || selectedProductCloudMedia?.variantImages?.[v.id];
+        if (vImg && !rawCandidates.includes(vImg)) rawCandidates.push(vImg);
+      });
+    }
+    const uniqueRaw = Array.from(new Set(rawCandidates.filter(Boolean)));
+    const featuredHoverImg = resolveFeaturedHoverImage(selectedProduct.name);
+    if (featuredHoverImg && !uniqueRaw.includes(featuredHoverImg)) {
+      if (uniqueRaw.length >= 1) {
+        uniqueRaw.splice(1, 0, featuredHoverImg);
+      } else {
+        uniqueRaw.push(featuredHoverImg);
+      }
+    }
+    if (uniqueRaw.length <= 1) {
+      setDetailGalleryDropSet(new Set());
+      return;
+    }
+    void dedupeImagesVisual(uniqueRaw).then((kept) => {
+      if (cancelled) return;
+      const keptSet = new Set(kept);
+      const drops = new Set(uniqueRaw.filter((u) => !keptSet.has(u)));
+      setDetailGalleryDropSet(drops);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProduct, selectedProductCloudMedia]);
+
   const activateVariantImage = async (variant: ProductVariant) => {
     setSelectedVariantId(variant.id);
     setLastSelectedVariantId(variant.id);
@@ -1969,24 +2037,31 @@ export function StorefrontTab({
                         );
                         if (restoredHd) angleImages.push(restoredHd);
                         const hasCloudPrimary = Boolean(selectedProductCloudMedia?.primaryImage);
+                        const cloudGallery = Array.isArray(selectedProductCloudMedia?.images)
+                          ? selectedProductCloudMedia.images.filter(Boolean)
+                          : [];
+                        const hasCloudGallery = hasCloudPrimary || cloudGallery.length > 0;
                         if (selectedProductCloudMedia?.primaryImage && !restoredHd) angleImages.push(selectedProductCloudMedia.primaryImage);
-                        if (
-                          !restoredHd &&
-                          selectedProduct.productImageData &&
-                          (!hasCloudPrimary || selectedProduct.productImageData !== selectedProduct.thumbnailData)
-                        ) {
-                          angleImages.push(selectedProduct.productImageData);
+                        if (cloudGallery.length > 0) angleImages.push(...cloudGallery);
+
+                        if (!hasCloudGallery) {
+                          if (
+                            !restoredHd &&
+                            selectedProduct.productImageData &&
+                            selectedProduct.productImageData !== selectedProduct.thumbnailData
+                          ) {
+                            angleImages.push(selectedProduct.productImageData);
+                          }
+                          if (selectedProduct.details?.productImageData) angleImages.push(selectedProduct.details.productImageData);
+                          if (Array.isArray(selectedProduct.images)) {
+                            selectedProduct.images.forEach(img => {
+                              if (img && img !== selectedProduct.thumbnailData) {
+                                angleImages.push(img);
+                              }
+                            });
+                          }
+                          if (Array.isArray(selectedProduct.details?.images)) angleImages.push(...selectedProduct.details.images);
                         }
-                        if (selectedProduct.details?.productImageData) angleImages.push(selectedProduct.details.productImageData);
-                        if (Array.isArray(selectedProductCloudMedia?.images)) angleImages.push(...selectedProductCloudMedia.images);
-                        if (Array.isArray(selectedProduct.images)) {
-                          selectedProduct.images.forEach(img => {
-                            if (img && (!hasCloudPrimary || img !== selectedProduct.thumbnailData)) {
-                              angleImages.push(img);
-                            }
-                          });
-                        }
-                        if (Array.isArray(selectedProduct.details?.images)) angleImages.push(...selectedProduct.details.images);
                         if (Array.isArray(selectedProduct.variants)) {
                           selectedProduct.variants.forEach(v => {
                             if (isSimpleTableStyle && (v.variantType === 'side_storage' || Boolean(v.sideStorage))) {
@@ -2001,15 +2076,16 @@ export function StorefrontTab({
                         if (angleImages.length === 0 && selectedProduct.thumbnailData) {
                           angleImages.push(selectedProduct.thumbnailData);
                         }
-                        const uniqueAngles = Array.from(new Set(angleImages.filter(Boolean)));
+                        const rawUniqueAngles = Array.from(new Set(angleImages.filter(Boolean)));
                         const featuredHoverImg = resolveFeaturedHoverImage(selectedProduct.name);
-                        if (featuredHoverImg && !uniqueAngles.includes(featuredHoverImg)) {
-                          if (uniqueAngles.length >= 1) {
-                            uniqueAngles.splice(1, 0, featuredHoverImg);
+                        if (featuredHoverImg && !rawUniqueAngles.includes(featuredHoverImg)) {
+                          if (rawUniqueAngles.length >= 1) {
+                            rawUniqueAngles.splice(1, 0, featuredHoverImg);
                           } else {
-                            uniqueAngles.push(featuredHoverImg);
+                            rawUniqueAngles.push(featuredHoverImg);
                           }
                         }
+                        const uniqueAngles = rawUniqueAngles.filter((u) => !detailGalleryDropSet.has(u));
                         const currentImgIdx = uniqueAngles.indexOf(activeImageSrc || '');
 
                         const handlePrevImg = () => {
@@ -4300,18 +4376,46 @@ function StorefrontProductCardImageSlider({
 
     const loadExtra = async () => {
       try {
-        const [localPrimary, localGallery] = await Promise.all([
+        const [localPrimary, localGallery, cloud] = await Promise.all([
           inlineSlides.length === 0 ? getProductFile(targetId).catch(() => undefined) : Promise.resolve(undefined),
           getProductImages(targetId).catch(() => [] as string[]),
+          loadProductMediaFromFirestore(targetId).catch(() => ({ images: [], spin360Images: [], variantImages: {} } as LoadedProductMedia)),
         ]);
-        appendUnique([localPrimary, ...(Array.isArray(localGallery) ? localGallery : [])]);
-      } catch {}
-
-      try {
-        const cloud = await loadProductMediaFromFirestore(targetId);
         if (activeLookupRef.current !== targetId) return;
-        const variantUrls = cloud.variantImages ? Object.values(cloud.variantImages) : [];
-        appendUnique([cloud.primaryImage, ...cloud.images, ...variantUrls]);
+
+        const idbList = Array.from(
+          new Set(
+            (Array.isArray(localGallery) && localGallery.length > 0
+              ? localGallery
+              : localPrimary
+              ? [localPrimary]
+              : []
+            ).filter(Boolean)
+          )
+        );
+        const cloudGallery = Array.from(
+          new Set(
+            [
+              ...(cloud?.primaryImage ? [cloud.primaryImage] : []),
+              ...(Array.isArray(cloud?.images) ? cloud.images : []),
+            ].filter(Boolean)
+          )
+        );
+        const variantUrls = cloud?.variantImages ? Object.values(cloud.variantImages).filter(Boolean) : [];
+        const pendingLocal = isProductPendingCloudSync(targetId);
+
+        let canonicalGallery: string[] = [];
+        if (pendingLocal && idbList.length > 0) {
+          canonicalGallery = idbList;
+        } else if (cloudGallery.length > 0 && idbList.length > cloudGallery.length) {
+          canonicalGallery = idbList;
+        } else if (cloudGallery.length > 0) {
+          canonicalGallery = cloudGallery;
+        } else {
+          canonicalGallery = idbList;
+        }
+
+        appendUnique([...canonicalGallery, ...variantUrls]);
       } catch {}
     };
 
@@ -4320,12 +4424,15 @@ function StorefrontProductCardImageSlider({
 
   const featuredHoverImg = resolveFeaturedHoverImage(product.name);
 
-  const slides = React.useMemo(() => {
+  const rawSlides = React.useMemo(() => {
     const merged: string[] = [];
+    const hasFullRes = extraSlides.length > 0 || inlineSlides.some((u) => u && u !== product.thumbnailData);
     for (const u of [...inlineSlides, ...extraSlides]) {
-      if (u && !failedUrls.includes(u) && !merged.includes(u)) {
-        merged.push(u);
+      if (!u || failedUrls.includes(u) || merged.includes(u)) continue;
+      if (hasFullRes && u === product.thumbnailData && (extraSlides.length > 0 || inlineSlides.length > 1)) {
+        continue;
       }
+      merged.push(u);
     }
     if (featuredHoverImg && !failedUrls.includes(featuredHoverImg)) {
       const existingIdx = merged.indexOf(featuredHoverImg);
@@ -4337,7 +4444,25 @@ function StorefrontProductCardImageSlider({
       }
     }
     return merged;
-  }, [inlineSlides, extraSlides, failedUrls, featuredHoverImg]);
+  }, [inlineSlides, extraSlides, failedUrls, featuredHoverImg, product.thumbnailData]);
+
+  const [dedupedSlides, setDedupedSlides] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (rawSlides.length <= 1) {
+      setDedupedSlides(null);
+      return;
+    }
+    void dedupeImagesVisual(rawSlides).then((cleaned) => {
+      if (!cancelled) setDedupedSlides(cleaned);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSlides]);
+
+  const slides = dedupedSlides && dedupedSlides.length > 0 ? dedupedSlides : rawSlides;
 
   useEffect(() => {
     if (!isHovered || slides.length < 2) {

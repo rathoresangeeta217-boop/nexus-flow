@@ -1254,7 +1254,7 @@ async function syncProductMediaToFirestore(
       v => v?.imageData && v.variantType !== 'side_storage'
     )?.imageData;
     const firstVariantImg = firstNonStorageVariantImg || (payload.variants || []).find(v => v?.imageData)?.imageData;
-    const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
+    const gallery = Array.from(new Set((payload.images || []).filter(Boolean))).slice(0, 40);
     const primaryCandidate = payload.primaryImage || gallery[0] || firstVariantImg;
 
     let storedPrimaryUrl: string | undefined;
@@ -1333,7 +1333,7 @@ async function syncProductMediaToFirestore(
       }
     }
 
-    const spin = (payload.spin360Images || []).filter(Boolean).slice(0, 24);
+    const spin = Array.from(new Set((payload.spin360Images || []).filter(Boolean))).slice(0, 24);
     for (let idx = 0; idx < spin.length; idx++) {
       const safeSpin = await ensureFirestoreSafeDataUrl(spin[idx], 720, 0.7);
       if (safeSpin) {
@@ -1400,8 +1400,8 @@ async function syncProductMediaToFirestore(
       variantImages: existingCached?.variantImages || {},
     });
   } else {
-    const gallery = (payload.images || []).filter(Boolean).slice(0, 12);
-    const spin = (payload.spin360Images || []).filter(Boolean).slice(0, 24);
+    const gallery = Array.from(new Set((payload.images || []).filter(Boolean))).slice(0, 40);
+    const spin = Array.from(new Set((payload.spin360Images || []).filter(Boolean))).slice(0, 24);
     const primaryCandidate = payload.primaryImage || gallery[0] || existingCached?.primaryImage;
     const variantMap: Record<string, string> = { ...(existingCached?.variantImages || {}) };
     for (const v of payload.variants || []) {
