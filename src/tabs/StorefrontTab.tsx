@@ -4302,27 +4302,34 @@ function StorefrontProductCardImageSlider({
     product.specification || product.details?.specification
   );
 
-  const inlineSlides = React.useMemo(() => {
-    const list: string[] = [];
-    const add = (src?: string | null) => {
+  const { inlineGallerySlides, inlineVariantSlides } = React.useMemo(() => {
+    const gallery: string[] = [];
+    const variantImgs: string[] = [];
+    const addTo = (arr: string[], src?: string | null) => {
       if (typeof src !== 'string') return;
       const trimmed = src.trim();
-      if (!trimmed || list.includes(trimmed)) return;
-      list.push(trimmed);
+      if (!trimmed || arr.includes(trimmed)) return;
+      arr.push(trimmed);
     };
-    if (restoredHd) add(restoredHd);
-    add(product.productImageData);
-    add(product.details?.productImageData);
+    if (restoredHd) addTo(gallery, restoredHd);
+    addTo(gallery, product.productImageData);
+    addTo(gallery, product.details?.productImageData);
     if (Array.isArray(product.images)) {
-      for (const img of product.images) add(img);
+      for (const img of product.images) addTo(gallery, img);
     }
-    add(product.thumbnailData);
+    addTo(gallery, product.thumbnailData);
+
     if (Array.isArray(product.variants)) {
       for (const v of product.variants) {
-        if (v?.imageData) add(v.imageData);
+        if (!v?.imageData) continue;
+        // Never use standalone side/return storage cabinet photos as product card cover or hover slides
+        if (v.variantType === 'side_storage' || Boolean(v.sideStorage)) continue;
+        if (!gallery.includes(v.imageData)) {
+          addTo(variantImgs, v.imageData);
+        }
       }
     }
-    return list;
+    return { inlineGallerySlides: gallery, inlineVariantSlides: variantImgs };
   }, [
     restoredHd,
     product.productImageData,
@@ -4332,7 +4339,8 @@ function StorefrontProductCardImageSlider({
     product.variants,
   ]);
 
-  const [extraSlides, setExtraSlides] = useState<string[]>([]);
+  const [extraGallerySlides, setExtraGallerySlides] = useState<string[]>([]);
+  const [extraVariantSlides, setExtraVariantSlides] = useState<string[]>([]);
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const hasFetchedExtraRef = React.useRef(false);
@@ -4341,7 +4349,8 @@ function StorefrontProductCardImageSlider({
   useEffect(() => {
     activeLookupRef.current = lookupId;
     hasFetchedExtraRef.current = false;
-    setExtraSlides([]);
+    setExtraGallerySlides([]);
+    setExtraVariantSlides([]);
     setFailedUrls([]);
     setActiveIndex(0);
     return () => {
@@ -4355,13 +4364,16 @@ function StorefrontProductCardImageSlider({
     hasFetchedExtraRef.current = true;
     const targetId = lookupId;
 
-    const appendUnique = (urls: Array<string | undefined | null>) => {
+    const appendUniqueTo = (
+      setter: React.Dispatch<React.SetStateAction<string[]>>,
+      urls: Array<string | undefined | null>
+    ) => {
       if (activeLookupRef.current !== targetId) return;
       const clean = urls
         .map((u) => (typeof u === 'string' ? u.trim() : ''))
         .filter(Boolean);
       if (clean.length === 0) return;
-      setExtraSlides((prev) => {
+      setter((prev) => {
         const next = [...prev];
         let changed = false;
         for (const u of clean) {
@@ -4377,7 +4389,7 @@ function StorefrontProductCardImageSlider({
     const loadExtra = async () => {
       try {
         const [localPrimary, localGallery, cloud] = await Promise.all([
-          inlineSlides.length === 0 ? getProductFile(targetId).catch(() => undefined) : Promise.resolve(undefined),
+          inlineGallerySlides.length === 0 ? getProductFile(targetId).catch(() => undefined) : Promise.resolve(undefined),
           getProductImages(targetId).catch(() => [] as string[]),
           loadProductMediaFromFirestore(targetId).catch(() => ({ images: [], spin360Images: [], variantImages: {} } as LoadedProductMedia)),
         ]);
@@ -4401,7 +4413,16 @@ function StorefrontProductCardImageSlider({
             ].filter(Boolean)
           )
         );
-        const variantUrls = cloud?.variantImages ? Object.values(cloud.variantImages).filter(Boolean) : [];
+        const sideStorageVariantIds = new Set(
+          (product.variants || [])
+            .filter((v) => v && (v.variantType === 'side_storage' || Boolean(v.sideStorage)))
+            .map((v) => v.id)
+        );
+        const variantUrls = cloud?.variantImages
+          ? Object.entries(cloud.variantImages)
+              .filter(([vid, url]) => Boolean(url) && !sideStorageVariantIds.has(vid))
+              .map(([, url]) => url)
+          : [];
         const pendingLocal = isProductPendingCloudSync(targetId);
 
         let canonicalGallery: string[] = [];
@@ -4415,23 +4436,36 @@ function StorefrontProductCardImageSlider({
           canonicalGallery = idbList;
         }
 
-        appendUnique([...canonicalGallery, ...variantUrls]);
+        appendUniqueTo(setExtraGallerySlides, canonicalGallery);
+        appendUniqueTo(setExtraVariantSlides, variantUrls);
       } catch {}
     };
 
     void loadExtra();
-  }, [isHovered, lookupId, inlineSlides.length]);
+  }, [isHovered, lookupId, inlineGallerySlides.length, product.variants]);
 
   const featuredHoverImg = resolveFeaturedHoverImage(product.name);
 
   const rawSlides = React.useMemo(() => {
     const merged: string[] = [];
-    const hasFullRes = extraSlides.length > 0 || inlineSlides.some((u) => u && u !== product.thumbnailData);
-    for (const u of [...inlineSlides, ...extraSlides]) {
+    // Order: full-res gallery first (restoredHd -> extraGallerySlides -> inlineGallerySlides), then non-storage variant photos.
+    // Drop the compact 320px thumbnailData only once full-res gallery images exist.
+    const hasFullResGallery =
+      extraGallerySlides.length > 0 ||
+      inlineGallerySlides.some((u) => Boolean(u) && u !== product.thumbnailData);
+
+    const orderedCandidates = hasFullResGallery
+      ? [
+          ...(restoredHd ? [restoredHd] : []),
+          ...extraGallerySlides,
+          ...inlineGallerySlides.filter((u) => u !== product.thumbnailData),
+          ...extraVariantSlides,
+          ...inlineVariantSlides,
+        ]
+      : [...inlineGallerySlides, ...extraVariantSlides, ...inlineVariantSlides];
+
+    for (const u of orderedCandidates) {
       if (!u || failedUrls.includes(u) || merged.includes(u)) continue;
-      if (hasFullRes && u === product.thumbnailData && (extraSlides.length > 0 || inlineSlides.length > 1)) {
-        continue;
-      }
       merged.push(u);
     }
     if (featuredHoverImg && !failedUrls.includes(featuredHoverImg)) {
@@ -4444,7 +4478,16 @@ function StorefrontProductCardImageSlider({
       }
     }
     return merged;
-  }, [inlineSlides, extraSlides, failedUrls, featuredHoverImg, product.thumbnailData]);
+  }, [
+    inlineGallerySlides,
+    inlineVariantSlides,
+    extraGallerySlides,
+    extraVariantSlides,
+    failedUrls,
+    featuredHoverImg,
+    restoredHd,
+    product.thumbnailData,
+  ]);
 
   const [dedupedSlides, setDedupedSlides] = useState<string[] | null>(null);
 
