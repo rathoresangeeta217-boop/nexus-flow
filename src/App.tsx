@@ -333,48 +333,94 @@ export default function App() {
             onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
           />
         )}
-        <main className={`flex-1 overflow-y-auto ${currentTab === 'Storefront' ? 'p-0 pb-12' : 'p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8'} custom-scrollbar`}>
-          <div className={`${currentTab === 'Storefront' ? 'w-full' : 'max-w-[1600px] mx-auto'} min-h-full`}>
-            {currentTab === 'Orders' && (profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <OrdersTab searchQuery={searchQuery} />}
-            {currentTab === 'Purchase' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <PurchaseTab searchQuery={searchQuery} />}
-            {currentTab === 'Inventory' && <InventoryTab searchQuery={searchQuery} />}
-            {currentTab === 'Products' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductsTab searchQuery={searchQuery} />}
-            {currentTab === 'Quotations' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <QuotationsTab searchQuery={searchQuery} setActiveTab={setActiveTab} />}
-            {currentTab === 'Showroom' && (profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && (
-              <ShowroomTab
-                searchQuery={searchQuery}
-                activeSubTab={showroomSubTab}
-                onSubTabChange={setShowroomSubTab}
-                setActiveTab={setActiveTab}
-              />
-            )}
-            {currentTab === 'Storefront' && (
-              <>
-                <StorefrontTab
-                  setActiveTab={setActiveTab}
-                  onOpenAdminLogin={handleOpenAdminLogin}
-                  onOpenAdminPanel={handleOpenAdminPanel}
-                  initialProduct={scannedProductLaunch?.product}
-                  initialProductToken={scannedProductLaunch?.token}
-                />
-                {scannedProductLaunch && (
-                  <button
-                    type="button"
-                    onClick={handleReturnToScanner}
-                    className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
-                  >
-                    <ScanLine className="w-4 h-4 text-emerald-400" />
-                    Scan Next
-                  </button>
+        <main className="flex-1 overflow-y-auto p-0 pb-12 custom-scrollbar">
+          <div className="w-full min-h-full">
+            <div className={currentTab === 'Orders' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <OrdersTab searchQuery={searchQuery} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Purchase' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <PurchaseTab searchQuery={searchQuery} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Inventory' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                <InventoryTab searchQuery={searchQuery} />
+              </div>
+            </div>
+            <div className={currentTab === 'Products' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductsTab searchQuery={searchQuery} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Quotations' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <QuotationsTab searchQuery={searchQuery} setActiveTab={setActiveTab} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Showroom' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && (
+                  <ShowroomTab
+                    searchQuery={searchQuery}
+                    activeSubTab={showroomSubTab}
+                    onSubTabChange={setShowroomSubTab}
+                    setActiveTab={setActiveTab}
+                  />
                 )}
-              </>
-            )}
-            {currentTab === 'Production' && (profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductionTab searchQuery={searchQuery} />}
-            {currentTab === 'Installation' && <InstallationTab searchQuery={searchQuery} />}
-            {currentTab === 'Dispatched' && (profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <DispatchedTab searchQuery={searchQuery} />}
-            {currentTab === 'Payments' && (profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <PaymentsTab searchQuery={searchQuery} />}
-            {currentTab === 'Analytics' && profile?.role === 'super_admin' && <AnalyticsTab />}
-            {currentTab === 'Users' as any && profile?.role === 'super_admin' && <UsersTab />}
+              </div>
+            </div>
+            <div className={currentTab === 'Storefront' ? 'block w-full min-h-full' : 'hidden'}>
+              <StorefrontTab
+                setActiveTab={setActiveTab}
+                onOpenAdminLogin={handleOpenAdminLogin}
+                onOpenAdminPanel={handleOpenAdminPanel}
+                initialProduct={scannedProductLaunch?.product}
+                initialProductToken={scannedProductLaunch?.token}
+              />
+              {scannedProductLaunch && (
+                <button
+                  type="button"
+                  onClick={handleReturnToScanner}
+                  className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
+                >
+                  <ScanLine className="w-4 h-4 text-emerald-400" />
+                  Scan Next
+                </button>
+              )}
+            </div>
+            <div className={currentTab === 'Production' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductionTab searchQuery={searchQuery} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Installation' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                <InstallationTab searchQuery={searchQuery} />
+              </div>
+            </div>
+            <div className={currentTab === 'Dispatched' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <DispatchedTab searchQuery={searchQuery} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Payments' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <PaymentsTab searchQuery={searchQuery} />}
+              </div>
+            </div>
+            <div className={currentTab === 'Analytics' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {profile?.role === 'super_admin' && <AnalyticsTab />}
+              </div>
+            </div>
+            <div className={currentTab === 'Users' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+              <div className="max-w-[1600px] mx-auto min-h-full">
+                {profile?.role === 'super_admin' && <UsersTab />}
+              </div>
+            </div>
 
             {/* Fallback if user's role does not have access to the selected tab */}
             {currentTab !== 'Storefront' && currentTab !== 'Installation' && currentTab !== 'Inventory' && (!profile || (profile.role !== 'super_admin' && profile.role !== 'admin' && profile.role !== 'sales_executive')) && (
