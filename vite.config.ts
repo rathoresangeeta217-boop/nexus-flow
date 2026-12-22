@@ -1,75 +1,151 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
-import { VitePWA } from 'vite-plugin-pwa';
+import { defineConfig, type Plugin } from 'vite';
+
+/**
+ * Rewrites named imports from `lucide-react` directly to their individual icon modules
+ * during production builds so Rollup does not parse all 1,644 icon files in the barrel entry.
+ */
+function lucideDirectImportsPlugin(): Plugin {
+  let exportMap: Map<string, string> | null = null;
+
+  const getExportMap = () => {
+    if (exportMap) return exportMap;
+    exportMap = new Map<string, string>();
+    const entryPath = path.resolve(
+      __dirname,
+      'node_modules/lucide-react/dist/esm/lucide-react.js'
+    );
+    if (!fs.existsSync(entryPath)) return exportMap;
+
+    const content = fs.readFileSync(entryPath, 'utf8');
+    const exportBlockRe = /export\s*\{([^}]+)\}\s*from\s*['"](\.\/[^'"]+)['"]/g;
+    let match: RegExpExecArray | null;
+    while ((match = exportBlockRe.exec(content)) !== null) {
+      const specifiers = match[1].split(',');
+      const relPath = match[2].slice(2); // strip leading "./"
+      const target = `lucide-react/dist/esm/${relPath}`;
+      for (const rawSpec of specifiers) {
+        const m = rawSpec.trim().match(/^default\s+as\s+([A-Za-z0-9_$]+)$/);
+        if (m) {
+          exportMap.set(m[1], target);
+        }
+      }
+    }
+    return exportMap;
+  };
+
+  return {
+    name: 'lucide-direct-imports',
+    apply: 'build',
+    transform(code, id) {
+      if (id.includes('node_modules') || !code.includes('lucide-react')) {
+        return null;
+      }
+      if (!/\.(?:[cm]?[jt]sx?)$/.test(id.split('?')[0])) {
+        return null;
+      }
+
+      const map = getExportMap();
+      if (map.size === 0) return null;
+
+      let changed = false;
+      const importRe = /import\s*\{([^}]+)\}\s*from\s*['"]lucide-react['"]\s*;?/g;
+      const rewritten = code.replace(importRe, (fullMatch, specBlock: string) => {
+        const directLines: string[] = [];
+        const remaining: string[] = [];
+
+        for (const rawSpec of specBlock.split(',')) {
+          const spec = rawSpec.trim();
+          if (!spec) continue;
+          if (spec.startsWith('type ')) {
+            remaining.push(spec);
+            continue;
+          }
+          const m = spec.match(/^([A-Za-z0-9_$]+)(?:\s+as\s+([A-Za-z0-9_$]+))?$/);
+          if (!m) {
+            remaining.push(spec);
+            continue;
+          }
+          const importedName = m[1];
+          const localName = m[2] || importedName;
+          const target = map.get(importedName);
+          if (target) {
+            directLines.push(`import ${localName} from '${target}';`);
+          } else {
+            remaining.push(spec);
+          }
+        }
+
+        if (directLines.length === 0) return fullMatch;
+        changed = true;
+        if (remaining.length > 0) {
+          directLines.push(`import { ${remaining.join(', ')} } from 'lucide-react';`);
+        }
+        return directLines.join('\n');
+      });
+
+      return changed ? { code: rewritten, map: null } : null;
+    },
+  };
+}
+
+/**
+ * Copies required public assets into `dist/` while excluding unreferenced chat screenshot uploads
+ * in `public/assets/aistudio/` so deployment artifacts remain compact and fast to upload.
+ */
+function selectivePublicCopyPlugin(): Plugin {
+  const REFERENCED_AISTUDIO_ASSETS = new Set([
+    'Modern_Oak_and_Charcoal_Storage_Cabinet_a1e2a369.png',
+    'Modern_Charcoal_Credenza_with_Open_Shelving_7f6f29ff.png',
+    'Modern_Gray_and_Wood_Office_Credenza_0742926b.png',
+  ]);
+
+  const copyRecursive = (srcDir: string, destDir: string, relBase = '') => {
+    if (!fs.existsSync(srcDir)) return;
+    fs.mkdirSync(destDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+
+      if (entry.isDirectory()) {
+        copyRecursive(srcPath, destPath, relPath);
+      } else {
+        if (
+          relPath.startsWith('assets/aistudio/') &&
+          !REFERENCED_AISTUDIO_ASSETS.has(entry.name)
+        ) {
+          continue;
+        }
+        fs.copyFileSync(srcPath, destPath);
+      }
+    }
+  };
+
+  return {
+    name: 'selective-public-copy',
+    apply: 'build',
+    closeBundle() {
+      const publicDir = path.resolve(__dirname, 'public');
+      const distDir = path.resolve(__dirname, 'dist');
+      copyRecursive(publicDir, distDir);
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
-      VitePWA({
-        registerType: 'autoUpdate',
-        injectRegister: null,
-        includeAssets: ['logo.png', 'apple-touch-icon.png', 'scanner-icon.svg'],
-        manifest: {
-          id: '/scan',
-          name: 'SRK QR Scanner',
-          short_name: 'SRK Scan',
-          description: 'Dedicated QR scanner app for SRK Modular showroom stocking and weekly availability checks.',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
-          display: 'standalone',
-          orientation: 'portrait',
-          start_url: '/scan',
-          scope: '/',
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
-        workbox: {
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          skipWaiting: true,
-          clientsClaim: true,
-          cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**'],
-          navigateFallback: null,
-          runtimeCaching: [
-            {
-              urlPattern: ({ request }) => request.mode === 'navigate',
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'pages-cache',
-                networkTimeoutSeconds: 5,
-              },
-            },
-          ],
-        },
-        devOptions: {
-          enabled: false,
-        },
-      }),
+      lucideDirectImportsPlugin(),
+      selectivePublicCopyPlugin(),
     ],
     build: {
+      copyPublicDir: false,
       reportCompressedSize: false,
       chunkSizeWarningLimit: 1500,
       rollupOptions: {
@@ -119,7 +195,7 @@ export default defineConfig(() => {
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
+      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},

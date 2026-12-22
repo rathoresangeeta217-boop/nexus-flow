@@ -2,6 +2,7 @@ import { collection, addDoc, getDocs, doc, deleteDoc, updateDoc, setDoc, onSnaps
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 import { getCachedOrders, setCachedOrders } from './ordersCache';
+import { getUserProfile } from './users';
 
 export interface OrderProduct {
   id: string;
@@ -593,7 +594,6 @@ function ensureSharedOrdersListener() {
           sharedViewerProfileUid = user.uid;
           sharedProfileResolved = false;
           try {
-            const { getUserProfile } = await import('./users');
             const timeoutPromise = new Promise<null>(resolve => setTimeout(() => resolve(null), 2500));
             sharedViewerProfile = await Promise.race([getUserProfile(user.uid), timeoutPromise]);
           } catch (err) {
