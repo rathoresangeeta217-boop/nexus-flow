@@ -1227,6 +1227,10 @@ export interface QuotationData {
   grandTotal: number;
   notes?: string;
   paymentTerms?: string;
+  /** Revision number (1 = original). Revision 2+ is printed on the PDF and in the file name. */
+  revisionNo?: number;
+  /** Already formatted revision date, e.g. "22 Dec 2026". */
+  revisionDate?: string;
 }
 
 export const generateQuotationPDF = async (quote: QuotationData) => {
@@ -1432,8 +1436,16 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   if (quote.customerAddress) pushWrapped(custLines, `Address: ${quote.customerAddress}`);
 
   const metaLines: Array<{ text: string; bold?: boolean }> = [];
+  const quoteRevisionNo = quote.revisionNo && quote.revisionNo > 1 ? Math.floor(quote.revisionNo) : 0;
   pushWrapped(metaLines, `Quotation No: ${quote.quotationNo}`, true);
-  pushWrapped(metaLines, `Date: ${quote.quotationDate}`);
+  if (quoteRevisionNo) {
+    pushWrapped(
+      metaLines,
+      `Revision: R${quoteRevisionNo}${quote.revisionDate ? `  |  Revised on ${quote.revisionDate}` : ''}`,
+      true
+    );
+  }
+  pushWrapped(metaLines, `${quoteRevisionNo ? 'Original Date' : 'Date'}: ${quote.quotationDate}`);
   pushWrapped(metaLines, `Valid Until: ${quote.validTillDate || '15 Days'}`);
   pushWrapped(
     metaLines,
@@ -2021,7 +2033,9 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   }
 
   const cleanCustomerName = (quote.customerName || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
-  const fileName = `Quotation-${quote.quotationNo}-${cleanCustomerName}.pdf`;
+  const revisionSuffix =
+    quote.revisionNo && quote.revisionNo > 1 ? `-R${Math.floor(quote.revisionNo)}` : '';
+  const fileName = `Quotation-${quote.quotationNo}${revisionSuffix}-${cleanCustomerName}.pdf`;
 
   try {
     const pdfBlob = doc.output('blob');

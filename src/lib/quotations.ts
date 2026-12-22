@@ -127,6 +127,36 @@ export interface QuotationChecklistMeta {
   updatedAt?: string;
 }
 
+/**
+ * Frozen copy of a previous version of a quotation. Every time an existing
+ * quotation is edited (rates, items, terms...), the version that was replaced
+ * is pushed into `SavedQuotation.revisions` and the quotation keeps the SAME
+ * quotation number with an incremented `revisionNo` (R1, R2, R3...).
+ */
+export interface QuotationRevisionSnapshot {
+  revisionNo: number;
+  revisionDate: string;
+  quotationDate: string;
+  validTillDate: string;
+  buyerName: string;
+  mobileNumber: string;
+  companyName?: string;
+  email?: string;
+  gstNumber?: string;
+  address?: string;
+  items: SavedQuotationItem[];
+  subtotal: number;
+  discountTotal: number;
+  gstRate: number;
+  gstAmount: number;
+  grandTotal: number;
+  paymentTerms?: string;
+  notes?: string;
+  signedByName?: string;
+  signedByEmail?: string;
+  signedAt?: string;
+}
+
 export interface SavedQuotation {
   id: string;
   docId?: string;
@@ -166,8 +196,349 @@ export interface SavedQuotation {
   convertedOrderId?: string;
   convertedOrderDocId?: string;
   convertedToOrderAt?: string;
+  /** Current revision number (1 = original quotation). */
+  revisionNo?: number;
+  /** ISO timestamp when the current revision was made. */
+  revisionDate?: string;
+  /** Older versions of this quotation, oldest first. */
+  revisions?: QuotationRevisionSnapshot[];
   createdAt: any;
   updatedAt?: any;
+}
+
+export function getQuotationRevisionNo(q?: Pick<SavedQuotation, 'revisionNo'> | null): number {
+  const n = Number(q?.revisionNo);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
+export function getQuotationRevisionDate(
+  q: Pick<SavedQuotation, 'revisionDate' | 'signedAt' | 'quotationDate'>
+): string {
+  return q.revisionDate || q.signedAt || q.quotationDate || '';
+}
+
+export function formatRevisionLabel(revisionNo: number): string {
+  return `R${revisionNo}`;
+}
+
+export function formatQuotationDisplayDate(value?: string): string {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function snapshotQuotation(q: SavedQuotation): QuotationRevisionSnapshot {
+  return {
+    revisionNo: getQuotationRevisionNo(q),
+    revisionDate: getQuotationRevisionDate(q),
+    quotationDate: q.quotationDate || '',
+    validTillDate: q.validTillDate || '',
+    buyerName: q.buyerName || '',
+    mobileNumber: q.mobileNumber || '',
+    companyName: q.companyName,
+    email: q.email,
+    gstNumber: q.gstNumber,
+    address: q.address,
+    items: (q.items || []).map((it) => ({ ...it })),
+    subtotal: Number(q.subtotal) || 0,
+    discountTotal: Number(q.discountTotal) || 0,
+    gstRate: typeof q.gstRate === 'number' ? q.gstRate : 18,
+    gstAmount: Number(q.gstAmount) || 0,
+    grandTotal: Number(q.grandTotal) || 0,
+    paymentTerms: q.paymentTerms,
+    notes: q.notes,
+    signedByName: q.signedByName,
+    signedByEmail: q.signedByEmail,
+    signedAt: q.signedAt
+  };
+}
+
+type RevisionComparable = Pick<
+  SavedQuotation,
+  | 'quotationDate'
+  | 'validTillDate'
+  | 'buyerName'
+  | 'mobileNumber'
+  | 'companyName'
+  | 'email'
+  | 'gstNumber'
+  | 'address'
+  | 'items'
+  | 'gstRate'
+  | 'grandTotal'
+  | 'paymentTerms'
+  | 'notes'
+>;
+
+const revisionFingerprint = (q: RevisionComparable): string => {
+  const s = (v?: string) => (v || '').trim();
+  const n = (v?: number) => Math.round((Number(v) || 0) * 100);
+  return JSON.stringify({
+    quotationDate: s(q.quotationDate),
+    validTillDate: s(q.validTillDate),
+    buyerName: s(q.buyerName),
+    mobileNumber: s(q.mobileNumber),
+    companyName: s(q.companyName),
+    email: s(q.email),
+    gstNumber: s(q.gstNumber),
+    address: s(q.address),
+    gstRate: n(q.gstRate),
+    grandTotal: n(q.grandTotal),
+    paymentTerms: s(q.paymentTerms),
+    notes: s(q.notes),
+    items: (q.items || []).map((it) => ({
+      productName: s(it.productName),
+      category: s(it.category),
+      variantId: s(it.variantId),
+      specs: s(it.defaultSpecs),
+      optionalSpecs: it.optionalSpecs || {},
+      remarks: s(it.remarks),
+      unitPrice: n(it.unitPrice),
+      quantity: n(it.quantity),
+      discountPct: n(it.discountPct)
+    }))
+  });
+};
+
+/** True when the edited quotation differs from the saved one in a way that deserves a new revision. */
+export function hasQuotationContentChanged(prev: RevisionComparable, next: RevisionComparable): boolean {
+  return revisionFingerprint(prev) !== revisionFingerprint(next);
+}
+
+export interface QuotationClientPrefill {
+  buyerName?: string;
+  mobileNumber?: string;
+  companyName?: string;
+  email?: string;
+  gstNumber?: string;
+  address?: string;
+}
+
+export interface ClientQuotationGroup {
+  groupKey: string;
+  displayName: string;
+  companyName?: string;
+  primaryMobile: string;
+  mobiles: string[];
+  email?: string;
+  gstNumber?: string;
+  address?: string;
+  quotations: SavedQuotation[];
+  totalValue: number;
+  revisedCount: number;
+  convertedCount: number;
+  latestDate: string;
+  latestTimestamp: number;
+}
+
+const GENERIC_CLIENT_NAMES = new Set(['na', 'n/a', 'none', 'nil', 'unknown', 'customer', 'client']);
+
+export function normalizeClientPhone(phone?: string): string {
+  const digits = (phone || '').replace(/\D+/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  if (digits.length >= 7) return digits;
+  return '';
+}
+
+export function normalizeClientText(value?: string): string {
+  const cleaned = (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (cleaned.length < 2 || GENERIC_CLIENT_NAMES.has(cleaned)) return '';
+  return cleaned;
+}
+
+function toTimestampMs(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isNaN(t) ? 0 : t;
+  }
+  if (typeof val?.toMillis === 'function') {
+    try {
+      return val.toMillis();
+    } catch {
+      return 0;
+    }
+  }
+  if (typeof val?.seconds === 'number') {
+    return val.seconds * 1000;
+  }
+  return 0;
+}
+
+function getQuotationSortTimestamp(q: SavedQuotation): number {
+  return (
+    toTimestampMs(q.updatedAt) ||
+    toTimestampMs(q.revisionDate) ||
+    toTimestampMs(q.createdAt) ||
+    toTimestampMs(q.quotationDate)
+  );
+}
+
+/**
+ * Centralizes quotations belonging to the same client (matched by normalized mobile number,
+ * customer name, company name, or quotation number) into unified client groups.
+ */
+export function groupQuotationsByClient(quotations: SavedQuotation[]): ClientQuotationGroup[] {
+  const n = quotations.length;
+  if (n === 0) return [];
+
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => {
+    let root = i;
+    while (parent[root] !== root) root = parent[root];
+    let cur = i;
+    while (parent[cur] !== root) {
+      const next = parent[cur];
+      parent[cur] = root;
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const byPhone = new Map<string, number>();
+  const byBuyer = new Map<string, number>();
+  const byCompany = new Map<string, number>();
+  const byQuoteNo = new Map<string, number>();
+
+  const linkKey = (map: Map<string, number>, key: string, idx: number) => {
+    if (!key) return;
+    const prev = map.get(key);
+    if (prev !== undefined) {
+      union(prev, idx);
+    } else {
+      map.set(key, idx);
+    }
+  };
+
+  quotations.forEach((q, idx) => {
+    linkKey(byPhone, normalizeClientPhone(q.mobileNumber), idx);
+    linkKey(byBuyer, normalizeClientText(q.buyerName), idx);
+    linkKey(byCompany, normalizeClientText(q.companyName), idx);
+    linkKey(byQuoteNo, (q.quotationNo || '').trim().toLowerCase(), idx);
+  });
+
+  const buckets = new Map<number, SavedQuotation[]>();
+  quotations.forEach((q, idx) => {
+    const root = find(idx);
+    const list = buckets.get(root);
+    if (list) list.push(q);
+    else buckets.set(root, [q]);
+  });
+
+  const groups: ClientQuotationGroup[] = [];
+  buckets.forEach((list) => {
+    const sorted = [...list].sort(
+      (a, b) => getQuotationSortTimestamp(b) - getQuotationSortTimestamp(a)
+    );
+    const latest = sorted[0];
+
+    const phoneSet = new Set<string>();
+    const mobiles: string[] = [];
+    sorted.forEach((q) => {
+      const raw = (q.mobileNumber || '').trim();
+      const norm = normalizeClientPhone(raw);
+      const dedupeKey = norm || raw.toLowerCase();
+      if (raw && !phoneSet.has(dedupeKey)) {
+        phoneSet.add(dedupeKey);
+        mobiles.push(raw);
+      }
+    });
+
+    const firstWith = <K extends keyof SavedQuotation>(field: K): string => {
+      for (const q of sorted) {
+        const val = q[field];
+        if (typeof val === 'string' && val.trim()) return val.trim();
+      }
+      return '';
+    };
+
+    const displayName = firstWith('buyerName') || firstWith('companyName') || 'Unnamed Client';
+    const companyName = firstWith('companyName') || undefined;
+    const primaryMobile = mobiles[0] || '';
+    const email = firstWith('email') || undefined;
+    const gstNumber = firstWith('gstNumber') || undefined;
+    const address = firstWith('address') || undefined;
+
+    const stablePhone = normalizeClientPhone(primaryMobile);
+    const stableBuyer = normalizeClientText(displayName);
+    const stableCompany = normalizeClientText(companyName);
+    const groupKey = stablePhone
+      ? `phone:${stablePhone}`
+      : stableBuyer
+      ? `buyer:${stableBuyer}`
+      : stableCompany
+      ? `company:${stableCompany}`
+      : `doc:${latest.id}`;
+
+    const totalValue = sorted.reduce((sum, q) => sum + (Number(q.grandTotal) || 0), 0);
+    const revisedCount = sorted.filter((q) => getQuotationRevisionNo(q) > 1).length;
+    const convertedCount = sorted.filter(
+      (q) => q.status === 'converted' || Boolean(q.convertedOrderId)
+    ).length;
+
+    groups.push({
+      groupKey,
+      displayName,
+      companyName,
+      primaryMobile,
+      mobiles,
+      email,
+      gstNumber,
+      address,
+      quotations: sorted,
+      totalValue,
+      revisedCount,
+      convertedCount,
+      latestDate: getQuotationRevisionDate(latest) || latest.quotationDate || '',
+      latestTimestamp: getQuotationSortTimestamp(latest)
+    });
+  });
+
+  return groups.sort((a, b) => b.latestTimestamp - a.latestTimestamp);
+}
+
+export function findMatchingClientGroup(
+  groups: ClientQuotationGroup[],
+  criteria: {
+    mobileNumber?: string;
+    buyerName?: string;
+    companyName?: string;
+    quotationNo?: string;
+  }
+): ClientQuotationGroup | null {
+  const phoneKey = normalizeClientPhone(criteria.mobileNumber);
+  const buyerKey = normalizeClientText(criteria.buyerName);
+  const companyKey = normalizeClientText(criteria.companyName);
+  const quoteKey = (criteria.quotationNo || '').trim().toLowerCase();
+
+  if (!phoneKey && !buyerKey && !companyKey && !quoteKey) return null;
+
+  for (const g of groups) {
+    if (phoneKey && g.mobiles.some((m) => normalizeClientPhone(m) === phoneKey)) return g;
+    if (quoteKey && g.quotations.some((q) => (q.quotationNo || '').trim().toLowerCase() === quoteKey)) {
+      return g;
+    }
+    if (
+      buyerKey &&
+      g.quotations.some((q) => normalizeClientText(q.buyerName) === buyerKey)
+    ) {
+      return g;
+    }
+    if (
+      companyKey &&
+      g.quotations.some((q) => normalizeClientText(q.companyName) === companyKey)
+    ) {
+      return g;
+    }
+  }
+  return null;
 }
 
 export function generateDefaultPiNo(quotationNo?: string): string {
