@@ -163,6 +163,9 @@ export interface SavedQuotation {
   invoiceMeta?: QuotationInvoiceMeta;
   checklistGeneratedAt?: string;
   checklistMeta?: QuotationChecklistMeta;
+  convertedOrderId?: string;
+  convertedOrderDocId?: string;
+  convertedToOrderAt?: string;
   createdAt: any;
   updatedAt?: any;
 }

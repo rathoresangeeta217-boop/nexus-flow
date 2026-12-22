@@ -72,7 +72,7 @@ export function UsersTab() {
   const fetchUsers = async () => {
     try {
       const allUsers = await getAllUsers();
-      allUsers.sort((a, b) => (a.displayName || a.email).localeCompare(b.displayName || b.email));
+      allUsers.sort((a, b) => (a.displayName || a.email || '').localeCompare(b.displayName || b.email || ''));
       setUsers(allUsers);
     } catch (err) {
       console.error('Error fetching users', err);
@@ -190,9 +190,9 @@ export function UsersTab() {
       if (editingTabsUser.uid === profile?.uid) {
         await refreshProfile();
       }
-      const label = editingTabsUser.displayName || editingTabsUser.email;
+      const label = editingTabsUser.displayName || editingTabsUser.email || 'user';
       setEditingTabsUser(null);
-      showSuccess(`Reset ${label} back to ${ROLE_LABELS[editingTabsUser.role]} default tabs.`);
+      showSuccess(`Reset ${label} back to ${ROLE_LABELS[editingTabsUser.role] || editingTabsUser.role || 'default'} default tabs.`);
     } catch (err: any) {
       console.error('Failed to reset tab permissions:', err);
       setActionError(err?.message || 'Failed to reset tab permissions.');
@@ -249,7 +249,7 @@ export function UsersTab() {
         let createdUid: string | undefined = data.uid || data.user?.uid;
         if (!createdUid) {
           const refreshed = await getAllUsers();
-          const matched = refreshed.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+          const matched = refreshed.find((u) => (u.email || '').toLowerCase() === email.trim().toLowerCase());
           createdUid = matched?.uid;
         }
         if (createdUid) {
@@ -501,7 +501,7 @@ export function UsersTab() {
                   Visible Tabs — {editingTabsUser.displayName || editingTabsUser.email}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {editingTabsUser.email} · {ROLE_LABELS[editingTabsUser.role]} ·{' '}
+                  {editingTabsUser.email} · {ROLE_LABELS[editingTabsUser.role] || editingTabsUser.role || 'Staff'} ·{' '}
                   <span className="font-semibold text-indigo-600">
                     {draftTabs.length} of {ALL_PORTAL_TABS.length} tabs selected
                   </span>

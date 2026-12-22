@@ -14,7 +14,11 @@ import {
   Layers,
   FileSpreadsheet,
   ReceiptText,
-  ClipboardCheck
+  ClipboardCheck,
+  ShoppingCart,
+  CheckCircle2,
+  Loader2,
+  X
 } from 'lucide-react';
 import { Badge } from '../components/Badge';
 import { CreateQuotationModal } from '../components/CreateQuotationModal';
@@ -34,6 +38,14 @@ import {
   updateQuotation,
   deleteQuotation
 } from '../lib/quotations';
+import {
+  saveOrder,
+  Order,
+  OrderProduct,
+  isSalesExecutiveUser,
+  getCanonicalSalespersonName
+} from '../lib/orders';
+import { canAccessTab } from '../lib/users';
 import { generateQuotationPDF, QuotationData } from '../lib/pdfHelper';
 
 export function QuotationsTab({
@@ -56,6 +68,12 @@ export function QuotationsTab({
     mode: InvoiceDocumentMode;
   } | null>(null);
   const [checklistQuotation, setChecklistQuotation] = useState<SavedQuotation | null>(null);
+  const [sendingOrderId, setSendingOrderId] = useState<string | null>(null);
+  const [orderNotice, setOrderNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    orderId?: string;
+  } | null>(null);
 
   useEffect(() => {
     const unsub = subscribeToProducts(setProducts);
@@ -185,6 +203,157 @@ export function QuotationsTab({
     }
   };
 
+  const navigateToOrdersWithSearch = (orderId?: string) => {
+    if (!canAccessTab(profile, 'Orders')) return;
+    if (orderId && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('navigate', { detail: { tab: 'Orders', search: orderId } }));
+      return;
+    }
+    setActiveTab?.('Orders');
+  };
+
+  const handleSendToOrder = async (q: SavedQuotation) => {
+    if (sendingOrderId) return;
+
+    // If already converted, jump directly to that order in the Orders tab
+    if (q.convertedOrderId) {
+      navigateToOrdersWithSearch(q.convertedOrderId);
+      return;
+    }
+
+    setSendingOrderId(q.id);
+    setOrderNotice(null);
+    try {
+      const now = new Date();
+      const orderId = `ORD-${now.getFullYear()}-${Date.now().toString().slice(-4)}${String(
+        Math.floor(Math.random() * 1000)
+      ).padStart(3, '0')}`;
+
+      const formattedTotal = `₹${Number(q.grandTotal || 0).toLocaleString('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      })}`;
+
+      const orderProducts: OrderProduct[] = (q.items || []).map((it, idx) => {
+        const matchedProduct = products.find(
+          (p) => p.id === it.productId || p.docId === it.productId
+        );
+        const matchedVariant = matchedProduct?.variants?.find(
+          (v) => v && (v.id === it.variantId || (it.variantIds || []).includes(v.id)) && v.size
+        );
+        const opt = it.optionalSpecs || {};
+        const sizeFromSpec =
+          opt.Size || opt.size || opt.Dimensions || opt.dimensions || '';
+        return {
+          id: it.id || `qitem-${idx + 1}`,
+          name: it.productName || 'Product',
+          quantity: Number(it.quantity) || 1,
+          isDispatched: false,
+          requiresInstallation: true,
+          dispatchedQuantity: 0,
+          scheduledQuantity: 0,
+          size: sizeFromSpec || matchedVariant?.size || '',
+          rate: `₹${Number(it.unitPrice || 0).toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+          })}`,
+          amount: `₹${Number(it.amount || 0).toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+          })}`,
+          description: [it.variantLabel, it.defaultSpecs, it.remarks].filter(Boolean).join(' • '),
+          details: {
+            category: it.category,
+            productId: it.productId,
+            variantId: it.variantId,
+            variantIds: it.variantIds,
+            hsnCode: it.hsnCode,
+            discountPct: it.discountPct || 0,
+            optionalSpecs: it.optionalSpecs
+          }
+        };
+      });
+
+      const totalItemsCount =
+        orderProducts.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0) ||
+        orderProducts.length;
+
+      const assignedEmployee = isSalesExecutiveUser(profile, user)
+        ? getCanonicalSalespersonName(profile, user) || profile?.displayName || currentSigner.name
+        : q.signedByName || profile?.displayName || currentSigner.name;
+
+      const bankMeta = q.invoiceMeta;
+      const bankSummary = [
+        bankMeta?.bankAccountName,
+        bankMeta?.bankName,
+        bankMeta?.bankAccountNo ? `A/C: ${bankMeta.bankAccountNo}` : '',
+        bankMeta?.bankIfsc ? `IFSC: ${bankMeta.bankIfsc}` : '',
+        bankMeta?.bankBranch
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const newOrder: Order = {
+        id: orderId,
+        customer: (q.companyName || q.buyerName || 'Unknown Customer').trim(),
+        amount: formattedTotal,
+        date: now.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric'
+        }),
+        status: 'New Order',
+        items: totalItemsCount,
+        project: q.quotationNo,
+        employee: assignedEmployee,
+        createdAt: now.toISOString(),
+        details: {
+          customerName: q.buyerName || '',
+          companyName: q.companyName || '',
+          mobileNumber: q.mobileNumber || '',
+          email: q.email || '',
+          address: q.address || '',
+          gst: q.gstNumber || '',
+          totalAmount: formattedTotal,
+          employeeName: assignedEmployee,
+          quotationFileName: `${q.quotationNo}.pdf`,
+          bankDetails: bankSummary || undefined,
+          placeOfSupply: q.invoiceMeta?.placeOfSupply || undefined,
+          sourceQuotationId: q.docId || q.id,
+          sourceQuotationNo: q.quotationNo,
+          products: orderProducts
+        }
+      };
+
+      const savedOrderDocId = await saveOrder(newOrder);
+
+      await updateQuotation(q.docId || q.id, {
+        status: 'converted',
+        convertedOrderId: orderId,
+        convertedOrderDocId: savedOrderDocId,
+        convertedToOrderAt: now.toISOString()
+      });
+
+      setOrderNotice({
+        type: 'success',
+        message: `Quotation ${q.quotationNo} sent to Orders as ${orderId}.`,
+        orderId
+      });
+
+      if (canAccessTab(profile, 'Orders')) {
+        setActiveTab?.('Orders');
+      }
+    } catch (error: any) {
+      console.error('Failed to send quotation to orders:', error);
+      setOrderNotice({
+        type: 'error',
+        message: error?.message || 'Failed to create order from quotation. Please try again.'
+      });
+    } finally {
+      setSendingOrderId(null);
+    }
+  };
+
   const totalQuotedValue = quotations.reduce((sum, q) => sum + (Number(q.grandTotal) || 0), 0);
   const approvedCount = quotations.filter(
     (q) => q.status === 'approved' || q.status === 'converted'
@@ -227,6 +396,44 @@ export function QuotationsTab({
           </button>
         </div>
       </div>
+
+      {/* Send to Order Feedback Banner */}
+      {orderNotice && (
+        <div
+          className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-sm font-medium ${
+            orderNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {orderNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span className="truncate">{orderNotice.message}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {orderNotice.type === 'success' && orderNotice.orderId && canAccessTab(profile, 'Orders') && (
+              <button
+                type="button"
+                onClick={() => navigateToOrdersWithSearch(orderNotice.orderId)}
+                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Open Orders
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setOrderNotice(null)}
+              className="p-1 rounded-md hover:bg-black/5 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -296,8 +503,19 @@ export function QuotationsTab({
                             <span>E-Signed: {q.signedByName}</span>
                           </div>
                         )}
-                        {(q.piNo || q.taxInvoiceNo || q.checklistGeneratedAt) && (
+                        {(q.piNo || q.taxInvoiceNo || q.checklistGeneratedAt || q.convertedOrderId) && (
                           <div className="flex flex-col items-start gap-1 mt-1.5">
+                            {q.convertedOrderId && (
+                              <button
+                                type="button"
+                                onClick={() => navigateToOrdersWithSearch(q.convertedOrderId)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-50 hover:bg-violet-100 border border-violet-200 text-[10px] font-mono font-semibold text-violet-800 cursor-pointer transition-colors"
+                                title="View linked Order in Orders tab"
+                              >
+                                <ShoppingCart className="w-2.5 h-2.5 shrink-0" />
+                                <span>Order: {q.convertedOrderId}</span>
+                              </button>
+                            )}
                             {q.piNo && (
                               <button
                                 type="button"
@@ -454,7 +672,37 @@ export function QuotationsTab({
 
                       <td className="px-5 py-4 text-right whitespace-nowrap">
                         <div className="inline-flex flex-col items-end gap-1.5">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleSendToOrder(q)}
+                              disabled={sendingOrderId === q.id}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-60 ${
+                                q.convertedOrderId
+                                  ? 'text-violet-800 bg-violet-50 hover:bg-violet-100 border border-violet-200'
+                                  : 'text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs'
+                              }`}
+                              title={
+                                q.convertedOrderId
+                                  ? `Already sent as ${q.convertedOrderId} — click to view in Orders`
+                                  : 'Convert this quotation into a new order in the Orders tab'
+                              }
+                            >
+                              {sendingOrderId === q.id ? (
+                                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                              ) : q.convertedOrderId ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {sendingOrderId === q.id
+                                  ? 'Sending...'
+                                  : q.convertedOrderId
+                                  ? 'View Order'
+                                  : 'Send to Order'}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => setChecklistQuotation(q)}

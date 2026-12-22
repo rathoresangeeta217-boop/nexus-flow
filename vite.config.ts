@@ -11,6 +11,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: null,
         includeAssets: ['logo.png', 'apple-touch-icon.png', 'scanner-icon.svg'],
         manifest: {
           id: '/scan',

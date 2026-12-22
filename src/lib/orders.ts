@@ -88,6 +88,8 @@ export interface OrderDetails {
   deliveryDate?: string;
   scheduledReason?: 'CUSTOMER ISSUE' | 'LOGISTIC ISSUE' | 'PAYMENT DELAY' | 'UNSATISFACTION' | string;
   deliveryChallans?: DeliveryChallanRecord[];
+  sourceQuotationId?: string;
+  sourceQuotationNo?: string;
 }
 
 export const getProductScheduledQty = (product: OrderProduct, order?: Order): number => {

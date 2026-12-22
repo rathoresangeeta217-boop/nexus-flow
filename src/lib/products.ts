@@ -2590,10 +2590,14 @@ export const subscribeToProducts = (
 
     // 3. Use CDN/server-cached /api/catalog for BOTH public visitors & staff sessions
     // (avoids expensive continuous full-collection onSnapshot scans; local saves emit PRODUCTS_LOCAL_MUTATED_EVENT immediately)
-    const lastSync =
-      typeof window !== 'undefined' && window.localStorage
-        ? Number(window.localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) || 0)
-        : 0;
+    let lastSync = 0;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        lastSync = Number(window.localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) || 0);
+      }
+    } catch {
+      lastSync = 0;
+    }
     const effectiveTtl = options?.live ? 10 * 60 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
     const cacheFresh =
       (loadedFromIdb || hasEmittedProducts) &&

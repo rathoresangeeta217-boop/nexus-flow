@@ -64,6 +64,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   useEffect(() => {
     let active = true;
+    let authGeneration = 0;
     let unsubscribeProfile: (() => void) | null = null;
     // Hard safety timer: Ensure loading NEVER stays true indefinitely even if Auth/Firestore stalls
     const safetyTimer = setTimeout(() => {
@@ -72,6 +73,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (!active) return;
+      const gen = ++authGeneration;
       if (unsubscribeProfile) {
         unsubscribeProfile();
         unsubscribeProfile = null;
@@ -114,7 +116,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               setTimeout(() => resolve({ timedOut: true, docProfile: null }), 2500)
             ),
           ]);
-          if (!active) return;
+          if (!active || gen !== authGeneration) return;
 
           if (fetchResult.docProfile) {
             let p = fetchResult.docProfile;
@@ -142,9 +144,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         }
 
         // Subscribe to live profile updates so tab access / role changes apply immediately
-        if (active) {
+        if (active && gen === authGeneration) {
+          if (unsubscribeProfile) {
+            unsubscribeProfile();
+            unsubscribeProfile = null;
+          }
           unsubscribeProfile = subscribeToUserProfile(currentUser.uid, (liveProfile) => {
-            if (!active || !liveProfile) return;
+            if (!active || gen !== authGeneration || !liveProfile) return;
             setProfile(liveProfile);
           });
         }

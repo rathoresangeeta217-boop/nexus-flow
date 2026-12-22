@@ -17,6 +17,24 @@ import { subscribeToOrders, Order } from './lib/orders';
 import { Product } from './lib/products';
 import { canAccessTab, getFirstAllowedTab, UserProfile } from './lib/users';
 
+function safeGetLocalStorage(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetLocalStorage(key: string, value: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage access errors inside restricted iframes
+  }
+}
+
 function lazyTab<T extends React.ComponentType<any>>(loader: () => Promise<T>) {
   return React.lazy(async () => {
     try {
@@ -24,11 +42,15 @@ function lazyTab<T extends React.ComponentType<any>>(loader: () => Promise<T>) {
       return { default: mod };
     } catch (err) {
       if (typeof window !== 'undefined') {
-        const key = 'srk_chunk_reload_at';
-        const last = Number(sessionStorage.getItem(key) || 0);
-        if (Date.now() - last > 15_000) {
-          sessionStorage.setItem(key, String(Date.now()));
-          window.location.reload();
+        try {
+          const key = 'srk_chunk_reload_at';
+          const last = Number(window.sessionStorage.getItem(key) || 0);
+          if (Date.now() - last > 15_000) {
+            window.sessionStorage.setItem(key, String(Date.now()));
+            window.location.reload();
+          }
+        } catch {
+          // Ignore storage access errors inside restricted iframes
         }
       }
       throw err;
@@ -153,7 +175,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabName>(() => {
     const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
     if (isAdminLoginUrl(pathname) || isAdminPanelUrl(pathname)) {
-      const saved = localStorage.getItem('srk_active_tab');
+      const saved = safeGetLocalStorage('srk_active_tab');
       if (saved === 'Collection') return 'Showroom';
       if (saved && saved !== 'Storefront') return saved as TabName;
       return 'Orders';
@@ -162,7 +184,7 @@ export default function App() {
   });
   const [warmTabs, setWarmTabs] = useState<TabName[]>(() => [activeTab]);
   const [showroomSubTab, setShowroomSubTab] = useState<ShowroomSubTab>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('srk_showroom_subtab') : null;
+    const saved = safeGetLocalStorage('srk_showroom_subtab');
     if (saved === 'overview' || saved === 'stock' || saved === 'scans') {
       return saved;
     }
@@ -265,7 +287,7 @@ export default function App() {
 
   useEffect(() => {
     if (activeTab) {
-      localStorage.setItem('srk_active_tab', activeTab);
+      safeSetLocalStorage('srk_active_tab', activeTab);
       setWarmTabs((prev) => {
         if (prev[0] === activeTab) return prev;
         return [activeTab, ...prev.filter((t) => t !== activeTab)].slice(0, MAX_WARM_TABS);
@@ -285,7 +307,7 @@ export default function App() {
   }, [activeTab]);
 
   useEffect(() => {
-    localStorage.setItem('srk_showroom_subtab', showroomSubTab);
+    safeSetLocalStorage('srk_showroom_subtab', showroomSubTab);
   }, [showroomSubTab]);
 
   // After signing in via /adminlogin or /admin, mark admin session and enter the Admin Panel
