@@ -1,7 +1,8 @@
 import { motion, AnimatePresence } from 'motion/react';
 import { X, FileText, Loader2, CheckCircle2, Upload, Paperclip, AlertCircle, Edit2, Check, Trash2 } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
-import { convertPdfToImage, isPdfFile } from '../lib/pdfUtils';
+import { convertPdfToImage, extractTextFromPdf, isPdfFile } from '../lib/pdfUtils';
+import { parseQuotationTextLocally } from '../lib/pdfQuotationParser';
 
 interface NewOrderModalProps {
   isOpen: boolean;
@@ -15,6 +16,7 @@ interface NewOrderModalProps {
 export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder, employeeName }: NewOrderModalProps) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
+  const [usedLocalPdfFallback, setUsedLocalPdfFallback] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [formData, setFormData] = useState({
     employeeName: employeeName || '',
@@ -75,17 +77,64 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
     return () => clearTimeout(timer);
   }, [countdown]);
 
+  const applyExtractedOrderData = (data: any) => {
+    setFormData(prev => ({
+      ...prev,
+      employeeName: employeeName || prev.employeeName || '',
+      orderDate: new Date().toISOString().split('T')[0],
+      customerName: data.customerName || '',
+      companyName: data.companyName || '',
+      mobileNumber: data.mobileNumber || '',
+      email: data.email || '',
+      address: data.address || '',
+      gst: data.gst || '',
+      totalItems: data.totalItems || (Array.isArray(data.products) ? data.products.length : 0),
+      totalAmount: data.totalAmount || '₹0.00',
+      advancePayment: data.advancePayment || '',
+      transportationCharges: data.transportationCharges || '',
+      installationCharges: data.installationCharges || '',
+      bankDetails: data.bankDetails || ''
+    }));
+
+    if (data.products && Array.isArray(data.products)) {
+      setParsedProducts(data.products.map((p: any) => ({
+        id: Math.random().toString(36).substr(2, 9),
+        name: p.name || p.productName || p.title || p.item || 'Unknown Product',
+        description: p.description || '',
+        size: p.size || p.specification || p.specifications || p.dimensions || '',
+        quantity: p.quantity || p.qty || 1,
+        rate: p.rate || p.price || p.unitPrice || '',
+        amount: p.amount || p.total || p.lineTotal || '',
+        isDispatched: false
+      })));
+    }
+  };
+
   const parseOrder = async () => {
     if (!isOpen || !fileName || !fileData) return;
-    
+
     setIsProcessing(true);
     setExtractError(null);
-    
+    setUsedLocalPdfFallback(false);
+
+    const isPdf = isPdfFile(fileData) || isPdfFile(fileName);
+    let extractedPdfText = '';
+
     try {
-      let payloadData = fileData;
-      // Send PDFs directly so multi-page quotations extract all items; fall back to image only for oversized PDFs
-      if ((isPdfFile(fileData) || isPdfFile(fileName)) && fileData.length > 15_000_000) {
-        payloadData = await convertPdfToImage(fileData).catch(() => fileData);
+      if (isPdf) {
+        extractedPdfText = await extractTextFromPdf(fileData);
+      }
+
+      const requestPayload: Record<string, string> = {};
+      if (extractedPdfText.length >= 100) {
+        // Sending extracted text cuts multimodal token usage by ~95% and avoids quota spikes
+        requestPayload.extractedText = extractedPdfText;
+      } else {
+        let payloadData = fileData;
+        if (isPdf && fileData.length > 15_000_000) {
+          payloadData = await convertPdfToImage(fileData).catch(() => fileData);
+        }
+        requestPayload.fileData = payloadData;
       }
 
       const res = await fetch('/api/parse-order', {
@@ -93,9 +142,9 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ fileData: payloadData })
+        body: JSON.stringify(requestPayload)
       });
-      
+
       const text = await res.text();
       if (!res.ok) {
         let errorMsg = 'Server error: ' + res.status;
@@ -107,72 +156,57 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
             retryAfter = Math.ceil(errorData.retryAfter / 1000);
           }
         } catch (e) {}
-        
+
         if (retryAfter > 0) {
           setCountdown(retryAfter);
           setTimeout(() => {
             setCountdown(null);
-            parseOrder(); // automatically retry
+            parseOrder();
           }, retryAfter * 1000);
           return;
         }
-        
+
         throw new Error(errorMsg);
       }
-      
+
       let data;
       try {
         data = JSON.parse(text);
       } catch (e) {
         throw new Error(`Invalid JSON (Status ${res.status}): ${text.substring(0, 100)}`);
       }
-      
+
       if (data.error) {
         throw new Error(data.error);
       }
-      
-      let sourceImage = null;
-      if (fileData && fileData.startsWith('data:image')) {
-        sourceImage = fileData;
-      } else if (fileData && fileData.startsWith('data:application/pdf')) {
-        sourceImage = await generatePdfThumbnail(fileData);
+
+      if (fileData && fileData.startsWith('data:application/pdf')) {
+        await generatePdfThumbnail(fileData);
       }
-      
-      setFormData(prev => ({
-        ...prev,
-        employeeName: employeeName || '',
-        orderDate: new Date().toISOString().split('T')[0],
-        customerName: data.customerName || '',
-        companyName: data.companyName || '',
-        mobileNumber: data.mobileNumber || '',
-        email: data.email || '',
-        address: data.address || '',
-        gst: data.gst || '',
-        totalItems: data.totalItems || 0,
-        totalAmount: data.totalAmount || '₹0.00',
-        advancePayment: data.advancePayment || '',
-        transportationCharges: data.transportationCharges || '',
-        installationCharges: data.installationCharges || '',
-        bankDetails: data.bankDetails || ''
-      }));
-      
-      if (data.products && Array.isArray(data.products)) {
-        setParsedProducts(data.products.map((p: any) => ({ 
-           id: Math.random().toString(36).substr(2, 9),
-           name: p.name || p.productName || p.title || p.item || 'Unknown Product',
-           description: p.description || '',
-           size: p.size || p.specification || p.specifications || p.dimensions || '',
-           quantity: p.quantity || p.qty || 1,
-           rate: p.rate || p.price || p.unitPrice || '',
-           amount: p.amount || p.total || p.lineTotal || '',
-           isDispatched: false
-        })));
-      }
-      
+
+      applyExtractedOrderData(data);
       setIsProcessing(false);
     } catch (err: any) {
       console.error("Error parsing order:", err);
-      setExtractError(err.message || "Failed to analyze document.");
+      const apiError = err.message || "Failed to analyze document.";
+
+      // If this is a digital PDF with real selectable text, extract directly from PDF text so the user isn't blocked
+      if (extractedPdfText.length >= 40) {
+        const localParsed = parseQuotationTextLocally(extractedPdfText);
+        const hasUsefulData = Boolean(
+          localParsed.customerName ||
+          localParsed.companyName ||
+          localParsed.mobileNumber ||
+          localParsed.products.length > 0 ||
+          (localParsed.totalAmount && localParsed.totalAmount !== '₹0.00')
+        );
+        if (hasUsefulData) {
+          applyExtractedOrderData(localParsed);
+          setUsedLocalPdfFallback(true);
+        }
+      }
+
+      setExtractError(apiError);
       setIsProcessing(false);
     }
   };
@@ -212,6 +246,7 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
       setChecklistFile(null);
       setParsedProducts([]);
       setExtractError(null);
+      setUsedLocalPdfFallback(false);
       setCountdown(null);
     }
   }, [isOpen, fileName, fileData]);
@@ -310,25 +345,51 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
 
             <div className="p-6 overflow-y-auto custom-scrollbar">
               {extractError && (
-                <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3">
-                  <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className={`mb-6 p-4 rounded-lg flex items-start gap-3 border ${
+                  usedLocalPdfFallback
+                    ? 'bg-sky-50 border-sky-200'
+                    : 'bg-amber-50 border-amber-200'
+                }`}>
+                  <AlertCircle className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    usedLocalPdfFallback ? 'text-sky-600' : 'text-amber-600'
+                  }`} />
                   <div className="flex-1">
-                    <h4 className="text-sm font-bold text-amber-900 mb-1">Could not auto-extract details from quotation</h4>
-                    <p className="text-xs text-amber-800 leading-relaxed">{extractError}</p>
+                    <h4 className={`text-sm font-bold mb-1 ${
+                      usedLocalPdfFallback ? 'text-sky-900' : 'text-amber-900'
+                    }`}>
+                      {usedLocalPdfFallback
+                        ? 'Auto-filled from PDF text (AI parser unavailable)'
+                        : 'Could not auto-extract details from quotation'}
+                    </h4>
+                    <p className={`text-xs leading-relaxed ${
+                      usedLocalPdfFallback ? 'text-sky-800' : 'text-amber-800'
+                    }`}>
+                      {usedLocalPdfFallback
+                        ? `${extractError} Fields below were read directly from the PDF text — please review and adjust if needed.`
+                        : extractError}
+                    </p>
                     <div className="flex items-center gap-3 mt-3">
                       <button
                         type="button"
                         onClick={() => parseOrder()}
-                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-xs font-semibold shadow-sm transition-colors"
+                        className={`px-3 py-1.5 text-white rounded text-xs font-semibold shadow-sm transition-colors cursor-pointer ${
+                          usedLocalPdfFallback
+                            ? 'bg-sky-600 hover:bg-sky-700'
+                            : 'bg-amber-600 hover:bg-amber-700'
+                        }`}
                       >
-                        Retry Analysis
+                        Retry AI Analysis
                       </button>
                       <button
                         type="button"
                         onClick={() => setExtractError(null)}
-                        className="px-3 py-1.5 bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 rounded text-xs font-medium transition-colors"
+                        className={`px-3 py-1.5 bg-white border rounded text-xs font-medium transition-colors cursor-pointer ${
+                          usedLocalPdfFallback
+                            ? 'border-sky-300 text-sky-900 hover:bg-sky-100'
+                            : 'border-amber-300 text-amber-900 hover:bg-amber-100'
+                        }`}
                       >
-                        Enter Details Manually
+                        {usedLocalPdfFallback ? 'Continue with PDF Text' : 'Enter Details Manually'}
                       </button>
                     </div>
                   </div>

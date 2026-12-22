@@ -1067,26 +1067,32 @@ export function AnalyticsTab() {
   const generatePDFReport = () => {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     
-    // Header Banner Box (26mm height)
+    // Header Banner Box (28mm height)
     doc.setFillColor(30, 41, 59); // slate-800
-    doc.rect(0, 0, 297, 26, 'F');
+    doc.rect(0, 0, 297, 28, 'F');
 
     // Main Title
     doc.setTextColor(255, 255, 255);
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
-    doc.text('SRK MODULAR — COMPREHENSIVE PAYMENT REPORT', 12, 12);
+    doc.text('SRK MODULAR — COMPREHENSIVE PAYMENT REPORT', 12, 10.5);
 
-    // Subtitle & Filter Info on Line 2 inside header box
-    doc.setFontSize(9);
+    // Company Address
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(203, 213, 225);
+    doc.text('Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031', 12, 16.2);
+
+    // Subtitle & Filter Info on Line 3 inside header box
+    doc.setFontSize(8.5);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(226, 232, 240);
     const filterLabel = selectedSource === 'ALL' ? 'All Accounts' : `${selectedSource} Bank/Mode`;
-    doc.text(`Period: ${dateRangeLabel}    |    Account Filter: ${filterLabel}`, 12, 20);
+    doc.text(`Period: ${dateRangeLabel}    |    Account Filter: ${filterLabel}`, 12, 22.8);
 
     // Generation Timestamp on Top Right
     doc.setFontSize(8.5);
-    doc.text(`Generated: ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, 285, 20, { align: 'right' });
+    doc.text(`Generated: ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}`, 285, 22.8, { align: 'right' });
 
     // Summary Section Header
     doc.setTextColor(15, 23, 42);

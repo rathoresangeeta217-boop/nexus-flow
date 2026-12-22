@@ -1,6 +1,21 @@
-import { ShoppingCart, Truck, CreditCard, Wrench, Menu, Factory, Boxes } from 'lucide-react';
+import {
+  ShoppingCart,
+  ShoppingBag,
+  Boxes,
+  Package,
+  FileText,
+  Store,
+  Factory,
+  Truck,
+  Wrench,
+  CreditCard,
+  BarChart3,
+  Users,
+  Menu,
+} from 'lucide-react';
 import { TabName } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { getEffectiveAllowedTabs, PortalTabName } from '../lib/users';
 import { cn } from '../lib/utils';
 
 interface BottomNavProps {
@@ -9,34 +24,49 @@ interface BottomNavProps {
   onOpenMenu?: () => void;
 }
 
+const TAB_META: Record<PortalTabName, { icon: any; label: string }> = {
+  Orders: { icon: ShoppingCart, label: 'Orders' },
+  Purchase: { icon: ShoppingBag, label: 'Purchase' },
+  Inventory: { icon: Boxes, label: 'Inventory' },
+  Products: { icon: Package, label: 'Products' },
+  Quotations: { icon: FileText, label: 'Quotes' },
+  Showroom: { icon: Store, label: 'Showroom' },
+  Production: { icon: Factory, label: 'Production' },
+  Dispatched: { icon: Truck, label: 'Dispatched' },
+  Installation: { icon: Wrench, label: 'Install' },
+  Payments: { icon: CreditCard, label: 'Payments' },
+  Analytics: { icon: BarChart3, label: 'Analytics' },
+  Users: { icon: Users, label: 'Users' },
+};
+
+const QUICK_ACCESS_PRIORITY: PortalTabName[] = [
+  'Orders',
+  'Quotations',
+  'Production',
+  'Dispatched',
+  'Payments',
+  'Installation',
+  'Inventory',
+  'Showroom',
+  'Products',
+  'Purchase',
+  'Analytics',
+  'Users',
+];
+
 export function BottomNav({ activeTab, setActiveTab, onOpenMenu }: BottomNavProps) {
   const { profile } = useAuth();
 
-  // Provide high-frequency quick-access tabs + a "More" drawer trigger
-  let primaryTabs: { name: TabName; icon: any; label: string }[] = [];
+  const allowedSet = new Set(getEffectiveAllowedTabs(profile));
+  const primaryTabs = QUICK_ACCESS_PRIORITY.filter((tab) => allowedSet.has(tab))
+    .slice(0, 4)
+    .map((tab) => ({
+      name: tab as TabName,
+      icon: TAB_META[tab].icon,
+      label: TAB_META[tab].label,
+    }));
 
-  if (profile?.role === 'employee') {
-    primaryTabs = [
-      { name: 'Installation', icon: Wrench, label: 'Install' },
-      { name: 'Inventory', icon: Boxes, label: 'Inventory' },
-    ];
-  } else if (profile?.role === 'sales_executive') {
-    primaryTabs = [
-      { name: 'Orders', icon: ShoppingCart, label: 'Orders' },
-      { name: 'Dispatched', icon: Truck, label: 'Dispatched' },
-      { name: 'Payments', icon: CreditCard, label: 'Payments' },
-    ];
-  } else {
-    // Super admin & admin
-    primaryTabs = [
-      { name: 'Orders', icon: ShoppingCart, label: 'Orders' },
-      { name: 'Production', icon: Factory, label: 'Production' },
-      { name: 'Dispatched', icon: Truck, label: 'Dispatched' },
-      { name: 'Payments', icon: CreditCard, label: 'Payments' },
-    ];
-  }
-
-  const isMoreActive = !primaryTabs.some(t => t.name === activeTab);
+  const isMoreActive = !primaryTabs.some((t) => t.name === activeTab);
 
   return (
     <nav className="bg-white border-t border-slate-200 px-2 py-1.5 shadow-[0_-4px_16px_rgba(0,0,0,0.06)] flex items-center justify-around safe-area-pb">

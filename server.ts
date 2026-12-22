@@ -46,15 +46,23 @@ async function verifyFirebaseBearerToken(
   }
 }
 
-// Lazy initialization of Gemini client to prevent startup crashes when API key is not yet set
+// Lazy initialization of Gemini client (always reads latest env key if updated)
 let aiClient: GoogleGenAI | null = null;
+let cachedApiKey: string | undefined;
 function getAI(): GoogleGenAI {
-  if (!aiClient) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY is not configured in the environment variables.");
-    }
-    aiClient = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+  const apiKey = process.env.GEMINI_API_KEY_ || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured in the environment variables.");
+  }
+  if (!aiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        timeout: 90_000,
+        headers: { 'User-Agent': 'aistudio-build' }
+      }
+    });
   }
   return aiClient;
 }
@@ -91,8 +99,8 @@ function parseJsonOutput(text: string) {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+const PRIMARY_MODEL = 'gemini-helium';
+const FALLBACK_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 
 async function callGeminiWithRetry(params: { model?: string; input: any[]; config?: any }, maxRounds = 2) {
   const initialModel = params.model || PRIMARY_MODEL;
@@ -107,48 +115,74 @@ async function callGeminiWithRetry(params: { model?: string; input: any[]; confi
         const timeoutPromise = new Promise((_, reject) => {
           setTimeout(() => reject(new Error("Gemini API request timed out after 90 seconds. Please try again.")), 90000);
         });
-        
-        const parts: any[] = [];
-        
-        for (const input of params.input) {
-          if (input.type === 'text') {
-            parts.push({ text: input.text });
-          } else {
-            parts.push({
-              inlineData: {
-                mimeType: input.mime_type,
-                data: input.data
-              }
-            });
+
+        const interactionInput: any[] = params.input.map((item) => {
+          if (item.type === 'text') {
+            return { type: 'text', text: item.text };
           }
-        }
-        
+          return {
+            type: item.type === 'image' ? 'image' : 'document',
+            mime_type: item.mime_type,
+            data: item.data
+          };
+        });
+
         const ai = getAI();
-        const genOptions: any = {
+        const requestBody: any = {
           model: currentModel,
-          contents: { parts }
+          input: interactionInput,
+          store: false
         };
-        if (params.config) {
-          genOptions.config = params.config;
+
+        if (params.config?.responseMimeType === 'application/json') {
+          requestBody.response_format = {
+            type: 'text',
+            mime_type: 'application/json'
+          };
         }
 
-        const res = await Promise.race([
-          ai.models.generateContent(genOptions),
+        if (currentModel === 'gemini-helium' || currentModel === 'gemini-4-hydrogen') {
+          requestBody.generation_config = { thinking_level: 'low' };
+        }
+
+        const interaction: any = await Promise.race([
+          ai.interactions.create(requestBody),
           timeoutPromise
         ]);
-        
-        return { output_text: (res as any).text };
+
+        const outText = interaction?.output_text ?? '';
+        if (!outText) {
+          throw new Error(`Empty response from ${currentModel}`);
+        }
+        return { output_text: outText };
       } catch (error: any) {
         lastError = error;
+        const status = Number(error?.status || 0);
         const errMsg = ((error as any).message || "") + ((error as any).body || "");
-        console.warn(`[Gemini] Model ${currentModel} failed (round ${round}/${maxRounds}): ${errMsg.slice(0, 200)}`);
+        console.warn(`[Gemini] Model ${currentModel} failed (round ${round}/${maxRounds}): ${errMsg.slice(0, 240)}`);
 
-        if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
-          throw new Error("Gemini API key is invalid or unauthorized. Please check your key in Settings > Secrets.");
+        if (
+          status === 402 ||
+          errMsg.includes('402') ||
+          errMsg.toLowerCase().includes('prepayment credits') ||
+          errMsg.toLowerCase().includes('credits are depleted')
+        ) {
+          throw new Error(JSON.stringify({
+            statusCode: 402,
+            isBillingDepleted: true,
+            message: "Gemini API prepayment credits are depleted. Please add billing credits in AI Studio or update your API key in Settings > Secrets."
+          }));
+        }
+
+        if (status === 403 || errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
+          throw new Error(JSON.stringify({
+            statusCode: 403,
+            message: "Gemini API key is invalid or unauthorized. Please check your key in Settings > Secrets."
+          }));
         }
 
         // Wait briefly before switching model or starting next retry round
-        await sleep(mIdx < modelsToTry.length - 1 ? 800 : 2000 * round);
+        await sleep(mIdx < modelsToTry.length - 1 ? 600 : 1500 * round);
       }
     }
   }
@@ -161,8 +195,9 @@ async function callGeminiWithRetry(params: { model?: string; input: any[]; confi
     finalErrMsg.includes('Quota exceeded')
   ) {
     throw new Error(JSON.stringify({
+      statusCode: 429,
       isRateLimit: true,
-      message: "AI extraction quota limit reached. Please retry in a moment, check your API key in Settings > Secrets, or continue entering details manually.",
+      message: "AI extraction quota limit reached. Please retry in a moment or check your billing-enabled API key in Settings > Secrets.",
       retryAfter: 0
     }));
   }
@@ -193,30 +228,14 @@ async function startServer() {
 
   app.post("/api/parse-order", async (req, res) => {
     try {
-      const { fileData } = req.body;
-      if (!fileData) {
+      const { fileData, extractedText } = req.body || {};
+      const cleanExtractedText = typeof extractedText === 'string' ? extractedText.trim() : '';
+      if (!fileData && !cleanExtractedText) {
         return res.status(400).json({ error: "Missing file data" });
       }
 
-      let mimeType = 'image/jpeg';
-      let base64Data = fileData;
-
-      const match = fileData.match(/^data:([^;]+);base64,(.+)$/);
-      if (match) {
-        mimeType = match[1];
-        base64Data = match[2];
-      } else if (fileData.includes(';base64,')) {
-        const parts = fileData.split(';base64,');
-        mimeType = parts[0].replace('data:', '') || 'image/jpeg';
-        base64Data = parts[1];
-      }
-
-      if (mimeType.toLowerCase().includes('pdf') || mimeType === 'application/octet-stream') {
-        mimeType = 'application/pdf';
-      }
-
       const prompt = `
-        Analyze this file and extract the following order details in JSON format.
+        Analyze this quotation / purchase order / invoice and extract the following order details in JSON format.
         Return ONLY valid JSON.
         Expected JSON structure:
         {
@@ -245,44 +264,75 @@ async function startServer() {
         DO NOT invent generic names like "Product 1" or "Wooden Table". READ THE TEXT FROM THE DOCUMENT.
       `;
 
+      const inputBlocks: any[] = [{ type: 'text', text: prompt }];
+
+      // Use clean extracted PDF text when substantial to cut token usage by ~95% and avoid TPM quota spikes
+      if (cleanExtractedText.length >= 100) {
+        inputBlocks.push({
+          type: 'text',
+          text: `\n\nDOCUMENT TEXT EXTRACTED FROM UPLOADED PDF:\n${cleanExtractedText.slice(0, 45000)}`
+        });
+      } else if (fileData) {
+        let mimeType = 'image/jpeg';
+        let base64Data = fileData;
+
+        const match = fileData.match(/^data:([^;]+);base64,(.+)$/);
+        if (match) {
+          mimeType = match[1];
+          base64Data = match[2];
+        } else if (fileData.includes(';base64,')) {
+          const parts = fileData.split(';base64,');
+          mimeType = parts[0].replace('data:', '') || 'image/jpeg';
+          base64Data = parts[1];
+        }
+
+        if (mimeType.toLowerCase().includes('pdf') || mimeType === 'application/octet-stream') {
+          mimeType = 'application/pdf';
+        }
+
+        inputBlocks.push({
+          type: mimeType.startsWith('image/') ? 'image' : 'document',
+          mime_type: mimeType,
+          data: base64Data
+        });
+      }
+
       const response = await callGeminiWithRetry({
         model: PRIMARY_MODEL,
         config: {
           responseMimeType: "application/json"
         },
-        input: [
-          { type: 'text', text: prompt },
-          {
-            type: mimeType.startsWith('image/') ? 'image' : 'document',
-            mime_type: mimeType,
-            data: base64Data
-          }
-        ]
+        input: inputBlocks
       });
 
       const text = response.output_text;
       if (!text) {
         throw new Error("No output from Gemini");
       }
-      
-      console.log("Visual Match Raw Output:", text);
-        const parsed = parseJsonOutput(text);
+
+      const parsed = parseJsonOutput(text);
       res.json(parsed);
     } catch (error: any) {
       console.error("Error parsing order:", error);
-      
+
       try {
         const errObj = JSON.parse(error.message);
-        if (errObj.isRateLimit) {
-           return res.status(429).json({ error: errObj.message, retryAfter: errObj.retryAfter });
+        if (errObj.statusCode === 402 || errObj.isBillingDepleted) {
+          return res.status(402).json({ error: errObj.message, isBillingDepleted: true });
+        }
+        if (errObj.statusCode === 403) {
+          return res.status(403).json({ error: errObj.message });
+        }
+        if (errObj.isRateLimit || errObj.statusCode === 429) {
+          return res.status(429).json({ error: errObj.message, retryAfter: errObj.retryAfter || 0 });
         }
         if (errObj.error && errObj.error.message) {
-           return res.status(500).json({ error: errObj.error.message });
+          return res.status(500).json({ error: errObj.error.message });
         }
       } catch (e) {
         // ignore
       }
-      
+
       res.status(500).json({ error: error.message });
     }
   });

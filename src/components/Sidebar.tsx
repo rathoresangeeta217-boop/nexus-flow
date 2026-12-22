@@ -1,19 +1,11 @@
-import { motion } from 'motion/react';
+import React from 'react';
 import { 
   ShoppingCart, 
   ShoppingBag, 
   Factory, 
   Truck, 
   CreditCard,
-  Settings,
-  HelpCircle,
-  Hexagon,
-  BarChart3
-} from 'lucide-react';
-import { TabName, ShowroomSubTab } from '../types';
-import { cn } from '../lib/utils';
-import { useAuth } from '../contexts/AuthContext';
-import {
+  BarChart3,
   Users,
   LogOut,
   Wrench,
@@ -25,6 +17,10 @@ import {
   QrCode,
   ChevronDown
 } from 'lucide-react';
+import { TabName, ShowroomSubTab } from '../types';
+import { cn } from '../lib/utils';
+import { useAuth } from '../contexts/AuthContext';
+import { canAccessTab } from '../lib/users';
 
 const navigation = [
   { name: 'Orders', icon: ShoppingCart, section: 'Operations' },
@@ -46,7 +42,7 @@ const showroomSubTabs: Array<{ id: ShowroomSubTab; label: string; icon: any }> =
   { id: 'scans', label: 'Scans', icon: QrCode },
 ];
 
-export function Sidebar({
+export const Sidebar = React.memo(function Sidebar({
   activeTab,
   setActiveTab,
   showroomSubTab = 'overview',
@@ -74,18 +70,11 @@ export function Sidebar({
       
             <nav className="flex-1 p-4 space-y-1 overflow-y-auto custom-scrollbar">
         {['Operations', 'Analytics'].map((section) => {
-          const filteredNav = navigation.filter(n => {
-            if (n.section !== section) return false;
-            if (n.name === 'Installation' || n.name === 'Inventory') return true; // All members
-            if (profile?.role === 'super_admin') return true;
-            if (profile?.role === 'admin') return n.name !== 'Analytics';
-            if (profile?.role === 'sales_executive') {
-              return n.name === 'Orders' || n.name === 'Showroom' || n.name === 'Payments' || n.name === 'Dispatched';
-            }
-            return false;
-          });
+          const filteredNav = navigation.filter(
+            (n) => n.section === section && canAccessTab(profile, n.name as TabName)
+          );
 
-          const showUsers = section === 'Analytics' && profile?.role === 'super_admin';
+          const showUsers = section === 'Analytics' && canAccessTab(profile, 'Users');
 
           if (filteredNav.length === 0 && !showUsers) return null;
 
@@ -109,13 +98,6 @@ export function Sidebar({
                       )}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {isActive && (
-                          <motion.div
-                            layoutId="activeTabIndicator"
-                            className="hidden"
-                            initial={false}
-                          />
-                        )}
                         <item.icon className={cn(
                           "w-5 h-5 flex-shrink-0 transition-colors opacity-80",
                           isActive ? "text-indigo-400" : "text-slate-400"
@@ -210,4 +192,4 @@ export function Sidebar({
       </div>
     </div>
   );
-}
+});

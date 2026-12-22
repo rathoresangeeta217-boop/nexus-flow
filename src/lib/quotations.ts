@@ -76,6 +76,57 @@ export interface QuotationInvoiceMeta {
   bankBranch?: string;
 }
 
+export type ChecklistTemplateType =
+  | 'executive_table'
+  | 'storage'
+  | 'workstation'
+  | 'chair';
+
+export interface ProductChecklistRow {
+  id: string;
+  label: string;
+  detail: string;
+  checked?: boolean;
+  isMetalBaseItem?: boolean;
+}
+
+export interface ProductChecklistItemConfig {
+  itemKey: string;
+  templateType: ChecklistTemplateType;
+  productName: string;
+  category: string;
+  quantity: number;
+  size: string;
+  returnSize: string;
+  material: string;
+  topColor: string;
+  bodyColor: string;
+  edgeBanding: string;
+  hasMetalBase: boolean;
+  metalBaseSpec: string;
+  metalBaseFinish: string;
+  sideStorage: string;
+  sideUnitPosition: string;
+  electrical: string;
+  hardwareSpec: string;
+  specialNotes: string;
+  customImageData?: string;
+  checklistItems: ProductChecklistRow[];
+}
+
+export interface QuotationChecklistMeta {
+  customerName?: string;
+  companyName?: string;
+  mobileNumber?: string;
+  email?: string;
+  address?: string;
+  deliveryDate?: string;
+  preparedBy?: string;
+  supervisorName?: string;
+  itemsByKey?: Record<string, ProductChecklistItemConfig>;
+  updatedAt?: string;
+}
+
 export interface SavedQuotation {
   id: string;
   docId?: string;
@@ -110,6 +161,8 @@ export interface SavedQuotation {
   taxInvoiceDate?: string;
   taxInvoiceGeneratedAt?: string;
   invoiceMeta?: QuotationInvoiceMeta;
+  checklistGeneratedAt?: string;
+  checklistMeta?: QuotationChecklistMeta;
   createdAt: any;
   updatedAt?: any;
 }

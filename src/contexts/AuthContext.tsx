@@ -1,7 +1,13 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { User, onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
-import { UserProfile, getUserProfile, createUserProfile, resolveDefaultUserIdentity } from '../lib/users';
+import {
+  UserProfile,
+  getUserProfile,
+  createUserProfile,
+  resolveDefaultUserIdentity,
+  subscribeToUserProfile,
+} from '../lib/users';
 
 const ADMIN_LOGIN_SESSION_KEY = 'srk_admin_login_session';
 
@@ -52,12 +58,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const refreshProfile = async () => {
     if (user) {
       const p = await getUserProfile(user.uid);
-      setProfile(p);
+      if (p) setProfile(p);
     }
   };
 
   useEffect(() => {
     let active = true;
+    let unsubscribeProfile: (() => void) | null = null;
     // Hard safety timer: Ensure loading NEVER stays true indefinitely even if Auth/Firestore stalls
     const safetyTimer = setTimeout(() => {
       if (active) setLoading(false);
@@ -65,6 +72,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (!active) return;
+      if (unsubscribeProfile) {
+        unsubscribeProfile();
+        unsubscribeProfile = null;
+      }
       setUser(currentUser);
       if (currentUser) {
         if (typeof window !== 'undefined' && isAdminRoutePath(window.location.pathname)) {
@@ -93,7 +104,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           role: defaultRole,
           isActive: true,
         };
-        setProfile((prev) => prev || optimisticProfile);
+        setProfile((prev) => (prev && prev.uid === currentUser.uid ? prev : optimisticProfile));
         setLoading(false);
 
         try {
@@ -129,6 +140,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         } catch (err: any) {
           console.warn("Error fetching/creating profile", err);
         }
+
+        // Subscribe to live profile updates so tab access / role changes apply immediately
+        if (active) {
+          unsubscribeProfile = subscribeToUserProfile(currentUser.uid, (liveProfile) => {
+            if (!active || !liveProfile) return;
+            setProfile(liveProfile);
+          });
+        }
       } else {
         setProfile(null);
         clearAdminLoginSession();
@@ -138,6 +157,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return () => {
       active = false;
       clearTimeout(safetyTimer);
+      if (unsubscribeProfile) unsubscribeProfile();
       unsubscribe();
     };
   }, []);

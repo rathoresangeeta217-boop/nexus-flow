@@ -4,14 +4,15 @@ import type { GstTaxType } from './quotations';
 
 export const SELLER_COMPANY = {
   name: 'SRK MODULAR FURNITURE CO.',
-  addressLine1: '7 Km, Behind Halt Restaurant, Agra Road',
-  addressLine2: 'Jaipur, Rajasthan - 302031, India',
-  fullAddress: '7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India',
+  addressLine1: 'Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya',
+  addressLine2: 'Agra Road Highway, Jaipur, Rajasthan, PIN 302031',
+  fullAddress: 'Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031',
   gstin: '08AAIPM7265R1ZR',
   pan: 'AAIPM7265R',
   stateName: 'Rajasthan',
   stateCode: '08',
   phone: '+91-7878590209',
+  piPhone: '+91-6376165128',
   email: 'Sales@srkmodular.com',
   website: 'srkmodular.com',
   jurisdiction: 'JAIPUR',
@@ -489,32 +490,40 @@ export async function generateProformaInvoicePDF(payload: QuotationInvoicePayloa
   }
 
   const sellerX = left + logoOffset;
+  const badgeW = 62;
+  const badgeX = right - badgeW;
+  const sellerMaxW = Math.max(85, badgeX - sellerX - 4);
+
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13.5);
   doc.setTextColor(...brandBrown);
-  doc.text(SELLER_COMPANY.name, sellerX, 19.8);
+  doc.text(SELLER_COMPANY.name, sellerX, 19.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
+  doc.setFontSize(7.4);
   doc.setTextColor(...slateMuted);
-  doc.text(SELLER_COMPANY.addressLine1, sellerX, 24);
-  doc.text(SELLER_COMPANY.addressLine2, sellerX, 27.6);
+  const sellerAddrLines: string[] = doc.splitTextToSize(SELLER_COMPANY.fullAddress, sellerMaxW);
+  let sellerY = 23.6;
+  sellerAddrLines.forEach((ln) => {
+    doc.text(ln, sellerX, sellerY);
+    sellerY += 3.4;
+  });
   doc.text(
-    `Ph: ${SELLER_COMPANY.phone}  |  Email: ${SELLER_COMPANY.email}`,
+    `Ph: ${SELLER_COMPANY.piPhone}  |  Email: ${SELLER_COMPANY.email}`,
     sellerX,
-    31.2
+    sellerY + 0.3
   );
+  sellerY += 3.8;
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...slateDark);
   doc.text(
     `GSTIN: ${SELLER_COMPANY.gstin}   |   PAN: ${SELLER_COMPANY.pan}   |   State: ${SELLER_COMPANY.stateName} (${SELLER_COMPANY.stateCode})`,
     sellerX,
-    35
+    sellerY
   );
+  sellerY += 3.5;
 
   // Right Banner Box: PROFORMA INVOICE
-  const badgeW = 62;
-  const badgeX = right - badgeW;
   doc.setFillColor(...brandBrown);
   doc.roundedRect(badgeX, 15, badgeW, 13.5, 1.5, 1.5, 'F');
   doc.setFont('helvetica', 'bold');
@@ -535,12 +544,13 @@ export async function generateProformaInvoicePDF(payload: QuotationInvoicePayloa
   doc.text(`Date: ${formatReadableDate(payload.documentDate)}`, right, 36.2, { align: 'right' });
 
   // Divider
+  const dividerY = Math.max(39.5, sellerY);
   doc.setDrawColor(...borderLight);
   doc.setLineWidth(0.35);
-  doc.line(left, 39, right, 39);
+  doc.line(left, dividerY, right, dividerY);
 
   // Two-column Buyer & PI Metadata Cards
-  const cardTopY = 42;
+  const cardTopY = dividerY + 3;
   const cardGap = 4;
   const cardW = (contentW - cardGap) / 2; // 91mm
   const leftCardX = left;
@@ -914,7 +924,7 @@ export async function generateProformaInvoicePDF(payload: QuotationInvoicePayloa
     doc.setFontSize(7.2);
     doc.setTextColor(...slateMuted);
     doc.text(
-      'Proforma Invoice (Not a GST Tax Invoice)  |  SRK Modular Furniture Co.  |  +91-7878590209',
+      `Proforma Invoice (Not a GST Tax Invoice)  |  SRK Modular Furniture Co.  |  ${SELLER_COMPANY.piPhone}`,
       left,
       285.3
     );

@@ -13,7 +13,8 @@ import {
   Sparkles,
   Layers,
   FileSpreadsheet,
-  ReceiptText
+  ReceiptText,
+  ClipboardCheck
 } from 'lucide-react';
 import { Badge } from '../components/Badge';
 import { CreateQuotationModal } from '../components/CreateQuotationModal';
@@ -21,6 +22,7 @@ import {
   QuotationInvoiceModal,
   InvoiceDocumentMode
 } from '../components/QuotationInvoiceModal';
+import { QuotationChecklistModal } from '../components/QuotationChecklistModal';
 import { subscribeToProducts, Product } from '../lib/products';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -53,6 +55,7 @@ export function QuotationsTab({
     quotation: SavedQuotation;
     mode: InvoiceDocumentMode;
   } | null>(null);
+  const [checklistQuotation, setChecklistQuotation] = useState<SavedQuotation | null>(null);
 
   useEffect(() => {
     const unsub = subscribeToProducts(setProducts);
@@ -293,7 +296,7 @@ export function QuotationsTab({
                             <span>E-Signed: {q.signedByName}</span>
                           </div>
                         )}
-                        {(q.piNo || q.taxInvoiceNo) && (
+                        {(q.piNo || q.taxInvoiceNo || q.checklistGeneratedAt) && (
                           <div className="flex flex-col items-start gap-1 mt-1.5">
                             {q.piNo && (
                               <button
@@ -317,6 +320,17 @@ export function QuotationsTab({
                               >
                                 <ReceiptText className="w-2.5 h-2.5 shrink-0" />
                                 <span>INV: {q.taxInvoiceNo}</span>
+                              </button>
+                            )}
+                            {q.checklistGeneratedAt && (
+                              <button
+                                type="button"
+                                onClick={() => setChecklistQuotation(q)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10px] font-semibold text-indigo-800 cursor-pointer transition-colors"
+                                title="Open Saved Product Checklist"
+                              >
+                                <ClipboardCheck className="w-2.5 h-2.5 shrink-0" />
+                                <span>Checklist Ready</span>
                               </button>
                             )}
                           </div>
@@ -443,6 +457,15 @@ export function QuotationsTab({
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => setChecklistQuotation(q)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors cursor-pointer"
+                              title="Create & Download A4 Portrait Product Checklist PDF"
+                            >
+                              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>Checklist</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setInvoiceModalState({ quotation: q, mode: 'pi' })}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer"
                               title="Generate Professional Proforma Invoice (PI) PDF"
@@ -521,6 +544,14 @@ export function QuotationsTab({
         onClose={() => setInvoiceModalState(null)}
         signerName={currentSigner.name}
         signerEmail={currentSigner.email}
+      />
+
+      {/* Product Production Checklist Modal (A4 Portrait, 1 Product per Page) */}
+      <QuotationChecklistModal
+        quotation={checklistQuotation}
+        products={products}
+        onClose={() => setChecklistQuotation(null)}
+        signerName={currentSigner.name}
       />
 
       {/* Delete Confirmation Modal */}

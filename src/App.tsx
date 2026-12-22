@@ -1,37 +1,149 @@
 
-import { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import { ScanLine } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { BottomNav } from './components/BottomNav';
 import { Header } from './components/Header';
 import { MobileDrawer } from './components/MobileDrawer';
-import { OrdersTab } from './tabs/OrdersTab';
-import { PurchaseTab } from './tabs/PurchaseTab';
-import { ProductsTab } from './tabs/ProductsTab';
-import { QuotationsTab } from './tabs/QuotationsTab';
-import { ShowroomTab } from './tabs/ShowroomTab';
 import { StorefrontTab } from './tabs/StorefrontTab';
-import { ProductionTab } from './tabs/ProductionTab';
-import { DispatchedTab } from './tabs/DispatchedTab';
-import { InstallationTab } from './tabs/InstallationTab';
-import { PaymentsTab } from './tabs/PaymentsTab';
-import { AnalyticsTab } from './tabs/AnalyticsTab';
 import { VendorQuoteForm } from './components/VendorQuoteForm';
-import { InventoryTab } from './tabs/InventoryTab';
 import { TabName, ShowroomSubTab } from './types';
 import { AdminApprovalView } from './components/AdminApprovalView';
 import { ShowroomQrDetailPage } from './components/ShowroomQrDetailPage';
 import { ScannerOnlyApp } from './components/ScannerOnlyApp';
 import { useAuth } from './contexts/AuthContext';
 import { AuthView } from './components/AuthView';
-import { UsersTab } from './tabs/UsersTab';
 import { subscribeToOrders, Order } from './lib/orders';
 import { Product } from './lib/products';
+import { canAccessTab, getFirstAllowedTab, UserProfile } from './lib/users';
+
+function lazyTab<T extends React.ComponentType<any>>(loader: () => Promise<T>) {
+  return React.lazy(async () => {
+    try {
+      const mod = await loader();
+      return { default: mod };
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        const key = 'srk_chunk_reload_at';
+        const last = Number(sessionStorage.getItem(key) || 0);
+        if (Date.now() - last > 15_000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+const OrdersTab = lazyTab(() => import('./tabs/OrdersTab').then((m) => m.OrdersTab));
+const PurchaseTab = lazyTab(() => import('./tabs/PurchaseTab').then((m) => m.PurchaseTab));
+const ProductsTab = lazyTab(() => import('./tabs/ProductsTab').then((m) => m.ProductsTab));
+const QuotationsTab = lazyTab(() => import('./tabs/QuotationsTab').then((m) => m.QuotationsTab));
+const ShowroomTab = lazyTab(() => import('./tabs/ShowroomTab').then((m) => m.ShowroomTab));
+const ProductionTab = lazyTab(() => import('./tabs/ProductionTab').then((m) => m.ProductionTab));
+const DispatchedTab = lazyTab(() => import('./tabs/DispatchedTab').then((m) => m.DispatchedTab));
+const InstallationTab = lazyTab(() => import('./tabs/InstallationTab').then((m) => m.InstallationTab));
+const PaymentsTab = lazyTab(() => import('./tabs/PaymentsTab').then((m) => m.PaymentsTab));
+const AnalyticsTab = lazyTab(() => import('./tabs/AnalyticsTab').then((m) => m.AnalyticsTab));
+const InventoryTab = lazyTab(() => import('./tabs/InventoryTab').then((m) => m.InventoryTab));
+const UsersTab = lazyTab(() => import('./tabs/UsersTab').then((m) => m.UsersTab));
+
+const MAX_WARM_TABS = 3;
 
 const isAdminLoginUrl = (pathname: string) => /^\/adminlogin\/?$/i.test(pathname);
 const isAdminPanelUrl = (pathname: string) => /^\/admin(\/|$)/i.test(pathname) && !isAdminLoginUrl(pathname);
 const isScannerOnlyUrl = (pathname: string) => /^\/(scan|scanner)\/?$/i.test(pathname);
 const isProductUrl = (pathname: string) => /^\/product\/[^/?#]+\/?$/i.test(pathname);
+
+const TabLoadingFallback = (
+  <div className="w-full py-20 flex flex-col items-center justify-center text-slate-400 gap-2">
+    <div className="w-7 h-7 rounded-full border-2 border-slate-200 border-t-indigo-600 animate-spin" />
+    <span className="text-xs font-medium">Loading view...</span>
+  </div>
+);
+
+const CachedTabPane = React.memo(function CachedTabPane({
+  tab,
+  isActive,
+  searchQuery,
+  profile,
+  showroomSubTab,
+  onShowroomSubTabChange,
+  onSelectTab,
+  onOpenAdminLogin,
+  onOpenAdminPanel,
+  scannedProduct,
+  scannedToken,
+  onReturnToScanner,
+}: {
+  tab: TabName;
+  isActive: boolean;
+  searchQuery: string;
+  profile?: UserProfile | null;
+  showroomSubTab: ShowroomSubTab;
+  onShowroomSubTabChange: (sub: ShowroomSubTab) => void;
+  onSelectTab: (tab: TabName) => void;
+  onOpenAdminLogin: () => void;
+  onOpenAdminPanel: (tab?: TabName) => void;
+  scannedProduct?: Product | null;
+  scannedToken?: string;
+  onReturnToScanner: () => void;
+}) {
+  if (tab === 'Storefront') {
+    return (
+      <div className={isActive ? 'block w-full min-h-full' : 'hidden'}>
+        <StorefrontTab
+          setActiveTab={onSelectTab}
+          onOpenAdminLogin={onOpenAdminLogin}
+          onOpenAdminPanel={onOpenAdminPanel}
+          initialProduct={scannedProduct}
+          initialProductToken={scannedToken}
+        />
+        {isActive && scannedToken && (
+          <button
+            type="button"
+            onClick={onReturnToScanner}
+            className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
+          >
+            <ScanLine className="w-4 h-4 text-emerald-400" />
+            Scan Next
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={isActive ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
+      <div className="max-w-[1600px] mx-auto min-h-full">
+        <Suspense fallback={TabLoadingFallback}>
+          {tab === 'Orders' && canAccessTab(profile, 'Orders') && <OrdersTab searchQuery={searchQuery} />}
+          {tab === 'Purchase' && canAccessTab(profile, 'Purchase') && <PurchaseTab searchQuery={searchQuery} />}
+          {tab === 'Inventory' && canAccessTab(profile, 'Inventory') && <InventoryTab searchQuery={searchQuery} />}
+          {tab === 'Products' && canAccessTab(profile, 'Products') && <ProductsTab searchQuery={searchQuery} />}
+          {tab === 'Quotations' && canAccessTab(profile, 'Quotations') && (
+            <QuotationsTab searchQuery={searchQuery} setActiveTab={onSelectTab} />
+          )}
+          {tab === 'Showroom' && canAccessTab(profile, 'Showroom') && (
+            <ShowroomTab
+              searchQuery={searchQuery}
+              activeSubTab={showroomSubTab}
+              onSubTabChange={onShowroomSubTabChange}
+              setActiveTab={onSelectTab}
+            />
+          )}
+          {tab === 'Production' && canAccessTab(profile, 'Production') && <ProductionTab searchQuery={searchQuery} />}
+          {tab === 'Installation' && canAccessTab(profile, 'Installation') && <InstallationTab searchQuery={searchQuery} />}
+          {tab === 'Dispatched' && canAccessTab(profile, 'Dispatched') && <DispatchedTab searchQuery={searchQuery} />}
+          {tab === 'Payments' && canAccessTab(profile, 'Payments') && <PaymentsTab searchQuery={searchQuery} />}
+          {tab === 'Analytics' && canAccessTab(profile, 'Analytics') && <AnalyticsTab />}
+          {(tab as string) === 'Users' && canAccessTab(profile, 'Users') && <UsersTab />}
+        </Suspense>
+      </div>
+    </div>
+  );
+});
 
 export default function App() {
   const { user, profile, loading, isAdminSession, markAdminLoginSession } = useAuth();
@@ -48,6 +160,7 @@ export default function App() {
     }
     return 'Storefront';
   });
+  const [warmTabs, setWarmTabs] = useState<TabName[]>(() => [activeTab]);
   const [showroomSubTab, setShowroomSubTab] = useState<ShowroomSubTab>(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem('srk_showroom_subtab') : null;
     if (saved === 'overview' || saved === 'stock' || saved === 'scans') {
@@ -61,7 +174,16 @@ export default function App() {
     product?: Product | null;
   } | null>(null);
 
-  const handleOpenScannedProduct = (productToken: string, initialProduct?: Product | null) => {
+  const handleSelectTab = useCallback((nextTab: TabName) => {
+    setActiveTab(nextTab);
+    setSearchQuery('');
+    setWarmTabs((prev) => {
+      if (prev[0] === nextTab) return prev;
+      return [nextTab, ...prev.filter((t) => t !== nextTab)].slice(0, MAX_WARM_TABS);
+    });
+  }, []);
+
+  const handleOpenScannedProduct = useCallback((productToken: string, initialProduct?: Product | null) => {
     const cleanToken = String(productToken || '').trim();
     if (!cleanToken) return;
     const nextPath = `/product/${encodeURIComponent(cleanToken)}`;
@@ -74,10 +196,10 @@ export default function App() {
     }
     setScannedProductLaunch({ token: cleanToken, product: initialProduct || null });
     setCurrentPath(nextPath);
-    setActiveTab('Storefront');
-  };
+    handleSelectTab('Storefront');
+  }, [handleSelectTab]);
 
-  const handleReturnToScanner = () => {
+  const handleReturnToScanner = useCallback(() => {
     setScannedProductLaunch(null);
     if (typeof window !== 'undefined') {
       try {
@@ -87,7 +209,7 @@ export default function App() {
       }
     }
     setCurrentPath('/scan');
-  };
+  }, []);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -99,33 +221,34 @@ export default function App() {
       if (isAdminLoginUrl(nextPath) || isAdminPanelUrl(nextPath)) {
         setActiveTab(prev => (prev === 'Storefront' ? 'Orders' : prev));
       } else {
-        setActiveTab('Storefront');
+        handleSelectTab('Storefront');
       }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [handleSelectTab]);
 
-  const handleOpenAdminLogin = () => {
+  const handleOpenAdminLogin = useCallback(() => {
     if (typeof window !== 'undefined') {
       try {
         window.history.pushState({}, '', '/adminlogin');
       } catch {}
     }
     setCurrentPath('/adminlogin');
-  };
+  }, []);
 
-  const handleOpenAdminPanel = (targetTab?: TabName) => {
+  const handleOpenAdminPanel = useCallback((targetTab?: TabName) => {
     if (typeof window !== 'undefined') {
       try {
         window.history.pushState({}, '', '/admin');
       } catch {}
     }
     setCurrentPath('/admin');
-    setActiveTab(targetTab && targetTab !== 'Storefront' ? targetTab : 'Orders');
-  };
+    const fallbackTab = getFirstAllowedTab(profile) || 'Orders';
+    handleSelectTab(targetTab && targetTab !== 'Storefront' ? targetTab : fallbackTab);
+  }, [handleSelectTab, profile]);
 
-  const handleReturnToStorefront = () => {
+  const handleReturnToStorefront = useCallback(() => {
     try {
       localStorage.setItem('srk_active_tab', 'Storefront');
     } catch {}
@@ -134,15 +257,19 @@ export default function App() {
         window.history.pushState({}, '', '/');
       } catch {}
     }
-    setActiveTab('Storefront');
+    handleSelectTab('Storefront');
     setCurrentPath('/');
-  };
+  }, [handleSelectTab]);
 
   const prevActiveTabRef = useRef<TabName>(activeTab);
 
   useEffect(() => {
     if (activeTab) {
       localStorage.setItem('srk_active_tab', activeTab);
+      setWarmTabs((prev) => {
+        if (prev[0] === activeTab) return prev;
+        return [activeTab, ...prev.filter((t) => t !== activeTab)].slice(0, MAX_WARM_TABS);
+      });
     }
     const prevTab = prevActiveTabRef.current;
     prevActiveTabRef.current = activeTab;
@@ -170,7 +297,8 @@ export default function App() {
         window.history.replaceState({}, '', '/admin');
         setCurrentPath('/admin');
       }
-      setActiveTab(prev => (prev === 'Storefront' ? 'Orders' : prev));
+      const firstAllowed = getFirstAllowedTab(profile) || 'Orders';
+      setActiveTab((prev) => (prev === 'Storefront' ? firstAllowed : prev));
     }
   }, [currentPath, user, profile, loading, markAdminLoginSession]);
 
@@ -192,13 +320,14 @@ export default function App() {
   useEffect(() => {
     const handleNavigate = (e: CustomEvent) => {
       const { tab, search } = e.detail;
-      setActiveTab(tab);
-      
-      setTimeout(() => setSearchQuery(search || ''), 10);
+      handleSelectTab(tab);
+      if (search) {
+        setTimeout(() => setSearchQuery(search), 10);
+      }
     };
     window.addEventListener('navigate', handleNavigate as EventListener);
     return () => window.removeEventListener('navigate', handleNavigate as EventListener);
-  }, []);
+  }, [handleSelectTab]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -215,11 +344,6 @@ export default function App() {
       setScannedQrCode(qrParam.trim().toUpperCase());
     }
   }, []);
-
-  // Reset search query when changing tabs
-  useEffect(() => {
-    setSearchQuery('');
-  }, [activeTab]);
 
   if (isScannerOnlyUrl(currentPath)) {
     return <ScannerOnlyApp onOpenProduct={handleOpenScannedProduct} />;
@@ -300,17 +424,22 @@ export default function App() {
     );
   }
 
-  // Handle active tab fallback if a role doesn't have access to current tab
+  // Handle active tab fallback if user does not have access to the currently selected tab
+  const firstAllowedTab = getFirstAllowedTab(profile);
   let currentTab = activeTab;
-  if (profile) {
-    if (profile.role === 'employee' && activeTab !== 'Installation' && activeTab !== 'Storefront' && activeTab !== 'Inventory') {
-       currentTab = 'Installation';
-    } else if (profile.role === 'sales_executive' && (activeTab === 'Purchase' || activeTab === 'Production' || activeTab === 'Analytics' || activeTab === 'Users')) { 
-       currentTab = 'Orders';
-    } else if (profile.role === 'admin' && (activeTab === 'Analytics' || activeTab === 'Users')) { 
-       currentTab = 'Orders';
+  if (profile && activeTab !== 'Storefront' && !canAccessTab(profile, activeTab)) {
+    if (firstAllowedTab) {
+      currentTab = firstAllowedTab;
     }
   }
+  const hasCurrentTabAccess = currentTab === 'Storefront' || canAccessTab(profile, currentTab);
+
+  const visibleWarmTabs = (warmTabs.includes(currentTab)
+    ? warmTabs
+    : [currentTab, ...warmTabs].slice(0, MAX_WARM_TABS)
+  )
+    .slice()
+    .sort();
 
   return (
     <div className="flex h-screen bg-slate-50 text-slate-900 overflow-hidden font-sans selection:bg-indigo-100 selection:text-indigo-900">
@@ -318,7 +447,7 @@ export default function App() {
         <div className="hidden lg:flex shrink-0">
           <Sidebar
             activeTab={currentTab}
-            setActiveTab={setActiveTab}
+            setActiveTab={handleSelectTab}
             showroomSubTab={showroomSubTab}
             setShowroomSubTab={setShowroomSubTab}
           />
@@ -335,106 +464,44 @@ export default function App() {
         )}
         <main className="flex-1 overflow-y-auto p-0 pb-12 custom-scrollbar">
           <div className="w-full min-h-full">
-            <div className={currentTab === 'Orders' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <OrdersTab searchQuery={searchQuery} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Purchase' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <PurchaseTab searchQuery={searchQuery} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Inventory' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                <InventoryTab searchQuery={searchQuery} />
-              </div>
-            </div>
-            <div className={currentTab === 'Products' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductsTab searchQuery={searchQuery} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Quotations' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <QuotationsTab searchQuery={searchQuery} setActiveTab={setActiveTab} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Showroom' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && (
-                  <ShowroomTab
-                    searchQuery={searchQuery}
-                    activeSubTab={showroomSubTab}
-                    onSubTabChange={setShowroomSubTab}
-                    setActiveTab={setActiveTab}
-                  />
-                )}
-              </div>
-            </div>
-            <div className={currentTab === 'Storefront' ? 'block w-full min-h-full' : 'hidden'}>
-              <StorefrontTab
-                setActiveTab={setActiveTab}
-                onOpenAdminLogin={handleOpenAdminLogin}
-                onOpenAdminPanel={handleOpenAdminPanel}
-                initialProduct={scannedProductLaunch?.product}
-                initialProductToken={scannedProductLaunch?.token}
-              />
-              {scannedProductLaunch && (
-                <button
-                  type="button"
-                  onClick={handleReturnToScanner}
-                  className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
-                >
-                  <ScanLine className="w-4 h-4 text-emerald-400" />
-                  Scan Next
-                </button>
-              )}
-            </div>
-            <div className={currentTab === 'Production' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin') && <ProductionTab searchQuery={searchQuery} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Installation' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                <InstallationTab searchQuery={searchQuery} />
-              </div>
-            </div>
-            <div className={currentTab === 'Dispatched' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <DispatchedTab searchQuery={searchQuery} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Payments' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {(profile?.role === 'super_admin' || profile?.role === 'admin' || profile?.role === 'sales_executive') && <PaymentsTab searchQuery={searchQuery} />}
-              </div>
-            </div>
-            <div className={currentTab === 'Analytics' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {profile?.role === 'super_admin' && <AnalyticsTab />}
-              </div>
-            </div>
-            <div className={currentTab === 'Users' ? 'block w-full min-h-full p-3 sm:p-5 lg:p-8 pb-24 lg:pb-8' : 'hidden'}>
-              <div className="max-w-[1600px] mx-auto min-h-full">
-                {profile?.role === 'super_admin' && <UsersTab />}
-              </div>
-            </div>
+            {visibleWarmTabs.map((tabName) => {
+              const isTabActive = tabName === currentTab;
+              return (
+                <CachedTabPane
+                  key={tabName}
+                  tab={tabName}
+                  isActive={isTabActive}
+                  searchQuery={isTabActive ? searchQuery : ''}
+                  profile={profile}
+                  showroomSubTab={tabName === 'Showroom' ? showroomSubTab : 'overview'}
+                  onShowroomSubTabChange={setShowroomSubTab}
+                  onSelectTab={handleSelectTab}
+                  onOpenAdminLogin={handleOpenAdminLogin}
+                  onOpenAdminPanel={handleOpenAdminPanel}
+                  scannedProduct={tabName === 'Storefront' ? scannedProductLaunch?.product : undefined}
+                  scannedToken={tabName === 'Storefront' ? scannedProductLaunch?.token : undefined}
+                  onReturnToScanner={handleReturnToScanner}
+                />
+              );
+            })}
 
-            {/* Fallback if user's role does not have access to the selected tab */}
-            {currentTab !== 'Storefront' && currentTab !== 'Installation' && currentTab !== 'Inventory' && (!profile || (profile.role !== 'super_admin' && profile.role !== 'admin' && profile.role !== 'sales_executive')) && (
+            {/* Fallback if user has no permitted tabs or does not have access to the selected tab */}
+            {!hasCurrentTabAccess && (
               <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center max-w-lg mx-auto mt-12 shadow-sm">
                 <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-3">
                   <span className="text-xl font-bold">!</span>
                 </div>
                 <h3 className="text-lg font-bold text-slate-800 mb-1">Access Restricted</h3>
-                <p className="text-sm text-slate-500 mb-6">Your current role does not have permission to view the {currentTab} portal.</p>
+                <p className="text-sm text-slate-500 mb-6">
+                  {firstAllowedTab
+                    ? `Your account does not have permission to view the ${currentTab} tab.`
+                    : 'No portal tabs are currently enabled for your account. Please contact an administrator.'}
+                </p>
                 <button
-                  onClick={() => setActiveTab('Storefront')}
+                  onClick={() => handleSelectTab(firstAllowedTab || 'Storefront')}
                   className="px-5 py-2.5 bg-indigo-600 text-white rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm cursor-pointer"
                 >
-                  Return to Storefront
+                  {firstAllowedTab ? `Go to ${firstAllowedTab}` : 'Return to Storefront'}
                 </button>
               </div>
             )}
@@ -444,7 +511,7 @@ export default function App() {
           {currentTab !== 'Storefront' && (
             <BottomNav 
               activeTab={currentTab} 
-              setActiveTab={setActiveTab} 
+              setActiveTab={handleSelectTab} 
               onOpenMenu={() => setIsMobileMenuOpen(true)}
             />
           )}
@@ -456,7 +523,7 @@ export default function App() {
         isOpen={isMobileMenuOpen}
         onClose={() => setIsMobileMenuOpen(false)}
         activeTab={currentTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={handleSelectTab}
         showroomSubTab={showroomSubTab}
         setShowroomSubTab={setShowroomSubTab}
         orders={orders}

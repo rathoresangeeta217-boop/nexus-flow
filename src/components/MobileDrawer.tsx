@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { TabName, ShowroomSubTab } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { canAccessTab } from '../lib/users';
 import { cn } from '../lib/utils';
 import { Order } from '../lib/orders';
 
@@ -143,18 +144,11 @@ export function MobileDrawer({
             {/* Navigation Links */}
             <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5 custom-scrollbar">
               {['Operations', 'Analytics'].map((section) => {
-                const filteredNav = navigation.filter(n => {
-                  if (n.section !== section) return false;
-                  if (n.name === 'Installation' || n.name === 'Inventory') return true;
-                  if (profile?.role === 'super_admin') return true;
-                  if (profile?.role === 'admin') return n.name !== 'Analytics';
-                  if (profile?.role === 'sales_executive') {
-                    return n.name === 'Orders' || n.name === 'Showroom' || n.name === 'Payments' || n.name === 'Dispatched';
-                  }
-                  return false;
-                });
+                const filteredNav = navigation.filter(
+                  (n) => n.section === section && canAccessTab(profile, n.name as TabName)
+                );
 
-                const showUsers = section === 'Analytics' && profile?.role === 'super_admin';
+                const showUsers = section === 'Analytics' && canAccessTab(profile, 'Users');
 
                 if (filteredNav.length === 0 && !showUsers) return null;
 

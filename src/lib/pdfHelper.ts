@@ -3,6 +3,9 @@ import autoTable from 'jspdf-autotable';
 import { getProductFile, getVariantFile } from './fileStorage';
 import { calculatePhaseGstAdjustment, getPaymentForOrder } from './payments';
 
+export const COMPANY_ADDRESS_LINE_1 = 'Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya';
+export const COMPANY_ADDRESS_LINE_2 = 'Agra Road Highway, Jaipur, Rajasthan, PIN 302031';
+export const COMPANY_FULL_ADDRESS = `${COMPANY_ADDRESS_LINE_1}, ${COMPANY_ADDRESS_LINE_2}`;
 
 const addPageBorder = (doc: any) => {
   const pageCount = (doc as any).internal.getNumberOfPages();
@@ -246,17 +249,18 @@ export const generatePOPDF = async (
   doc.rect(0, 0, 210, 40, 'F');
 
   // Company Info
-  doc.setFontSize(22);
+  doc.setFontSize(20);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(139, 69, 19);
-  doc.text('Srk Modular furniture co.', 105, 18, { align: 'center' });
+  doc.text('Srk Modular furniture co.', 105, 15, { align: 'center' });
 
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setFont("helvetica", "normal");
   setGrayText();
-  doc.text('7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India', 105, 24, { align: 'center' });
-  doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com | Website: https://srkmodular.com/', 105, 29, { align: 'center' });
-  doc.text('GSTIN: 08AAIPM7265R1ZR', 105, 34, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_1, 105, 21.5, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_2, 105, 26, { align: 'center' });
+  doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com | Website: https://srkmodular.com/', 105, 31, { align: 'center' });
+  doc.text('GSTIN: 08AAIPM7265R1ZR', 105, 36, { align: 'center' });
 
   // Border Line
   doc.setDrawColor(139, 69, 19);
@@ -297,7 +301,7 @@ export const generatePOPDF = async (
   doc.text('Bill / Ship To:', 196, 83, { align: 'right' });
   doc.setFont("helvetica", "normal");
   doc.text('Srk Modular furniture co.', 196, 89, { align: 'right' });
-  const buyerAddress = doc.splitTextToSize('7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India', 80);
+  const buyerAddress = doc.splitTextToSize(COMPANY_FULL_ADDRESS, 80);
   doc.text(buyerAddress, 196, 95, { align: 'right' });
   const buyerEmailY = 95 + (buyerAddress.length * 5);
   doc.text('Mobile: +91-7878590209', 196, buyerEmailY, { align: 'right' });
@@ -429,17 +433,18 @@ export const generateDispatchPDF = async (order: any, showFare: boolean, docType
   doc.rect(0, 0, 210, 40, 'F');
 
   // Company Info
-  doc.setFontSize(22);
+  doc.setFontSize(20);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(139, 69, 19);
-  doc.text('Srk Modular furniture co.', 105, 18, { align: 'center' });
+  doc.text('Srk Modular furniture co.', 105, 15, { align: 'center' });
   
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setFont("helvetica", "normal");
   setGrayText();
-  doc.text('7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India', 105, 24, { align: 'center' });
-  doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com', 105, 29, { align: 'center' });
-  doc.text('GSTIN: 08AAIPM7265R1ZR', 105, 34, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_1, 105, 21.5, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_2, 105, 26, { align: 'center' });
+  doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com', 105, 31, { align: 'center' });
+  doc.text('GSTIN: 08AAIPM7265R1ZR', 105, 36, { align: 'center' });
 
   // Border Line
   doc.setDrawColor(139, 69, 19);
@@ -651,17 +656,18 @@ export const generatePaymentReminderPDF = async (order: any, paymentRecord?: any
   doc.rect(0, 0, 210, 40, 'F');
 
   // Company Info
-  doc.setFontSize(22);
+  doc.setFontSize(20);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(139, 69, 19);
-  doc.text('Srk Modular furniture co.', 105, 18, { align: 'center' });
+  doc.text('Srk Modular furniture co.', 105, 15, { align: 'center' });
   
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setFont("helvetica", "normal");
   setGrayText();
-  doc.text('7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India', 105, 24, { align: 'center' });
-  doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com', 105, 29, { align: 'center' });
-  doc.text('GSTIN: 08AAIPM7265R1ZR', 105, 34, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_1, 105, 21.5, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_2, 105, 26, { align: 'center' });
+  doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com', 105, 31, { align: 'center' });
+  doc.text('GSTIN: 08AAIPM7265R1ZR', 105, 36, { align: 'center' });
 
   // Border Line
   doc.setDrawColor(139, 69, 19);
@@ -966,17 +972,20 @@ export const generateSatisfactionFormPDF = async (order: any, installerDetails: 
 
   // Header
   doc.setFillColor(139, 69, 19);
-  doc.rect(0, 0, 210, 40, 'F');
+  doc.rect(0, 0, 210, 44, 'F');
   
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(24);
-  doc.text('SRK MODULAR FURNITURE CO', 105, 20, { align: 'center' });
-  doc.setFontSize(14);
+  doc.setFontSize(22);
+  doc.text('SRK MODULAR FURNITURE CO', 105, 17, { align: 'center' });
+  doc.setFontSize(12.5);
   doc.setFont("helvetica", "normal");
-  doc.text('Customer Satisfaction Letter', 105, 30, { align: 'center' });
+  doc.text('Customer Satisfaction Letter', 105, 25, { align: 'center' });
+  doc.setFontSize(8.5);
+  doc.text(COMPANY_ADDRESS_LINE_1, 105, 32, { align: 'center' });
+  doc.text(COMPANY_ADDRESS_LINE_2, 105, 37, { align: 'center' });
   
-  y = 50;
+  y = 52;
   doc.setTextColor(0, 0, 0);
 
   // Customer & Order Info
@@ -1353,29 +1362,35 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     }
   }
 
-  doc.setFontSize(17);
+  doc.setFontSize(16.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(139, 69, 19);
-  doc.text('SRK MODULAR FURNITURE CO.', textStartX, 16, { align: textAlign });
+  doc.text('SRK MODULAR FURNITURE CO.', textStartX, 15.2, { align: textAlign });
 
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setFont('helvetica', 'normal');
   setGrayText();
   doc.text(
-    '7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India',
+    COMPANY_ADDRESS_LINE_1,
     textStartX,
-    21.5,
+    20,
     { align: textAlign }
   );
   doc.text(
-    'Mobile: +91-7878590209  |  Email: Sales@srkmodular.com  |  Web: srkmodular.com',
+    COMPANY_ADDRESS_LINE_2,
     textStartX,
-    26,
+    23.8,
+    { align: textAlign }
+  );
+  doc.text(
+    'Mobile: +91-6376165128  |  Email: Sales@srkmodular.com  |  Web: srkmodular.com',
+    textStartX,
+    27.8,
     { align: textAlign }
   );
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(51, 65, 85);
-  doc.text('GSTIN: 08AAIPM7265R1ZR', textStartX, 30.8, { align: textAlign });
+  doc.text('GSTIN: 08AAIPM7265R1ZR', textStartX, 32, { align: textAlign });
 
   // Accent Rule
   doc.setDrawColor(139, 69, 19);
@@ -1998,7 +2013,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     doc.setFont('helvetica', 'normal');
     setGrayText();
     doc.text(
-      'Thank you for choosing SRK Modular Furniture Co.  |  +91-7878590209  |  Sales@srkmodular.com',
+      'Thank you for choosing SRK Modular Furniture Co.  |  +91-6376165128  |  Sales@srkmodular.com',
       12,
       285.5
     );

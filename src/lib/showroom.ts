@@ -1639,25 +1639,34 @@ export const generateUnscannedSoldReportPDF = (
   const totalValue = unscannedUnits.reduce((s, u) => s + (Number(u.unitPrice) || 0), 0);
 
   doc.setFillColor(248, 250, 252);
-  doc.rect(7, 7, 196, 26, 'F');
+  doc.rect(7, 7, 196, 28, 'F');
 
-  doc.setFontSize(16);
+  doc.setFontSize(15.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(139, 69, 19);
-  doc.text('SRK MODULAR FURNITURE CO.', 105, 16, { align: 'center' });
+  doc.text('SRK MODULAR FURNITURE CO.', 105, 14.2, { align: 'center' });
 
-  doc.setFontSize(8.5);
+  doc.setFontSize(7.5);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(100, 116, 139);
-  doc.text('Weekly Showroom QR Audit — Unscanned Products (Presumed Sold)', 105, 22, {
+  doc.text('Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya', 105, 18.8, {
     align: 'center'
   });
-  doc.text(`Audit Period: ${weekLabel}  |  Generated: ${new Date().toLocaleDateString('en-IN')}`, 105, 27.5, {
+  doc.text('Agra Road Highway, Jaipur, Rajasthan, PIN 302031', 105, 22.4, {
+    align: 'center'
+  });
+
+  doc.setFontSize(8.2);
+  doc.text('Weekly Showroom QR Audit — Unscanned Products (Presumed Sold)', 105, 27, {
+    align: 'center'
+  });
+  doc.setFontSize(7.8);
+  doc.text(`Audit Period: ${weekLabel}  |  Generated: ${new Date().toLocaleDateString('en-IN')}`, 105, 31.5, {
     align: 'center'
   });
 
   doc.setFillColor(185, 28, 28);
-  doc.roundedRect(12, 36, 186, 8, 1.5, 1.5, 'F');
+  doc.roundedRect(12, 36.5, 186, 8, 1.5, 1.5, 'F');
   doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(255, 255, 255);
@@ -1723,26 +1732,32 @@ export const generateShowroomBillPDF = (bill: ShowroomBill) => {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   doc.setFillColor(248, 250, 252);
-  doc.rect(7, 7, 196, 28, 'F');
+  doc.rect(7, 7, 196, 29, 'F');
 
-  doc.setFontSize(17);
+  doc.setFontSize(16.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(139, 69, 19);
-  doc.text('SRK MODULAR FURNITURE CO.', 105, 16, { align: 'center' });
+  doc.text('SRK MODULAR FURNITURE CO.', 105, 14.8, { align: 'center' });
 
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(100, 116, 139);
   doc.text(
-    '7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India',
+    'Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya',
     105,
-    21.5,
+    19.8,
+    { align: 'center' }
+  );
+  doc.text(
+    'Agra Road Highway, Jaipur, Rajasthan, PIN 302031',
+    105,
+    23.6,
     { align: 'center' }
   );
   doc.text(
     'Mobile: +91-7878590209  |  Email: Sales@srkmodular.com  |  GSTIN: 08AAIPM7265R1ZR',
     105,
-    26.5,
+    28.8,
     { align: 'center' }
   );
 
@@ -2572,22 +2587,30 @@ export function exportCustomerFootfallPdf(
   const pageW = 297;
 
   doc.setFillColor(248, 250, 252);
-  doc.rect(7, 7, pageW - 14, 24, 'F');
+  doc.rect(7, 7, pageW - 14, 25, 'F');
 
   doc.setFontSize(15);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
-  doc.text('SRK MODULAR FURNITURE CO. — SHOWROOM CUSTOMER WALK-IN REPORT', pageW / 2, 16, {
+  doc.text('SRK MODULAR FURNITURE CO. — SHOWROOM CUSTOMER WALK-IN REPORT', pageW / 2, 15, {
     align: 'center'
   });
 
-  doc.setFontSize(8.5);
+  doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(100, 116, 139);
   doc.text(
+    'Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031',
+    pageW / 2,
+    20.5,
+    { align: 'center' }
+  );
+
+  doc.setFontSize(8.2);
+  doc.text(
     `Date Range: ${options.rangeLabel}  |  Generated: ${new Date().toLocaleDateString('en-IN')} ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
     pageW / 2,
-    23.5,
+    26.5,
     { align: 'center' }
   );
 

@@ -368,11 +368,13 @@ export const WorkstationTechnicalInfographicModal: React.FC<WorkstationTechnical
 
       // Footer
       pdf.setDrawColor(203, 213, 225);
-      pdf.line(margin, pageHeight - 8, pageWidth - margin, pageHeight - 8);
+      pdf.line(margin, pageHeight - 10.5, pageWidth - margin, pageHeight - 10.5);
       pdf.setFontSize(6);
       pdf.setTextColor(148, 163, 184);
-      pdf.text('SRK MODULAR FURNITURE • 2D TECHNICAL CAD LINE DRAWINGS & QUOTATION SPECIFICATIONS • ALL DIMENSIONS IN MM', margin, pageHeight - 4.5);
-      pdf.text('Page 1 of 1 (Print-Ready A4)', pageWidth - margin, pageHeight - 4.5, { align: 'right' });
+      pdf.text('SRK MODULAR FURNITURE • 2D TECHNICAL CAD LINE DRAWINGS & QUOTATION SPECIFICATIONS • ALL DIMENSIONS IN MM', margin, pageHeight - 6.8);
+      pdf.text('Page 1 of 1 (Print-Ready A4)', pageWidth - margin, pageHeight - 6.8, { align: 'right' });
+      pdf.setTextColor(100, 116, 139);
+      pdf.text('Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031', margin, pageHeight - 3.2);
 
       pdf.save(`SRK_Modular_2D_CAD_and_Quotation_Specs_${widthMm}x${depthMm}_${personQty}P.pdf`);
       setDownloadSuccess('A4 2D CAD & Quotation Specs PDF Saved!');

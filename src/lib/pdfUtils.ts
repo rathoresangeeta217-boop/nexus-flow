@@ -26,6 +26,75 @@ export function isPdfFile(fileOrMime: File | string): boolean {
 }
 
 /**
+ * Extracts readable row-aligned text from all pages of a digital PDF using pdfjs-dist.
+ * Returns an empty string for scanned/image-only PDFs.
+ */
+export async function extractTextFromPdf(pdfInput: File | string, maxPages = 10): Promise<string> {
+  try {
+    let arrayBuffer: ArrayBuffer;
+    if (pdfInput instanceof File) {
+      arrayBuffer = await pdfInput.arrayBuffer();
+    } else if (typeof pdfInput === 'string' && pdfInput.startsWith('data:')) {
+      const base64 = pdfInput.split(',')[1] || '';
+      const binaryString = window.atob(base64);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      arrayBuffer = bytes.buffer;
+    } else {
+      return '';
+    }
+
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer),
+      useSystemFonts: true,
+      isEvalSupported: false
+    });
+
+    const pdf = await loadingTask.promise;
+    const totalPages = Math.min(pdf.numPages, maxPages);
+    const pageTexts: string[] = [];
+
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const content = await page.getTextContent();
+      const rows: Array<{ y: number; items: Array<{ x: number; str: string }> }> = [];
+
+      for (const rawItem of content.items as any[]) {
+        const str = typeof rawItem?.str === 'string' ? rawItem.str.trim() : '';
+        if (!str) continue;
+        const transform = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0];
+        const x = Number(transform[4]) || 0;
+        const y = Number(transform[5]) || 0;
+
+        let targetRow = rows.find((r) => Math.abs(r.y - y) <= 3.5);
+        if (!targetRow) {
+          targetRow = { y, items: [] };
+          rows.push(targetRow);
+        }
+        targetRow.items.push({ x, str });
+      }
+
+      // Sort top-to-bottom (higher Y first in PDF coordinate space) and left-to-right within each row
+      rows.sort((a, b) => b.y - a.y);
+      const lines = rows.map((row) => {
+        row.items.sort((a, b) => a.x - b.x);
+        return row.items.map((it) => it.str).join('  ').replace(/\s{3,}/g, '  ').trim();
+      });
+
+      pageTexts.push(lines.filter(Boolean).join('\n'));
+    }
+
+    return pageTexts.filter(Boolean).join('\n--- PAGE BREAK ---\n').trim();
+  } catch (err) {
+    console.warn('PDF text extraction skipped:', err);
+    return '';
+  }
+}
+
+/**
  * Converts a PDF file or data URL into a compressed JPEG image data URL of its page(s).
  * This makes scanning ultra-fast, eliminates Vercel payload limits, and ensures 100% OCR precision with Gemini.
  */

@@ -49,15 +49,16 @@ export function CartModal({ isOpen, onClose, cart, updateQuantity, removeFromCar
         // Header
         doc.setFont("helvetica", "bold");
         setBrownText();
-        doc.setFontSize(22);
-        doc.text('Srk Modular furniture co.', 105, 20, { align: 'center' });
+        doc.setFontSize(20);
+        doc.text('Srk Modular furniture co.', 105, 17, { align: 'center' });
         
-        doc.setFontSize(9);
+        doc.setFontSize(8.5);
         doc.setFont("helvetica", "normal");
         setGrayText();
-        doc.text('7 Km, Behind Halt Restaurant, Agra Road, Jaipur, Rajasthan - 302031, India', 105, 27, { align: 'center' });
-        doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com | Website: https://srkmodular.com/', 105, 32, { align: 'center' });
-        doc.text('GST: 08AAIPM7265R1ZR', 105, 37, { align: 'center' });
+        doc.text('Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya', 105, 23, { align: 'center' });
+        doc.text('Agra Road Highway, Jaipur, Rajasthan, PIN 302031', 105, 27.5, { align: 'center' });
+        doc.text('Mobile: +91-7878590209 | Email: Sales@srkmodular.com | Website: https://srkmodular.com/', 105, 32.5, { align: 'center' });
+        doc.text('GST: 08AAIPM7265R1ZR', 105, 37.5, { align: 'center' });
 
         // Brown line
         doc.setDrawColor(139, 69, 19);

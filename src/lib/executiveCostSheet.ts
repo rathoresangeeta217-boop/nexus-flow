@@ -469,6 +469,7 @@ export function buildExecutiveTableCostSheetWorkbook(
   const pctFmt = '0.0%';
 
   aoa.push([`SRK MODULAR FURNITURE CO. — MANUFACTURING COST SHEET (1 UNIT)`]);
+  aoa.push(['Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031']);
   aoa.push(['Model / Product Code', modelName, '', 'Date', dateStr, '', '']);
   aoa.push(['Main Desk Size', mainSizeDisplay, '', 'Side Return Storage', returnSizeDisplay, '', '']);
   aoa.push(['Board Material', matCfg.displayName, '', 'Quantity', 1, 'Unit', '']);
@@ -706,11 +707,15 @@ export function buildExecutiveTableCostSheetWorkbook(
     { wch: 15 },
     { wch: 16 },
   ];
-  ws1['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }];
+  ws1['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+  ];
 
   // Sheet 2: Size x Material Cost & Pricing Matrix
   const aoa2: Array<Array<string | number | XLSX.CellObject>> = [];
   aoa2.push([`${modelName} — ALL SIZES & MATERIALS COST / PRICING MATRIX`]);
+  aoa2.push(['Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031']);
   aoa2.push([]);
   aoa2.push([
     'Size (Feet & mm)',
@@ -775,11 +780,15 @@ export function buildExecutiveTableCostSheetWorkbook(
     { wch: 16 },
     { wch: 24 },
   ];
-  ws2['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }];
+  ws2['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 8 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 8 } },
+  ];
 
   // Sheet 3: Raw Material Base Rates Master (Per Sq.Ft., Per Rmt, Per Nos)
   const aoa3: Array<Array<string | number | XLSX.CellObject>> = [];
   aoa3.push(['SRK MODULAR FURNITURE CO. — RAW MATERIAL BASE RATES (PER SQ.FT. & PER NOS)']);
+  aoa3.push(['Khasra No. 503/651, Balti Factory Compound, Near Prem Nagar Puliya, Agra Road Highway, Jaipur, Rajasthan, PIN 302031']);
   aoa3.push([]);
   aoa3.push(['Sr.', 'Category', 'Raw Material Name', 'Standard Size / Spec', 'Base Unit', 'Base Rate (₹)', 'Pack / Sheet Equivalent']);
   RAW_MATERIAL_MASTER_BASE_RATES.forEach((entry, idx) => {
@@ -804,7 +813,10 @@ export function buildExecutiveTableCostSheetWorkbook(
     { wch: 15 },
     { wch: 24 },
   ];
-  ws3['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }];
+  ws3['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+  ];
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws1, 'Cost Sheet (1 Unit)');
