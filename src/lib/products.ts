@@ -674,7 +674,8 @@ export const ensureExecutiveTableStandardVariants = (
   }
 
   const suppressedSet = new Set(Array.isArray(suppressedKeys) ? suppressedKeys : []);
-  const prefix = (productKey || 'exec').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'exec';
+  const fallbackUniquePrefix = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const prefix = (productKey || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || fallbackUniquePrefix;
   const stdReturnByKey = new Map<string, (typeof EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES)[number]>(
     EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES.map((item) => [normalizeReturnStorageKey(item.name), item])
   );
@@ -1311,7 +1312,8 @@ async function syncProductMediaToFirestore(
 
     for (const v of payload.variants || []) {
       if (!v?.id) continue;
-      if (v.imageData) {
+      const isLegacySharedKey = /^exec_(?:sz|col|ret|mat)_exec_/i.test(v.id);
+      if (v.imageData && !isLegacySharedKey) {
         const isStaticLocalAsset = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/');
         if (isStaticLocalAsset) {
           continue;
@@ -1420,7 +1422,7 @@ async function syncProductMediaToFirestore(
     const variantMap: Record<string, string> =
       payload.variants !== undefined ? {} : { ...(existingCached?.variantImages || {}) };
     for (const v of payload.variants || []) {
-      if (v?.id && v.imageData) {
+      if (v?.id && v.imageData && !/^exec_(?:sz|col|ret|mat)_exec_/i.test(v.id)) {
         variantMap[v.id] = v.imageData;
       }
     }
@@ -1486,7 +1488,17 @@ export async function loadProductMediaFromFirestore(
   }
 
   const task = (async (): Promise<LoadedProductMedia> => {
-    const warmLocalAndReturn = (result: LoadedProductMedia): LoadedProductMedia => {
+    const warmLocalAndReturn = (rawResult: LoadedProductMedia): LoadedProductMedia => {
+      const cleanedVariantImages: Record<string, string> = {};
+      for (const [vid, dataUrl] of Object.entries(rawResult.variantImages || {})) {
+        if (vid && dataUrl && !/^exec_(?:sz|col|ret|mat)_exec_/i.test(vid)) {
+          cleanedVariantImages[vid] = dataUrl;
+        }
+      }
+      const result: LoadedProductMedia = {
+        ...rawResult,
+        variantImages: cleanedVariantImages,
+      };
       if (!isProductPendingCloudSync(productId)) {
         if (result.primaryImage) {
           saveProductFile(productId, result.primaryImage).catch(() => {});

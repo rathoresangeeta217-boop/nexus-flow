@@ -87,8 +87,8 @@ export default async function handler(req: any, res: any) {
       return;
     }
     const header = hasVersion
-      ? 'public, max-age=600, s-maxage=7200, stale-while-revalidate=86400'
-      : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400';
+      ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+      : 'public, max-age=30, s-maxage=120, stale-while-revalidate=300';
     res.setHeader('Cache-Control', header);
     res.setHeader('CDN-Cache-Control', header);
     res.setHeader('Vercel-CDN-Cache-Control', header);
@@ -179,7 +179,10 @@ export default async function handler(req: any, res: any) {
         });
       } else if (d.kind === 'variant' || d.docId.startsWith('variant_')) {
         const vId = d.variantId || d.docId.replace(/^variant_/, '');
-        if (vId) variantImages[vId] = d.dataUrl;
+        // Never serve legacy non-unique shared Executive Table variant keys (leaked across products)
+        if (vId && !/^exec_(?:sz|col|ret|mat)_exec_/i.test(vId)) {
+          variantImages[vId] = d.dataUrl;
+        }
       }
     }
 

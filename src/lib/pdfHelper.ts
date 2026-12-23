@@ -1345,12 +1345,10 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
       // 5. Fallback architectural workstation illustration for saved/pre-made workstation quotations without a stored snapshot
       if (!resolvedImg) {
         const prodNameCheck = String(item.product?.name || item.product?.productName || '');
-        const prodCatCheck = String(item.product?.category || '');
         const isWsItem =
           item.product?.id === 'alfa_workstation_default' ||
           item.product?.docId === 'alfa_workstation_default' ||
-          /workstation|alfa\s+modular/i.test(prodNameCheck) ||
-          /workstation/i.test(prodCatCheck);
+          /\b(alfa|alpha)\b/i.test(prodNameCheck);
         if (isWsItem && typeof document !== 'undefined') {
           try {
             const specSegments = String(item.selectedOptionsSummary || '')

@@ -24,6 +24,15 @@ import fa701d32hHdImg from '../assets/images/executive_table_fa701d32h_hd_179690
 import vertexTableManSittingImg from '../assets/images/vertex_table_man_sitting_1797508851105.jpg';
 import { ProductColorThumb } from '../components/ProductColorThumb';
 
+const isAlfaWorkstationProduct = (product?: Product | null): boolean => {
+  if (!product || product.customizedProjectId) return false;
+  if (product.id === 'alfa_workstation_default' || product.docId === 'alfa_workstation_default') {
+    return true;
+  }
+  const name = (product.name || (product as any).productName || '').toLowerCase();
+  return name.includes('alfa') || name.includes('alpha');
+};
+
 const resolveRestoredHdImage = (productName?: string, specification?: string): string | null => {
   const hay = `${productName || ''} ${specification || ''}`.toUpperCase();
   if (hay.includes('FA701D32H') || hay.includes('FA701D')) {
@@ -327,16 +336,7 @@ export function StorefrontTab({
   };
 
   const handleCaptureSnapshotPicture = () => {
-    const isCurrentWorkstation = Boolean(
-      selectedProduct &&
-      !selectedProduct.customizedProjectId &&
-      (
-        isCategoryMatch(selectedProduct.category, 'Workstation') ||
-        (selectedProduct.name || '').toLowerCase().includes('workstation') ||
-        (selectedProduct.name || '').toLowerCase().includes('alfa') ||
-        (selectedProduct.name || '').toLowerCase().includes('alpha')
-      )
-    );
+    const isCurrentWorkstation = isAlfaWorkstationProduct(selectedProduct);
     // If in 3D mode on a workstation, export current WebGL canvas as a crisp high-resolution PNG
     const canvas = document.querySelector('canvas') as HTMLCanvasElement | null;
     if (canvas && isCurrentWorkstation && visualizerView === '3d') {
@@ -1048,15 +1048,11 @@ export function StorefrontTab({
 
     if (selectedProduct) {
       if (isDifferentProduct) {
-        const isProdWorkstation =
-          !selectedProduct.customizedProjectId &&
-          (
-            isCategoryMatch(selectedProduct.category, 'Workstation') ||
-            (selectedProduct.name || '').toLowerCase().includes('workstation') ||
-            (selectedProduct.name || '').toLowerCase().includes('alfa') ||
-            (selectedProduct.name || '').toLowerCase().includes('alpha')
-          );
+        const isProdWorkstation = isAlfaWorkstationProduct(selectedProduct);
         setVisualizerView(isProdWorkstation ? '3d' : 'photo');
+        if (!isProdWorkstation) {
+          setCurrentWorkstationSetup(null);
+        }
       }
       const prodDocId = selectedProduct.docId || selectedProduct.id;
       const immediateProductFallback =
@@ -1315,15 +1311,16 @@ export function StorefrontTab({
     selectedVariantIds?: string[]
   ) => {
     setCart(prev => {
-      const isWorkstation = isCategoryMatch(product.category, "Workstation");
+      const isWorkstation = isAlfaWorkstationProduct(product);
+      const effectiveWsSetup = isWorkstation ? workstationSetup : undefined;
       const finalPrice = configuredPrice ?? (
-        isWorkstation && workstationSetup?.calculatedPrice 
-          ? workstationSetup.calculatedPrice 
+        isWorkstation && effectiveWsSetup?.calculatedPrice 
+          ? effectiveWsSetup.calculatedPrice 
           : undefined
       );
 
-      const setupKey = workstationSetup 
-        ? `_${workstationSetup.dimensions}_${workstationSetup.material}_${workstationSetup.thickness}_${workstationSetup.tableTopColor}_${workstationSetup.screenColor}_${workstationSetup.middlePartition}_${workstationSetup.legColor}_${workstationSetup.legSize}_${workstationSetup.legStyle}` 
+      const setupKey = effectiveWsSetup 
+        ? `_${effectiveWsSetup.dimensions}_${effectiveWsSetup.material}_${effectiveWsSetup.thickness}_${effectiveWsSetup.tableTopColor}_${effectiveWsSetup.screenColor}_${effectiveWsSetup.middlePartition}_${effectiveWsSetup.legColor}_${effectiveWsSetup.legSize}_${effectiveWsSetup.legStyle}` 
         : (selectedOptionsSummary ? `_${selectedOptionsSummary}` : '');
 
       const cartItemId = `${product.docId || product.id}_${variant?.id || 'base'}${setupKey}`;
@@ -1339,7 +1336,7 @@ export function StorefrontTab({
         id: cartItemId, 
         product, 
         quantity: 1, 
-        workstationSetup: workstationSetup ? { ...workstationSetup, calculatedPrice: finalPrice } : undefined, 
+        workstationSetup: effectiveWsSetup ? { ...effectiveWsSetup, calculatedPrice: finalPrice } : undefined, 
         selectedVariant: variant,
         selectedVariantIds,
         imageSrc: imageSrc || variant?.imageData,
@@ -1988,12 +1985,7 @@ export function StorefrontTab({
             <div className="flex flex-col lg:flex-row gap-8 lg:gap-12 items-start">
               {/* Left: Gallery & 3D Visualizer Column */}
               {(() => {
-                const isWorkstation = !selectedProduct.customizedProjectId && (
-                  isCategoryMatch(selectedProduct.category, "Workstation") || 
-                  (selectedProduct.name || '').toLowerCase().includes('workstation') ||
-                  (selectedProduct.name || '').toLowerCase().includes('alfa') ||
-                  (selectedProduct.name || '').toLowerCase().includes('alpha')
-                );
+                const isWorkstation = isAlfaWorkstationProduct(selectedProduct);
                 const isExecutiveTable = !isWorkstation && !selectedProduct.customizedProjectId && isExecutiveTableCategory(
                   selectedProduct.category || selectedProduct.details?.category
                 );
@@ -3607,7 +3599,7 @@ export function StorefrontTab({
                             const finalVariant = quotationResolvedVariant
                               ? { ...quotationResolvedVariant, ...(finalImgSrc ? { imageData: finalImgSrc } : {}) }
                               : activeVariant;
-                            addToCart(selectedProduct, currentWorkstationSetup, finalVariant, currentPrice, optionsSummary, finalImgSrc, selectedVariantIds);
+                            addToCart(selectedProduct, isWorkstation ? currentWorkstationSetup : undefined, finalVariant, currentPrice, optionsSummary, finalImgSrc, selectedVariantIds);
                           }}
                           className="w-full h-12 px-4 rounded-xl bg-[#1A2024] text-white font-semibold hover:bg-black transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
                         >
@@ -3653,7 +3645,7 @@ export function StorefrontTab({
               selectedElectricVariantId={selectedElectricVariantId}
               selectedCustomVariantIds={selectedCustomVariantIds}
               selectedSideUnitPosition={selectedSideUnitPosition}
-              workstationSetup={currentWorkstationSetup}
+              workstationSetup={isAlfaWorkstationProduct(selectedProduct) ? currentWorkstationSetup : undefined}
               displayImageSrc={
                 resolveRestoredHdImage(
                   selectedProduct.name,

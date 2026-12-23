@@ -331,7 +331,9 @@ export async function fetchProductMediaFromFirestoreRest(
         });
       } else if (d.kind === 'variant' || d.docId.startsWith('variant_')) {
         const vId = d.variantId || d.docId.replace(/^variant_/, '');
-        if (vId) variantImages[vId] = d.dataUrl;
+        if (vId && !/^exec_(?:sz|col|ret|mat)_exec_/i.test(vId)) {
+          variantImages[vId] = d.dataUrl;
+        }
       }
     }
 
