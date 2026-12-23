@@ -255,6 +255,7 @@ export function QuotationsTab({
             selectedVariant: matchedVariant,
             variantIds: it.variantIds,
             selectedOptionsSummary: (it.defaultSpecs || '').trim(),
+            ...(it.imageSrc ? { imageSrc: it.imageSrc } : {}),
             unitPrice: it.unitPrice,
             quantity: it.quantity,
             discountPct: it.discountPct || 0,

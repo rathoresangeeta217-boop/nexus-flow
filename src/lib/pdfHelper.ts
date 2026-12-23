@@ -1342,6 +1342,157 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
         }
       }
 
+      // 5. Fallback architectural workstation illustration for saved/pre-made workstation quotations without a stored snapshot
+      if (!resolvedImg) {
+        const prodNameCheck = String(item.product?.name || item.product?.productName || '');
+        const prodCatCheck = String(item.product?.category || '');
+        const isWsItem =
+          item.product?.id === 'alfa_workstation_default' ||
+          item.product?.docId === 'alfa_workstation_default' ||
+          /workstation|alfa\s+modular/i.test(prodNameCheck) ||
+          /workstation/i.test(prodCatCheck);
+        if (isWsItem && typeof document !== 'undefined') {
+          try {
+            const specSegments = String(item.selectedOptionsSummary || '')
+              .split(/\s*\|\s*|\n+/)
+              .map((s) => s.trim().toLowerCase());
+            const findSpecVal = (prefixes: string[]) =>
+              specSegments.find((s) => prefixes.some((p) => s.startsWith(p))) || '';
+            const topSpec = findSpecVal(['top finish:', 'top:', 'color:', 'colour:']);
+            const legSpec = findSpecVal(['legs:', 'leg:']);
+            const screenSpec = findSpecVal(['screen:']);
+            const modestySpec = findSpecVal(['modesty:']);
+
+            const topColor = topSpec.includes('walnut')
+              ? '#5D4037'
+              : topSpec.includes('teak')
+              ? '#8D5524'
+              : topSpec.includes('beech')
+              ? '#D4A373'
+              : topSpec.includes('charcoal')
+              ? '#334155'
+              : topSpec.includes('gray') || topSpec.includes('grey')
+              ? '#64748B'
+              : '#F8FAFC';
+            const topEdgeColor = topSpec.includes('walnut')
+              ? '#3E2723'
+              : topSpec.includes('teak')
+              ? '#5C3A14'
+              : '#94A3B8';
+            const legColor = legSpec.includes('white')
+              ? '#E2E8F0'
+              : legSpec.includes('silver') || legSpec.includes('grey') || legSpec.includes('gray')
+              ? '#64748B'
+              : legSpec.includes('anthracite')
+              ? '#334155'
+              : '#0F172A';
+            const hasScreen = !screenSpec.includes('no screen');
+            const screenColor = screenSpec.includes('green')
+              ? '#16A34A'
+              : screenSpec.includes('red')
+              ? '#DC2626'
+              : screenSpec.includes('orange')
+              ? '#EA580C'
+              : screenSpec.includes('amber')
+              ? '#D97706'
+              : screenSpec.includes('white')
+              ? '#E2E8F0'
+              : screenSpec.includes('grey') || screenSpec.includes('gray')
+              ? '#64748B'
+              : '#2563EB';
+            const hasModesty = !modestySpec.includes('no front modesty') && !modestySpec.includes('none');
+            const isAngular = legSpec.includes('angular');
+            const isUShape = legSpec.includes('u-shape') || legSpec.includes('u shape') || legSpec.includes('loop');
+
+            const c = document.createElement('canvas');
+            c.width = 480;
+            c.height = 360;
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, 480, 360);
+
+              // Soft floor shadow
+              const grad = ctx.createRadialGradient(240, 316, 15, 240, 316, 185);
+              grad.addColorStop(0, 'rgba(15,23,42,0.16)');
+              grad.addColorStop(1, 'rgba(15,23,42,0)');
+              ctx.fillStyle = grad;
+              ctx.beginPath();
+              ctx.ellipse(240, 316, 185, 22, 0, 0, Math.PI * 2);
+              ctx.fill();
+
+              // Front privacy screen
+              if (hasScreen) {
+                ctx.fillStyle = screenColor;
+                ctx.beginPath();
+                ctx.roundRect(102, 58, 276, 86, [12, 12, 0, 0]);
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(15,23,42,0.18)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                // Screen brackets
+                ctx.fillStyle = '#94A3B8';
+                ctx.fillRect(150, 134, 14, 16);
+                ctx.fillRect(316, 134, 14, 16);
+              }
+
+              // Under-desk modesty panel
+              if (hasModesty) {
+                ctx.fillStyle = '#475569';
+                ctx.fillRect(106, 198, 268, 74);
+                ctx.strokeStyle = '#334155';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(106, 198, 268, 74);
+              }
+
+              // Metal legs
+              ctx.fillStyle = legColor;
+              ctx.strokeStyle = legColor;
+              if (isAngular) {
+                ctx.lineWidth = 14;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(98, 196);
+                ctx.lineTo(74, 308);
+                ctx.moveTo(382, 196);
+                ctx.lineTo(406, 308);
+                ctx.stroke();
+              } else {
+                ctx.fillRect(88, 196, 16, 114);
+                ctx.fillRect(376, 196, 16, 114);
+                if (isUShape) {
+                  ctx.fillRect(88, 298, 42, 12);
+                  ctx.fillRect(350, 298, 42, 12);
+                }
+              }
+
+              // Under-top cross beam
+              ctx.fillStyle = legColor;
+              ctx.fillRect(92, 192, 296, 10);
+
+              // Perspective tabletop
+              ctx.fillStyle = topColor;
+              ctx.beginPath();
+              ctx.moveTo(90, 144);
+              ctx.lineTo(390, 144);
+              ctx.lineTo(422, 184);
+              ctx.lineTo(58, 184);
+              ctx.closePath();
+              ctx.fill();
+              ctx.strokeStyle = topEdgeColor;
+              ctx.lineWidth = 2;
+              ctx.stroke();
+
+              // Tabletop front edge thickness
+              ctx.fillStyle = topEdgeColor;
+              ctx.fillRect(58, 184, 364, 10);
+
+              resolvedImg = c.toDataURL('image/jpeg', 0.9);
+            }
+          } catch {}
+        }
+      }
+
       if (resolvedImg) {
         const prepared = await preparePdfCellImage(resolvedImg);
         if (prepared) images[i] = prepared;
@@ -1875,7 +2026,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     '1. Prices are valid until the specified expiry date.\n2. Standard GST applicable as quoted.\n3. Delivery timeframe: 10-15 business days from order confirmation & advance.\n4. Warranty: 1 Year Manufacturing Defect Warranty.';
   const notesLines = doc.splitTextToSize(defaultNotes, 100);
   const leftBlockH = 3 + 4.5 + notesLines.length * 3.8 + 4 + 9;
-  const rightBlockH = totalsBoxH + 4 + 27 + sealH;
+  const rightBlockH = totalsBoxH + 4 + sealH;
   const neededBottomH = Math.max(leftBlockH, rightBlockH);
 
   // Ensure bottom summary, bank details, and e-sign seal fit cleanly above footer (footer starts at y=281)
@@ -1967,23 +2118,8 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   doc.text('A/C Name: Srk Modular furniture co.  |  Bank: State Bank of India', 12, afterNotesY + 4.2);
   doc.text('A/C No: 31766643906  |  IFSC: SBIN0060229', 12, afterNotesY + 8.2);
 
-  // Right Column: Authorised Signatory & E-Signed Verification Seal
-  const sigY = finalY + totalsBoxH + 4;
-  await addSignatureToPDF(doc, 134, sigY - 1);
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.3);
-  doc.line(126, sigY + 18, 194, sigY + 18);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  setBlackText();
-  doc.text('Authorised Signatory', 160, sigY + 21.8, { align: 'center' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7);
-  setGrayText();
-  doc.text('For SRK Modular Furniture Co.', 160, sigY + 25.1, { align: 'center' });
-
-  // E-Signed & Verified Digital Document Stamp
-  const sealY = sigY + 27.5;
+  // Right Column: E-Signed & Verified Digital Document Stamp
+  const sealY = finalY + totalsBoxH + 4;
   doc.setFillColor(236, 253, 245);
   doc.setDrawColor(16, 185, 129);
   doc.setLineWidth(0.4);

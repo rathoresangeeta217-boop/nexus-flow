@@ -554,7 +554,12 @@ export function CreateQuotationModal({
               allProducts.find((p) => p.id === it.productId || p.docId === it.productId) || null;
             const matchedVariant =
               matchedProd?.variants?.find((v) => v && v.id === it.variantId) || null;
-            const imgData = await resolveBestItemImage(matchedProd, matchedVariant, it.variantIds);
+            const imgData = await resolveBestItemImage(
+              matchedProd,
+              matchedVariant,
+              it.variantIds,
+              it.imageSrc
+            );
             return {
               id: it.id || `item_${Date.now()}_${Math.random()}`,
               category: it.category || 'Workstation',
@@ -614,7 +619,12 @@ export function CreateQuotationModal({
               allProducts.find((p) => p.id === it.productId || p.docId === it.productId) || null;
             const matchedVariant =
               matchedProd?.variants?.find((v) => v && v.id === it.variantId) || null;
-            const imgData = await resolveBestItemImage(matchedProd, matchedVariant, it.variantIds);
+            const imgData = await resolveBestItemImage(
+              matchedProd,
+              matchedVariant,
+              it.variantIds,
+              it.imageSrc
+            );
             return {
               id: `dup_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
               category: it.category || 'Workstation',
@@ -1091,21 +1101,34 @@ export function CreateQuotationModal({
     list: QuotationItemState[]
   ): Omit<SavedQuotation, 'id' | 'docId' | 'createdAt' | 'updatedAt'> => {
     const totals = calculateTotals(list);
-    const savedItems: SavedQuotationItem[] = list.map((i) => ({
-      id: i.id,
-      category: i.category,
-      productName: i.productName,
-      ...(i.productId ? { productId: i.productId } : {}),
-      ...(i.selectedVariant?.id ? { variantId: i.selectedVariant.id } : {}),
-      ...(i.variantIds && i.variantIds.length > 0 ? { variantIds: i.variantIds } : {}),
-      defaultSpecs: i.selectedOptionsSummary || 'Standard Specification',
-      optionalSpecs: i.optionalSpecs || {},
-      ...(i.remarks ? { remarks: i.remarks } : {}),
-      unitPrice: i.unitPrice,
-      quantity: i.quantity,
-      discountPct: i.discountPct,
-      amount: i.unitPrice * i.quantity * (1 - i.discountPct / 100)
-    }));
+    const savedItems: SavedQuotationItem[] = list.map((i) => {
+      // Persist compact snapshots (e.g. 3D workstation captures or custom uploaded images) so re-downloading
+      // saved quotations and revisions always includes the item's image.
+      const shouldPersistImg =
+        typeof i.imageSrc === 'string' &&
+        i.imageSrc.length > 0 &&
+        i.imageSrc.length <= 250_000 &&
+        (i.category === 'Workstation' ||
+          i.productId === 'alfa_workstation_default' ||
+          !i.productId ||
+          /^https?:\/\//i.test(i.imageSrc));
+      return {
+        id: i.id,
+        category: i.category,
+        productName: i.productName,
+        ...(i.productId ? { productId: i.productId } : {}),
+        ...(i.selectedVariant?.id ? { variantId: i.selectedVariant.id } : {}),
+        ...(i.variantIds && i.variantIds.length > 0 ? { variantIds: i.variantIds } : {}),
+        defaultSpecs: i.selectedOptionsSummary || 'Standard Specification',
+        optionalSpecs: i.optionalSpecs || {},
+        ...(i.remarks ? { remarks: i.remarks } : {}),
+        ...(shouldPersistImg ? { imageSrc: i.imageSrc } : {}),
+        unitPrice: i.unitPrice,
+        quantity: i.quantity,
+        discountPct: i.discountPct,
+        amount: i.unitPrice * i.quantity * (1 - i.discountPct / 100)
+      };
+    });
 
     return {
       quotationNo: quotationNo.trim() || `QT-SRK-${Math.floor(100000 + Math.random() * 900000)}`,

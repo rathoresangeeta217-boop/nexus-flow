@@ -34,6 +34,7 @@ export interface SavedQuotationItem {
   defaultSpecs: string;
   optionalSpecs?: Record<string, string>;
   remarks?: string;
+  imageSrc?: string;
   unitPrice: number;
   quantity: number;
   discountPct: number;

@@ -62,7 +62,10 @@ export interface WorkstationCostBreakdown {
   wasteCost: number;
 
   // Understructure, Legs, Hardware & Wiring
+  legPipeRft: number;
+  beamPipeRft: number;
   pipeRftTotal: number;
+  legCount: number;
   legPipeCost: number;
   beamPipeCost: number;
   powderCoatingCost: number;
@@ -300,12 +303,15 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
   // 2) Material Waste = 15% of Board & Edge Banding Cost
   const wasteCost = boardAndEbCost * MASTER_SHEET_RATES.wastePercent;
 
-  // Understructure: Metal MS Pipe Legs (40x40 / 50x50) + Cross Beams (40x20) + Powder Coating + Accessories
+  // Understructure: Metal MS Pipe Legs (40x40 / 50x50) + Metal Frame (40x20) + Powder Coating + Accessories
+  let legPipeRft = 0;
+  let beamPipeRft = 0;
   let pipeRftTotal = 0;
   let legPipeCost = 0;
   let beamPipeCost = 0;
   let powderCoatingCost = 0;
   let legAccessoriesCost = 0;
+  let legCount = 0;
 
   if (!isWoodenLegs) {
     const pipeNorm = (input.metalPipeThickness || '50x50').replace(/\s+/g, '');
@@ -315,42 +321,49 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
     const beamPipeRate = MASTER_SHEET_RATES.msPipePerRft['40x20'];
 
     const legStyleLower = (input.legStyle || 'Straight legs').toLowerCase();
-    let pipeMmPerLegFrame = 2 * H + frameDepthMm; // Straight legs: 2 verticals + top cross-bar
+    // Straight legs: 2 vertical posts per leg frame (e.g. 1P: 2 frames x 2 x 750mm = 3000mm = 9.84 rft)
+    let legPipeMmPerFrame = 2 * H;
     if (legStyleLower.includes('u-shape') || legStyleLower.includes('u shape')) {
-      pipeMmPerLegFrame = 2 * H + 2 * frameDepthMm; // Closed loop: adds bottom horizontal runner
+      // Closed U-loop: 2 vertical posts + bottom horizontal runner bar
+      legPipeMmPerFrame = 2 * H + Math.max(300, frameDepthMm - 80);
     } else if (legStyleLower.includes('angular')) {
-      pipeMmPerLegFrame = 2 * (H * 1.04) + 1.85 * frameDepthMm; // Slanted A-frame legs + top rail + lower tie bar
+      // Slanted A-frame: 2 angled posts + top A-frame rail
+      legPipeMmPerFrame = 2 * (H * 1.04) + Math.max(300, frameDepthMm - 80);
     }
 
-    const legPipeRft = (legFrames * pipeMmPerLegFrame) / 304.8;
-    // Longitudinal support beams under tabletop (2 per bay wall-facing, 3 per bay face-to-face)
-    const beamPipeMm = bays * (isCluster ? 3 : 2) * W;
-    const beamPipeRft = beamPipeMm / 304.8;
+    legPipeRft = (legFrames * legPipeMmPerFrame) / 304.8;
+
+    // Metal Frame 40x20:
+    // Longitudinal bars: (W - 140) mm (e.g. 900W -> 760W, x2 for linear, x3 for face-to-face)
+    // Side depth cross-bars: (frameDepthMm - 180) mm per leg frame (e.g. 600D -> 420 x 2 frames = 840D)
+    const frameW = Math.max(300, W - 140);
+    const frameDPerSide = Math.max(200, frameDepthMm - 180);
+    const beamPipeMm = bays * (isCluster ? 3 : 2) * frameW + legFrames * frameDPerSide;
+    beamPipeRft = beamPipeMm / 304.8;
 
     pipeRftTotal = legPipeRft + beamPipeRft;
     legPipeCost = legPipeRft * legPipeRate;
     beamPipeCost = beamPipeRft * beamPipeRate;
     powderCoatingCost = pipeRftTotal * MASTER_SHEET_RATES.pipePowderCoatingPerRft;
 
-    // Metal Leg Accessories Set (Rs. 57 / leg; 2 floor glides/caps per leg frame)
-    const totalLegs = legFrames * 2;
-    legAccessoriesCost = totalLegs * MASTER_SHEET_RATES.metalLegAccessoriesPerLeg;
+    // Metal Leg Accessories Set (Buffer, Nut, Butterfly, Clamp: Rs. 57 / leg)
+    legCount = legFrames * 2;
+    legAccessoriesCost = legCount * MASTER_SHEET_RATES.metalLegAccessoriesPerLeg;
   }
 
-  // Fasteners & assembly hardware (scaled by desk W + D, matching PDF HW curve: Rs. 100 at 900x400 -> Rs. 180 at 1200x600 -> Rs. 300 at 1500x1100)
-  const fastenersPerPerson = Math.round((100 + Math.max(0, (W + D - 1300) / 1300) * 200) / 10) * 10;
+  // Fasteners apply to wooden-legs mode (metal legs already include Leg Accessories: Buffer, Nut, Butterfly, Clamp)
+  const fastenersPerPerson = isWoodenLegs
+    ? Math.round((100 + Math.max(0, (W + D - 1300) / 1300) * 200) / 10) * 10
+    : 0;
   const fastenersCost = fastenersPerPerson * N;
 
-  // Wiring & Electrical (PVC Grommet Rs. 100, Metal Raceway Rs. 600, Flap Box Rs. 300-900)
+  // Wiring & Electrical (PVC Grommet Rs. 100, Metal Raceway Rs. 600, Optional Flap Box Rs. 300-900)
   const wireManagementCost = input.wireManagement ? MASTER_SHEET_RATES.pvcGrommet * N : 0;
   const wireRacewayCost = input.wireRaceway ? MASTER_SHEET_RATES.metalRaceway * N : 0;
   const switchesCost = input.wireRaceway
     ? (MASTER_SHEET_RATES.flapBoxBySwitches[input.racewaySwitches] ?? 0) * N
     : 0;
   const totalWiringCost = wireManagementCost + wireRacewayCost + switchesCost;
-
-  const hardwareAndLegsCost =
-    legPipeCost + beamPipeCost + powderCoatingCost + legAccessoriesCost + fastenersCost + totalWiringCost;
 
   // Modesty Panel & Side CNC Sheet (Page 15: Metal Plain Rs. 100/sq.ft, Metal CNC Rs. 163/sq.ft)
   let frontModestyAreaSqft = 0;
@@ -360,7 +373,6 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
       frontModestyAreaSqft = (((W - 20) * 716) / 90000) * N;
       frontModestyCost = frontModestyAreaSqft * boardRate18mm;
     } else {
-      // Standard 450mm height front modesty panel (shared spine per bay in face-to-face, 1 per person in wall-facing)
       const modestyPanels = isCluster ? bays : N;
       frontModestyAreaSqft = ((W * 450) / 90000) * modestyPanels;
       const modestyRate = input.includeCncSheet
@@ -373,7 +385,6 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
   let sideCncAreaSqft = 0;
   let sideCncCost = 0;
   if (input.includeCncSheet && !isWoodenLegs) {
-    // Decorative laser-cut CNC side sheet placed between front & rear legs on each leg frame (~420mm tall)
     const sideCncSpanMm = Math.max(300, frameDepthMm - 120);
     sideCncAreaSqft = ((sideCncSpanMm * 420) / 90000) * legFrames;
     sideCncCost = sideCncAreaSqft * MASTER_SHEET_RATES.metalModestyCncPerSqft;
@@ -381,16 +392,28 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
   const modestyTotalCost = frontModestyCost + sideCncCost;
 
   // Front Screen & Screen Brackets (Page 15)
+  // Screen width is inset 100mm (50mm each side for corner clearance/clamps: e.g. 900W -> 800x300 = 2.67 sq.ft)
   const screenRatePerSqft = getScreenRatePerSqft(input.frontScreen, boardRate18mm, micaRatePerSqft);
   const hasScreen = screenRatePerSqft > 0;
   const screenCount = hasScreen ? (isCluster ? bays : N) : 0;
+  const screenWidthMm = Math.max(300, W - 100);
   const screenHeightMm = Math.max(200, input.screenHeightMm || 300);
-  const screenAreaSqft = hasScreen ? ((W * screenHeightMm) / 90000) * screenCount : 0;
+  const screenAreaSqft = hasScreen ? ((screenWidthMm * screenHeightMm) / 90000) * screenCount : 0;
   const screenMaterialCost = screenAreaSqft * screenRatePerSqft;
   const bracketsPerScreen = W > 1200 ? 3 : 2;
   const screenBracketsCount = hasScreen ? screenCount * bracketsPerScreen : 0;
   const screenBracketsCost = screenBracketsCount * MASTER_SHEET_RATES.screenBracketPerPc;
-  const screenTotalCost = screenMaterialCost + screenBracketsCost;
+  const screenTotalCost = screenMaterialCost;
+
+  // Hardware & Fittings includes Pipe, Coating, Leg Accessories, Fasteners, Screen Brackets & Wiring
+  const hardwareAndLegsCost =
+    legPipeCost +
+    beamPipeCost +
+    powderCoatingCost +
+    legAccessoriesCost +
+    fastenersCost +
+    screenBracketsCost +
+    totalWiringCost;
 
   // Storage & Pedestal Add-ons (Page 15)
   const pedestalCost = input.pedestal3Drawer ? MASTER_SHEET_RATES.fixed3DrawerPedestal * N : 0;
@@ -432,10 +455,11 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
     packAndToolCost;
 
   // 7) Profit Margin = 25% of Subtotal
-  const profitCost = subtotal * MASTER_SHEET_RATES.profitPercent;
+  const roundedSubtotal = Math.round(subtotal);
+  const roundedProfit = Math.round(roundedSubtotal * MASTER_SHEET_RATES.profitPercent);
 
   // 8) Final Price = Subtotal + Profit (Excl. GST)
-  const totalPrice = Math.round(subtotal + profitCost);
+  const totalPrice = roundedSubtotal + roundedProfit;
   const perPersonPrice = Math.round(totalPrice / N);
 
   return {
@@ -453,7 +477,10 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
     edgeBandingCost: Math.round(edgeBandingCost),
     boardAndEbCost: Math.round(boardAndEbCost),
     wasteCost: Math.round(wasteCost),
+    legPipeRft,
+    beamPipeRft,
     pipeRftTotal,
+    legCount,
     legPipeCost: Math.round(legPipeCost),
     beamPipeCost: Math.round(beamPipeCost),
     powderCoatingCost: Math.round(powderCoatingCost),
@@ -484,8 +511,8 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
     packingCost,
     toolingCost,
     packAndToolCost,
-    subtotal: Math.round(subtotal),
-    profitCost: Math.round(profitCost),
+    subtotal: roundedSubtotal,
+    profitCost: roundedProfit,
     totalPrice,
     perPersonPrice,
   };

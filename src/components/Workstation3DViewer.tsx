@@ -869,6 +869,7 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: false,
+        preserveDrawingBuffer: true,
         powerPreference: 'default',
         failIfMajorPerformanceCaveat: false,
       });
@@ -876,9 +877,11 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
       renderer = new THREE.WebGLRenderer({
         antialias: false,
         alpha: false,
+        preserveDrawingBuffer: true,
         failIfMajorPerformanceCaveat: false,
       });
     }
+    renderer.domElement.setAttribute('data-workstation-3d-canvas', 'true');
     setWebglErrorText('');
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -2978,7 +2981,7 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
   if (hasWebGLError) {
     return (
       <div className={`relative w-full h-full flex flex-col items-center justify-center p-4 bg-slate-50 rounded-xl overflow-hidden ${className}`}>
-        <div className="w-full h-full max-h-[420px] flex items-center justify-center">
+        <div data-workstation-2d-fallback="true" className="w-full h-full max-h-[420px] flex items-center justify-center">
           <WorkstationLiveRenderer setup={setup || undefined} />
         </div>
         <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-2">

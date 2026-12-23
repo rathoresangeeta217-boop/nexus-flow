@@ -267,6 +267,65 @@ export function StorefrontTab({
   const isStaffOrAdmin = profile?.role === 'admin' || profile?.role === 'super_admin' || profile?.role === 'sales_executive' || profile?.role === 'employee';
   const canManageStorefront = Boolean(user && profile?.isActive && isStaffOrAdmin && isAdminSession);
 
+  const captureWorkstationQuoteImage = async (): Promise<string | undefined> => {
+    try {
+      const canvas =
+        (document.querySelector('canvas[data-workstation-3d-canvas="true"]') as HTMLCanvasElement | null) ||
+        (document.querySelector('canvas') as HTMLCanvasElement | null);
+      if (canvas && canvas.width > 0 && canvas.height > 0) {
+        const maxW = 540;
+        const scale = Math.min(1, maxW / canvas.width);
+        const outW = Math.max(1, Math.round(canvas.width * scale));
+        const outH = Math.max(1, Math.round(canvas.height * scale));
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = outW;
+        outCanvas.height = outH;
+        const ctx = outCanvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, outW, outH);
+          ctx.drawImage(canvas, 0, 0, outW, outH);
+          const jpeg = outCanvas.toDataURL('image/jpeg', 0.82);
+          if (jpeg && jpeg.length > 500) return jpeg;
+        }
+      }
+
+      // Fallback: if 2D SVG live renderer is active instead of WebGL, rasterize the SVG to JPEG
+      const svgEl = document.querySelector('[data-workstation-2d-fallback="true"] svg') as SVGSVGElement | null;
+      if (svgEl) {
+        const serialized = new XMLSerializer().serializeToString(svgEl);
+        const svgBlob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = reject;
+            el.src = url;
+          });
+          const outW = 720;
+          const outH = Math.max(360, Math.round((img.height / Math.max(1, img.width)) * outW));
+          const outCanvas = document.createElement('canvas');
+          outCanvas.width = outW;
+          outCanvas.height = outH;
+          const ctx = outCanvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, outW, outH);
+            ctx.drawImage(img, 0, 0, outW, outH);
+            const jpeg = outCanvas.toDataURL('image/jpeg', 0.88);
+            if (jpeg && jpeg.length > 500) return jpeg;
+          }
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+    } catch (e) {
+      console.warn('Could not capture workstation snapshot for quote:', e);
+    }
+    return undefined;
+  };
+
   const handleCaptureSnapshotPicture = () => {
     const isCurrentWorkstation = Boolean(
       selectedProduct &&
@@ -2103,31 +2162,62 @@ export function StorefrontTab({
                   : null;
 
                 const summaryParts: string[] = [];
-                if (activeSizeVar) summaryParts.push(`Size: ${activeSizeVar.size || activeSizeVar.name}`);
-                if (activeReturnStorageSize) summaryParts.push(`Return Storage: ${activeReturnStorageSize}`);
-                if (activeStorageVar) {
-                  summaryParts.push(
-                    `${isSelectedExecutiveTable ? 'Return Storage Model' : 'Storage'}: ${activeStorageVar.sideStorage || activeStorageVar.name}`
-                  );
-                  if (isSelectedExecutiveTable || matchesTableStyleFilter(selectedProduct, 'L-Shape')) {
-                    summaryParts.push(`Side Unit (Seating Position): ${selectedSideUnitPosition}`);
+                if (isWorkstation && currentWorkstationSetup) {
+                  const ws = currentWorkstationSetup;
+                  if (ws.dimensions) summaryParts.push(`Size: ${ws.dimensions}`);
+                  if (ws.material || ws.thickness) {
+                    summaryParts.push(`Material: ${ws.material || 'PLPB'} (${ws.thickness || '25 mm'})`);
                   }
-                }
-                if (activeElectricVar) summaryParts.push(`Electric: ${activeElectricVar.electricOption || activeElectricVar.name}`);
-                if (activeColorVar) {
+                  if (ws.tableTopColor) summaryParts.push(`Top Finish: ${ws.tableTopColor}`);
+                  if (ws.metalPipeThickness || ws.legStyle) {
+                    summaryParts.push(`Legs: ${ws.metalPipeThickness || '50x50'} ${ws.legStyle || 'Straight legs'}${ws.legColor ? ` (${ws.legColor})` : ''}`);
+                  }
+                  if (ws.frontScreen) {
+                    summaryParts.push(
+                      ws.frontScreen === 'No Screen'
+                        ? 'Screen: No Screen'
+                        : `Screen: ${ws.frontScreen} (${ws.screenHeight || '300 mm'}${ws.screenColor ? `, ${ws.screenColor}` : ''})`
+                    );
+                  }
                   summaryParts.push(
-                    `${isColorComboVariant(activeColorVar) ? 'Colour Combo' : 'Top Finish'}: ${activeColorVar.color || activeColorVar.name}`
+                    `Modesty: ${ws.modesty === 'None' ? 'No Front Modesty' : 'Front Modesty Included'}${ws.includeCncSheet ? ' + Side CNC Sheet' : ''}`
                   );
+                  if (ws.electricFunction && ws.electricFunction !== 'None') {
+                    summaryParts.push(`Wiring: ${ws.electricFunction}`);
+                  }
+                  if (Array.isArray(ws.addons) && ws.addons.length > 0) {
+                    summaryParts.push(`Storage: ${ws.addons.join(', ')}`);
+                  }
+                  if (ws.customBranding) {
+                    summaryParts.push('Custom Branding: Included');
+                  }
+                } else {
+                  if (activeSizeVar) summaryParts.push(`Size: ${activeSizeVar.size || activeSizeVar.name}`);
+                  if (activeReturnStorageSize) summaryParts.push(`Return Storage: ${activeReturnStorageSize}`);
+                  if (activeStorageVar) {
+                    summaryParts.push(
+                      `${isSelectedExecutiveTable ? 'Return Storage Model' : 'Storage'}: ${activeStorageVar.sideStorage || activeStorageVar.name}`
+                    );
+                    if (isSelectedExecutiveTable || matchesTableStyleFilter(selectedProduct, 'L-Shape')) {
+                      summaryParts.push(`Side Unit (Seating Position): ${selectedSideUnitPosition}`);
+                    }
+                  }
+                  if (activeElectricVar) summaryParts.push(`Electric: ${activeElectricVar.electricOption || activeElectricVar.name}`);
+                  if (activeColorVar) {
+                    summaryParts.push(
+                      `${isColorComboVariant(activeColorVar) ? 'Colour Combo' : 'Top Finish'}: ${activeColorVar.color || activeColorVar.name}`
+                    );
+                  }
+                  if (isWorkstation) {
+                    summaryParts.push(`Thickness: ${selectedThickness}`);
+                    summaryParts.push(`Leg: ${selectedLegStyle} (${selectedLegColor})`);
+                    summaryParts.push(`Screen: ${selectedFrontScreen} (${selectedScreenColor})`);
+                    summaryParts.push(`Partition: ${storeMiddlePartition}`);
+                  }
+                  selectedCustomEntries.forEach(({ gName, variant }) => {
+                    summaryParts.push(`${gName}: ${variant.name}`);
+                  });
                 }
-                if (isWorkstation) {
-                  summaryParts.push(`Thickness: ${selectedThickness}`);
-                  summaryParts.push(`Leg: ${selectedLegStyle} (${selectedLegColor})`);
-                  summaryParts.push(`Screen: ${selectedFrontScreen} (${selectedScreenColor})`);
-                  summaryParts.push(`Partition: ${storeMiddlePartition}`);
-                }
-                selectedCustomEntries.forEach(({ gName, variant }) => {
-                  summaryParts.push(`${gName}: ${variant.name}`);
-                });
                 const optionsSummary = summaryParts.join(' | ');
                 const allSelectedVariants = [
                   activeColorVar,
@@ -3510,7 +3600,15 @@ export function StorefrontTab({
                       <div className="mt-auto pt-2">
                         <button 
                           data-add-to-quote-btn="true"
-                          onClick={() => addToCart(selectedProduct, currentWorkstationSetup, quotationResolvedVariant || activeVariant, currentPrice, optionsSummary, quotationDisplayImageSrc, selectedVariantIds)}
+                          onClick={async () => {
+                            const finalImgSrc = isWorkstation
+                              ? (await captureWorkstationQuoteImage()) || quotationDisplayImageSrc
+                              : quotationDisplayImageSrc;
+                            const finalVariant = quotationResolvedVariant
+                              ? { ...quotationResolvedVariant, ...(finalImgSrc ? { imageData: finalImgSrc } : {}) }
+                              : activeVariant;
+                            addToCart(selectedProduct, currentWorkstationSetup, finalVariant, currentPrice, optionsSummary, finalImgSrc, selectedVariantIds);
+                          }}
                           className="w-full h-12 px-4 rounded-xl bg-[#1A2024] text-white font-semibold hover:bg-black transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm whitespace-nowrap"
                         >
                           <ShoppingCart className="w-4 h-4 shrink-0" />
@@ -5096,10 +5194,10 @@ function WorkstationSetup({
   const [screenHeight, setScreenHeight] = useState('300 mm');
   const [screenColor, setScreenColor] = useState('Blue');
 
-  // 10. Wiring & electrical: Wire management, Wire raceway (default checked), switches (1 switch, 2 switches, 3 switches)
-  const [wireManagement, setWireManagement] = useState(true);
+  // 10. Wiring & electrical: Wire management (PVC Grommet), Metal Wire Raceway (default checked), Optional Flap Box switches
+  const [wireManagement, setWireManagement] = useState(false);
   const [wireRaceway, setWireRaceway] = useState(true);
-  const [racewaySwitches, setRacewaySwitches] = useState<'1 switch' | '2 switches' | '3 switches'>('2 switches');
+  const [racewaySwitches, setRacewaySwitches] = useState<'None' | '1 switch' | '2 switches' | '3 switches'>('None');
 
   // 11. Storage & Pedestal checkboxes: 3-drawer pedestal, Drawer, Condrawer (NO keyboard tray!)
   const [pedestal3Drawer, setPedestal3Drawer] = useState(false);
@@ -5212,7 +5310,9 @@ function WorkstationSetup({
         wireManagement,
         wireRaceway,
         racewaySwitches: wireRaceway ? racewaySwitches : 'None',
-        electricFunction: wireRaceway ? `Wire Raceway (${racewaySwitches})` : wireManagement ? 'Wire Management' : 'None',
+        electricFunction: wireRaceway
+          ? (racewaySwitches !== 'None' ? `Wire Raceway (${racewaySwitches})` : 'Metal Wire Raceway')
+          : wireManagement ? 'Wire Management' : 'None',
         pedestal3Drawer,
         drawer,
         condrawer,
@@ -5716,9 +5816,9 @@ function WorkstationSetup({
               </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
-                  { id: '300 mm', label: '300 mm', desc: `${((wNum * 300) / 90000).toFixed(2)} sq.ft/screen` },
-                  { id: '400 mm', label: '400 mm', desc: `${((wNum * 400) / 90000).toFixed(2)} sq.ft/screen` },
-                  { id: '450 mm', label: '450 mm', desc: `${((wNum * 450) / 90000).toFixed(2)} sq.ft/screen` }
+                  { id: '300 mm', label: '300 mm', desc: `${((Math.max(300, wNum - 100) * 300) / 90000).toFixed(2)} sq.ft/screen` },
+                  { id: '400 mm', label: '400 mm', desc: `${((Math.max(300, wNum - 100) * 400) / 90000).toFixed(2)} sq.ft/screen` },
+                  { id: '450 mm', label: '450 mm', desc: `${((Math.max(300, wNum - 100) * 450) / 90000).toFixed(2)} sq.ft/screen` }
                 ].map(h => (
                   <button
                     key={h.id}
@@ -5787,14 +5887,15 @@ function WorkstationSetup({
             </label>
           </div>
 
-          {/* When Wire Raceway is checked, choose switches: 1 switch, 2 switches, 3 switches */}
+          {/* When Wire Raceway is checked, choose optional Flap Box / Switches */}
           {wireRaceway && (
             <div className="p-2.5 bg-indigo-50/60 rounded-xl border border-indigo-100">
               <label className="block text-[11px] font-bold uppercase text-indigo-900 mb-1.5">
-                Flap Box / Switches in Wire Raceway:
+                Optional Flap Box / Switches in Wire Raceway:
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[
+                  { id: 'None', label: 'Raceway Only', desc: 'No Flap Box (₹0)' },
                   { id: '1 switch', label: '1 switch', desc: `1 Module (₹${MASTER_SHEET_RATES.flapBoxBySwitches['1 switch']}/seat)` },
                   { id: '2 switches', label: '2 switches', desc: `2 Modules (₹${MASTER_SHEET_RATES.flapBoxBySwitches['2 switches']}/seat)` },
                   { id: '3 switches', label: '3 switches', desc: `3 Modules (₹${MASTER_SHEET_RATES.flapBoxBySwitches['3 switches']}/seat)` }
@@ -6066,7 +6167,7 @@ function WorkstationSetup({
               <div>
                 <span className="text-slate-500 block text-[10px]">SCREEN & WIRING</span>
                 <span className="font-semibold text-blue-300 truncate block">
-                  {frontScreen}{frontScreen !== 'No Screen' ? ` (${screenHeight})` : ''} {wireRaceway ? `• ${racewaySwitches}` : ''}
+                  {frontScreen}{frontScreen !== 'No Screen' ? ` (${screenHeight})` : ''} {wireRaceway ? (racewaySwitches !== 'None' ? `• ${racewaySwitches}` : '• Raceway') : ''}
                 </span>
               </div>
             </div>
@@ -6075,61 +6176,105 @@ function WorkstationSetup({
             <div className="mt-4 pt-3.5 border-t border-slate-800">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <span>📊 Cost Master Sheet Breakdown</span>
+                  <span>📊 Estimation Breakdown</span>
                 </span>
-                <span className="text-[10px] text-slate-400">Formula: (W×D)/90,000 • Waste 15% • Labor 20% • Profit 25%</span>
+                <span className="text-[10px] text-slate-400">
+                  {material} • {thickness} (₹{costBreakdown.boardRatePerSqft}/sq.ft)
+                </span>
               </div>
 
-              <div className="space-y-1.5 text-xs">
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>
-                    Board + Edge Banding ({costBreakdown.topAreaSqft.toFixed(2)} sq.ft @ ₹{costBreakdown.boardRatePerSqft}
-                    {costBreakdown.totalMicaCost > 0 ? ` + Mica ₹${costBreakdown.totalMicaCost.toLocaleString()}` : ''}
-                    {' '}+ {costBreakdown.edgeBandingRm.toFixed(1)} r.m. @ ₹{costBreakdown.edgeBandingRatePerRm})
-                  </span>
-                  <span className="font-bold text-white">₹{costBreakdown.boardAndEbCost.toLocaleString()}</span>
+              <div className="space-y-2 text-xs">
+                <div>
+                  <div className="flex items-center justify-between text-slate-200 font-semibold">
+                    <span>Total Board Cost</span>
+                    <span className="font-bold text-white">₹{costBreakdown.boardAndEbCost.toLocaleString()}</span>
+                  </div>
+                  <div className="pl-3 mt-1 border-l border-slate-700 space-y-0.5 text-[11px] text-slate-400">
+                    <div className="flex items-center justify-between">
+                      <span>Table Top ({wNum}×{dNum}×{thicknessNum}mm) × {personQuantity} - {material} ({costBreakdown.topAreaSqft.toFixed(2)} sq.ft)</span>
+                      <span>₹{costBreakdown.boardCost.toLocaleString()}</span>
+                    </div>
+                    {costBreakdown.totalMicaCost > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span>Mica Finish ({laminateFront ? 'Outer 1.0mm' : ''}{laminateFront && laminateBack ? ' + ' : ''}{laminateBack ? 'Inner 0.8mm' : ''})</span>
+                        <span>₹{costBreakdown.totalMicaCost.toLocaleString()}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between">
+                      <span>Table Top Edge Banding ({costBreakdown.edgeBandingRm.toFixed(1)}m @ ₹{costBreakdown.edgeBandingRatePerRm})</span>
+                      <span>₹{costBreakdown.edgeBandingCost.toLocaleString()}</span>
+                    </div>
+                  </div>
                 </div>
 
+                {costBreakdown.screenTotalCost > 0 && (
+                  <div className="flex items-center justify-between text-slate-200 font-semibold">
+                    <span>Screen/Partition Cost ({frontScreen} • {costBreakdown.screenAreaSqft.toFixed(2)} sq.ft)</span>
+                    <span className="font-bold text-white">₹{costBreakdown.screenTotalCost.toLocaleString()}</span>
+                  </div>
+                )}
+
+                {costBreakdown.modestyTotalCost > 0 && (
+                  <div className="flex items-center justify-between text-slate-200 font-semibold">
+                    <span>
+                      Modesty &amp; CNC ({includeModesty ? `Front ${costBreakdown.frontModestyAreaSqft.toFixed(2)} sq.ft` : ''}{includeModesty && includeCncSheet ? ' + ' : ''}{includeCncSheet ? `Side CNC ${costBreakdown.sideCncAreaSqft.toFixed(2)} sq.ft` : ''})
+                    </span>
+                    <span className="font-bold text-white">₹{costBreakdown.modestyTotalCost.toLocaleString()}</span>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-slate-300">
-                  <span>Material Waste (15% of Board &amp; EB)</span>
+                  <span>Material Waste (15%)</span>
                   <span className="font-bold text-white">₹{costBreakdown.wasteCost.toLocaleString()}</span>
                 </div>
 
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>
-                    Understructure Pipe, Coating &amp; Hardware ({metalPipeThickness} {legStyle} • {costBreakdown.pipeRftTotal.toFixed(1)} rft + Leg Sets + Fasteners)
-                  </span>
-                  <span className="font-bold text-white">
-                    ₹{(costBreakdown.hardwareAndLegsCost - costBreakdown.totalWiringCost).toLocaleString()}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>
-                    Wiring &amp; Electrical ({[wireManagement ? 'PVC Grommet' : '', wireRaceway ? `Metal Raceway + ${racewaySwitches}` : ''].filter(Boolean).join(' + ') || 'None'})
-                  </span>
-                  <span className="font-bold text-white">₹{costBreakdown.totalWiringCost.toLocaleString()}</span>
-                </div>
-
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>
-                    Modesty &amp; CNC Sheet (
-                    {includeModesty ? `Front ${costBreakdown.frontModestyAreaSqft.toFixed(2)} sq.ft` : 'Front Removed'}
-                    {includeCncSheet ? ` + Side CNC ${costBreakdown.sideCncAreaSqft.toFixed(2)} sq.ft` : ''})
-                  </span>
-                  <span className={`font-bold ${costBreakdown.modestyTotalCost > 0 ? 'text-white' : 'text-slate-400'}`}>
-                    ₹{costBreakdown.modestyTotalCost.toLocaleString()}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>
-                    Front Screen ({frontScreen}
-                    {costBreakdown.screenAreaSqft > 0
-                      ? ` • ${costBreakdown.screenAreaSqft.toFixed(2)} sq.ft @ ₹${costBreakdown.screenRatePerSqft} + ${costBreakdown.screenBracketsCount} brackets`
-                      : ''})
-                  </span>
-                  <span className="font-bold text-white">₹{costBreakdown.screenTotalCost.toLocaleString()}</span>
+                <div>
+                  <div className="flex items-center justify-between text-slate-200 font-semibold">
+                    <span>Hardware &amp; Fittings</span>
+                    <span className="font-bold text-white">₹{costBreakdown.hardwareAndLegsCost.toLocaleString()}</span>
+                  </div>
+                  <div className="pl-3 mt-1 border-l border-slate-700 space-y-0.5 text-[11px] text-slate-400">
+                    <div className="flex items-center justify-between">
+                      <span>Metal Legs {metalPipeThickness} ({legStyle}) (×{costBreakdown.legPipeRft.toFixed(2)} rft)</span>
+                      <span>₹{costBreakdown.legPipeCost.toLocaleString()}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Metal Frame 40×20 (×{costBreakdown.beamPipeRft.toFixed(2)} rft)</span>
+                      <span>₹{costBreakdown.beamPipeCost.toLocaleString()}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Powder Coating (×{costBreakdown.pipeRftTotal.toFixed(2)} rft)</span>
+                      <span>₹{costBreakdown.powderCoatingCost.toLocaleString()}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Leg Accessories (Buffer, Nut, Butterfly, Clamp) (×{costBreakdown.legCount})</span>
+                      <span>₹{costBreakdown.legAccessoriesCost.toLocaleString()}</span>
+                    </div>
+                    {costBreakdown.screenBracketsCount > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span>Screen Brackets (×{costBreakdown.screenBracketsCount})</span>
+                        <span>₹{costBreakdown.screenBracketsCost.toLocaleString()}</span>
+                      </div>
+                    )}
+                    {costBreakdown.wireRacewayCost > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span>Metal Wire Raceway Tray (×{personQuantity})</span>
+                        <span>₹{costBreakdown.wireRacewayCost.toLocaleString()}</span>
+                      </div>
+                    )}
+                    {costBreakdown.wireManagementCost > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span>PVC Grommet / Wire Manager (×{personQuantity})</span>
+                        <span>₹{costBreakdown.wireManagementCost.toLocaleString()}</span>
+                      </div>
+                    )}
+                    {costBreakdown.switchesCost > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span>Flap Box / Switches ({racewaySwitches} ×{personQuantity})</span>
+                        <span>₹{costBreakdown.switchesCost.toLocaleString()}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {costBreakdown.totalStorageCost > 0 && (
@@ -6148,30 +6293,30 @@ function WorkstationSetup({
                   </div>
                 )}
 
-                <div className="pt-1.5 mt-1.5 border-t border-slate-800/80 space-y-1.5">
+                <div className="pt-1.5 mt-1.5 border-t border-slate-800/80 space-y-1">
                   <div className="flex items-center justify-between text-slate-300">
                     <span>Labor &amp; Making (20%)</span>
                     <span className="font-bold text-white">₹{costBreakdown.laborCost.toLocaleString()}</span>
                   </div>
 
                   <div className="flex items-center justify-between text-slate-300">
-                    <span>Packing &amp; Tooling (₹100 + ₹100 × {personQuantity}P)</span>
-                    <span className="font-bold text-white">₹{costBreakdown.packAndToolCost.toLocaleString()}</span>
-                  </div>
-
-                  <div className="flex items-center justify-between text-slate-200 font-semibold">
-                    <span>Subtotal (Direct Cost + Overheads)</span>
-                    <span>₹{costBreakdown.subtotal.toLocaleString()}</span>
+                    <span>Packing (₹100 × {personQuantity}P)</span>
+                    <span className="font-bold text-white">₹{costBreakdown.packingCost.toLocaleString()}</span>
                   </div>
 
                   <div className="flex items-center justify-between text-slate-300">
-                    <span>Profit Margin (25% of Subtotal)</span>
+                    <span>Tooling (₹100 × {personQuantity}P)</span>
+                    <span className="font-bold text-white">₹{costBreakdown.toolingCost.toLocaleString()}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>Profit (25%)</span>
                     <span className="font-bold text-emerald-300">₹{costBreakdown.profitCost.toLocaleString()}</span>
                   </div>
                 </div>
 
                 <div className="pt-2 mt-2 border-t border-slate-800 flex items-center justify-between font-extrabold text-white">
-                  <span className="text-amber-300">Total Workstation Price (Excl. GST):</span>
+                  <span className="text-amber-300">Estimated Total Cost (Excl. GST):</span>
                   <span className="text-base text-amber-300">₹{totalCalculatedPrice.toLocaleString()}</span>
                 </div>
               </div>
