@@ -90,7 +90,7 @@ let bannerWarmCache: WarmCache<string | null> | null = null;
 const mediaWarmCache = new Map<string, WarmCache<any>>();
 const catalogueWarmCache = new Map<string, WarmCache<Record<string, any> | null>>();
 
-const CATALOG_WARM_TTL_MS = 60 * 60 * 1000;
+const CATALOG_WARM_TTL_MS = 60 * 1000;
 const MEDIA_WARM_TTL_MS = 30 * 60 * 1000;
 const EMPTY_MEDIA_WARM_TTL_MS = 2 * 60 * 1000;
 const BANNER_WARM_TTL_MS = 60 * 60 * 1000;

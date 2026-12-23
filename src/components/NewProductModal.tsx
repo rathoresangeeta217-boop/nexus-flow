@@ -765,9 +765,10 @@ export function NewProductModal({
         });
       }
     } else if (isOpen && !initialData) {
+      const draftKey = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       setVariants(
         stripAutoExecMaterialVariants(
-          ensureExecutiveTableStandardVariants([], defaultCategory),
+          ensureExecutiveTableStandardVariants([], defaultCategory, draftKey),
           defaultCategory
         )
       );
@@ -784,10 +785,11 @@ export function NewProductModal({
   useEffect(() => {
     if (!isOpen) return;
     if (isExecutiveTableCategory(formData.category)) {
+      const draftKey = initialData?.docId || initialData?.id || `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       setVariants(prev =>
         prev.length === 0
           ? stripAutoExecMaterialVariants(
-              ensureExecutiveTableStandardVariants([], formData.category),
+              ensureExecutiveTableStandardVariants([], formData.category, draftKey),
               formData.category
             )
           : stripAutoExecMaterialVariants(prev, formData.category)

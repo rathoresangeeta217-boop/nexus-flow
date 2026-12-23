@@ -134,15 +134,28 @@ export async function getProductOpenStorageImage(productId: string): Promise<str
 }
 
 
+const LEGACY_SHARED_EXEC_VARIANT_RE = /^exec_(?:sz|col|ret|mat)_exec_/i;
+
 export async function saveVariantFile(variantId: string, fileData: string) {
+  if (!variantId || LEGACY_SHARED_EXEC_VARIANT_RE.test(variantId)) {
+    return;
+  }
   await set(`variant_file_${variantId}`, fileData);
 }
 
 export async function getVariantFile(variantId: string) {
+  if (!variantId || LEGACY_SHARED_EXEC_VARIANT_RE.test(variantId)) {
+    // Never read legacy non-unique shared Executive Table variant keys (they leaked images across products)
+    if (variantId && LEGACY_SHARED_EXEC_VARIANT_RE.test(variantId)) {
+      del(`variant_file_${variantId}`).catch(() => {});
+    }
+    return undefined;
+  }
   return await get(`variant_file_${variantId}`);
 }
 
 export async function deleteVariantFile(variantId: string) {
+  if (!variantId) return;
   await del(`variant_file_${variantId}`);
 }
 

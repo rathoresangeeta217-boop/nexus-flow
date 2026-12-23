@@ -698,7 +698,9 @@ export function StorefrontTab({
         await updateProductData(editingStorefrontProduct.docId, normalizedData);
         const savedImages = Array.isArray(normalizedData.images) ? normalizedData.images.filter(Boolean) : [];
         const savedPrimary = normalizedData.productImageData || savedImages[0];
-        const savedVariantImages: Record<string, string> = { ...(selectedProductCloudMedia?.variantImages || {}) };
+        const savedVariantImages: Record<string, string> = Array.isArray(normalizedData.variants)
+          ? {}
+          : { ...(selectedProductCloudMedia?.variantImages || {}) };
         for (const v of normalizedData.variants || []) {
           if (v?.id && v?.imageData) savedVariantImages[v.id] = v.imageData;
         }

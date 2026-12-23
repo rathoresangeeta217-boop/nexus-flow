@@ -1310,7 +1310,8 @@ async function syncProductMediaToFirestore(
     }
 
     for (const v of payload.variants || []) {
-      if (v?.id && v.imageData) {
+      if (!v?.id) continue;
+      if (v.imageData) {
         const isStaticLocalAsset = typeof v.imageData === 'string' && v.imageData.startsWith('/assets/');
         if (isStaticLocalAsset) {
           continue;
@@ -1330,6 +1331,19 @@ async function syncProductMediaToFirestore(
             })
           );
         }
+      } else {
+        // Variant image was explicitly cleared/deleted — remove stale variant media doc & IndexedDB entry
+        deleteVariantFile(v.id).catch(() => {});
+        writes.push(
+          deleteDoc(doc(mediaCol, `variant_${v.id}`)).catch(() => {
+            return setDoc(doc(mediaCol, `variant_${v.id}`), {
+              kind: 'variant',
+              variantId: v.id,
+              dataUrl: '',
+              updatedAt: nowIso
+            });
+          })
+        );
       }
     }
 
@@ -1403,9 +1417,12 @@ async function syncProductMediaToFirestore(
     const gallery = Array.from(new Set((payload.images || []).filter(Boolean))).slice(0, 40);
     const spin = Array.from(new Set((payload.spin360Images || []).filter(Boolean))).slice(0, 24);
     const primaryCandidate = payload.primaryImage || gallery[0] || existingCached?.primaryImage;
-    const variantMap: Record<string, string> = { ...(existingCached?.variantImages || {}) };
+    const variantMap: Record<string, string> =
+      payload.variants !== undefined ? {} : { ...(existingCached?.variantImages || {}) };
     for (const v of payload.variants || []) {
-      if (v?.id && v.imageData) variantMap[v.id] = v.imageData;
+      if (v?.id && v.imageData) {
+        variantMap[v.id] = v.imageData;
+      }
     }
     const mergedGallery = gallery.length > 0 ? gallery : (primaryCandidate ? [primaryCandidate] : (existingCached?.images || []));
     productMediaCache.set(productId, {
@@ -2838,14 +2855,17 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   let mediaSyncResult: CloudSyncResult = { synced: true, quotaExceeded: false, timedOut: false };
   if (explicitlyClearedAllImages) {
     syncedProductMediaIds.add(docId);
-    mediaSyncResult = await syncProductMediaToFirestore(docId, { clearAllImages: true });
-  } else if (hasAnyMedia) {
+    mediaSyncResult = await syncProductMediaToFirestore(docId, {
+      clearAllImages: true,
+      variants: finalData.variants,
+    });
+  } else if (hasAnyMedia || finalData.variants !== undefined) {
     syncedProductMediaIds.add(docId);
     mediaSyncResult = await syncProductMediaToFirestore(docId, {
       primaryImage,
       images: multiImages,
       spin360Images: spin360Frames,
-      variants: finalData.variants || []
+      variants: finalData.variants
     });
   }
 
