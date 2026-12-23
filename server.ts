@@ -948,6 +948,11 @@ async function startServer() {
     await catalogueShareHandler(req, res);
   });
 
+  app.get("/c/:id", async (req, res) => {
+    req.query = { ...req.query, id: req.params.id };
+    await catalogueShareHandler(req, res);
+  });
+
   // Authenticated shared server-side cache for heavy business collections (eliminates redundant per-browser Firestore reads)
   app.get("/api/cached-collection/:name", verifyFirebaseBearerToken, async (req, res) => {
     const { name } = req.params;

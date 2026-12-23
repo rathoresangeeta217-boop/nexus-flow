@@ -3,6 +3,8 @@ import path from 'node:path';
 
 const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const DATA_URL_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,/i;
+const LINK_PREVIEW_BOT_RE =
+  /whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|slackbot|linkedinbot|discordbot|pinterest|applebot|googlebot|bingbot|meta-externalagent|preview|unfurl|embedly|crawler|spider|bot/i;
 
 function getFirestoreBaseUrl(): string {
   let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
@@ -130,9 +132,19 @@ export default async function handler(req: any, res: any) {
     const coverImageUrl = hasCover
       ? `${origin}/api/catalogue-cover?id=${encodeURIComponent(rawId)}`
       : `${origin}/logo.png`;
-    const sharePageUrl = `${origin}/api/catalogue-share?id=${encodeURIComponent(rawId)}`;
+    const sharePageUrl = `${origin}/c/${encodeURIComponent(rawId)}`;
     const primaryHref = driveViewUrl || `${origin}/catalogues`;
     const downloadHref = driveDownloadUrl || `${origin}/catalogues`;
+
+    // Human visitors clicking the WhatsApp card go straight to Google Drive (no intermediate page).
+    // WhatsApp & other link-preview crawlers receive the Open Graph HTML with the cover image + title.
+    const ua = String(req.headers?.['user-agent'] || '');
+    const forcePreview = req.query?.preview === '1';
+    const isPreviewBot = LINK_PREVIEW_BOT_RE.test(ua);
+    if (!isPreviewBot && !forcePreview && req.method === 'GET') {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.redirect(302, primaryHref);
+    }
 
     const ogTitle = title;
     const ogDescription = description
@@ -278,7 +290,8 @@ export default async function handler(req: any, res: any) {
 </html>`;
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=900, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'User-Agent');
     return req.method === 'HEAD' ? res.status(200).end() : res.status(200).send(html);
   } catch (error) {
     console.error('[api/catalogue-share] Error:', error);

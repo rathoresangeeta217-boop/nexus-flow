@@ -69,16 +69,26 @@ function WhatsAppIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
   );
 }
 
+const PUBLIC_SHARE_FALLBACK_ORIGIN = 'https://srkwork.vercel.app';
+
+function getCatalogueShareOrigin(): string {
+  if (typeof window === 'undefined') return PUBLIC_SHARE_FALLBACK_ORIGIN;
+  const host = window.location.hostname.toLowerCase();
+  // WhatsApp's servers cannot crawl localhost, so use the live deployed HTTPS origin when testing locally
+  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.local')) {
+    return PUBLIC_SHARE_FALLBACK_ORIGIN;
+  }
+  return window.location.origin;
+}
+
 function buildCatalogueShareText(cat: CatalogueItem): string {
+  const shareOrigin = getCatalogueShareOrigin();
   const driveViewUrl = cat.driveUrl ? getCatalogueDriveViewUrl(cat.driveUrl) : '';
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const targetUrl =
-    driveViewUrl ||
-    (origin && cat.docId
-      ? `${origin}/api/catalogue-share?id=${encodeURIComponent(cat.docId)}`
-      : origin
-      ? `${origin}/catalogues`
-      : '');
+  // Short /c/<id> link serves the cover image + catalogue title preview card to WhatsApp,
+  // and immediately redirects the client straight to Google Drive when tapped.
+  const targetUrl = cat.docId
+    ? `${shareOrigin}/c/${encodeURIComponent(cat.docId)}`
+    : driveViewUrl || `${shareOrigin}/catalogues`;
   const categoryLine =
     cat.category && cat.category !== 'General'
       ? `${cat.category} · SRK Modular Furniture Co.`
