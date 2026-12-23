@@ -852,7 +852,7 @@ async function startServer() {
       }
       res.setHeader(
         "Cache-Control",
-        force ? "no-store" : "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
+        force ? "no-store" : "public, max-age=0, s-maxage=60, stale-while-revalidate=120"
       );
       return res.status(200).json({
         products: result.products,

@@ -1909,6 +1909,7 @@ export const deleteProduct = async (docId: string, variants?: ProductVariant[]) 
   await deleteProductFile(docId);
   await deleteProductImages(docId);
   await deleteProduct360(docId);
+  notifyServerCatalogInvalidated(docId);
   if (variants && Array.isArray(variants)) {
     for (const v of variants) {
       if (v.id) {
@@ -1966,8 +1967,9 @@ const PRODUCTS_LAST_SYNC_KEY = 'srk_products_last_sync_at_v1';
 const PRODUCTS_LOCAL_MUTATED_EVENT = 'srk-products-local-mutated';
 const PENDING_CLOUD_SYNC_IDB_KEY = 'srk_pending_product_cloud_sync_v1';
 const PENDING_CLOUD_SYNC_EVENT = 'srk-pending-cloud-sync-changed';
-const PRODUCTS_PUBLIC_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes local IndexedDB freshness TTL
+const PRODUCTS_PUBLIC_CACHE_TTL_MS = 60 * 1000; // 60 seconds local IndexedDB freshness TTL so new uploads sync across devices promptly
 const PRODUCTS_QUERY_LIMIT = 800;
+let hasSyncedCatalogThisPageLoad = false;
 
 interface PendingCloudSyncEntry {
   docId: string;
@@ -2075,6 +2077,8 @@ const notifyServerCatalogInvalidated = (productId?: string) => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(productId ? { productId } : {}),
   }).catch(() => {});
+  // Also warm-refresh /api/catalog on serverless deployments where POST /invalidate isn't shared across instances
+  fetch('/api/catalog?force=1', { method: 'GET', cache: 'no-store' }).catch(() => {});
 };
 
 export const retryPendingCloudSync = async (
@@ -2598,8 +2602,10 @@ export const subscribeToProducts = (
     } catch {
       lastSync = 0;
     }
-    const effectiveTtl = options?.live ? 10 * 60 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
+    const effectiveTtl = options?.live ? 30 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
+    const isInitialPageSync = !hasSyncedCatalogThisPageLoad;
     const cacheFresh =
+      !isInitialPageSync &&
       (loadedFromIdb || hasEmittedProducts) &&
       !options?.forceRefresh &&
       lastSync > 0 &&
@@ -2612,10 +2618,11 @@ export const subscribeToProducts = (
 
     try {
       const catalogUrl = options?.forceRefresh ? '/api/catalog?force=1' : '/api/catalog';
-      const resp = await fetch(catalogUrl, { method: 'GET' });
+      const resp = await fetch(catalogUrl, { method: 'GET', cache: 'no-store' });
       if (resp.ok) {
         const json = (await resp.json()) as { products?: any[] };
         if (active && Array.isArray(json?.products)) {
+          hasSyncedCatalogThisPageLoad = true;
           const mapped = json.products.map((raw) =>
             mapProductDocSnap({ id: raw.docId || raw.id, data: () => raw })
           );
