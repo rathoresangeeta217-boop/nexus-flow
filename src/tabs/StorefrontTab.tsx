@@ -6,7 +6,7 @@ import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
+import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getProductImages, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
@@ -211,6 +211,29 @@ export function StorefrontTab({
   const [quotationCartItems, setQuotationCartItems] = useState<QuotationCheckoutCartItem[] | null>(null);
   const [checkoutSuccessToast, setCheckoutSuccessToast] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  // Tablet / touch-friendly navigation dropdown & subcategory bar state
+  const [openDesktopNav, setOpenDesktopNav] = useState<string | null>(null);
+  const [openTabletSubNav, setOpenTabletSubNav] = useState<string | null>(null);
+  const desktopNavRef = React.useRef<HTMLDivElement | null>(null);
+  const lastNavPointerTypeRef = React.useRef<string>('mouse');
+
+  useEffect(() => {
+    if (!openDesktopNav) return;
+    const handleOutside = (event: PointerEvent) => {
+      if (desktopNavRef.current && !desktopNavRef.current.contains(event.target as Node)) {
+        setOpenDesktopNav(null);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenDesktopNav(null);
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [openDesktopNav]);
   const [pictureToast, setPictureToast] = useState(false);
   const [enhanceToast, setEnhanceToast] = useState<string | null>(null);
   const [isEnhancingPhoto, setIsEnhancingPhoto] = useState(false);
@@ -1306,7 +1329,10 @@ export function StorefrontTab({
               </div>
             </div>
             
-            <div className="hidden lg:flex items-center space-x-6 xl:space-x-8 flex-1 justify-center flex-wrap">
+            <div
+              ref={desktopNavRef}
+              className="hidden lg:flex items-center space-x-6 xl:space-x-8 flex-1 justify-center flex-wrap"
+            >
               {[
                 {
                   name: 'Office Studio',
@@ -1327,37 +1353,109 @@ export function StorefrontTab({
                 { name: 'Ready to Ship' },
                 { name: 'Catalogues' },
                 { name: 'Collection' }
-              ].map(item => (
-                <div key={item.name} className="relative group">
-                  <button 
-                    onClick={() => {
-                      setSelectedCategory(item.name);
-                      setSelectedProduct(null);
-                      setSearchQuery('');
+              ].map(item => {
+                const isSubActive = Boolean(item.subItems?.includes(selectedCategory));
+                const isNavActive = selectedCategory === item.name || isSubActive;
+                const isDropdownOpen = openDesktopNav === item.name;
+                return (
+                  <div
+                    key={item.name}
+                    className="relative"
+                    onMouseEnter={() => {
+                      if (item.subItems && lastNavPointerTypeRef.current === 'mouse') {
+                        setOpenDesktopNav(item.name);
+                      }
                     }}
-                    className={`text-[12px] font-bold uppercase tracking-wider transition-colors whitespace-nowrap h-20 md:h-22 flex items-center cursor-pointer ${selectedCategory === item.name ? 'text-red-600 font-black' : 'text-slate-600 hover:text-slate-900'}`}
+                    onMouseLeave={() => {
+                      if (lastNavPointerTypeRef.current === 'mouse') {
+                        setOpenDesktopNav((prev) => (prev === item.name ? null : prev));
+                      }
+                    }}
                   >
-                    {item.name}
-                  </button>
-                  {item.subItems && (
-                    <div className="absolute left-0 top-[100%] w-60 bg-white border border-slate-200 shadow-xl rounded-b-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 py-2 border-t-2 border-t-red-600 flex flex-col">
-                      {item.subItems.map(sub => (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        lastNavPointerTypeRef.current = e.pointerType || 'mouse';
+                      }}
+                      onClick={() => {
+                        const isTouch =
+                          lastNavPointerTypeRef.current === 'touch' ||
+                          lastNavPointerTypeRef.current === 'pen';
+                        if (item.subItems && isTouch) {
+                          // On tablet/touch: first tap opens the subcategory menu; tapping again closes it
+                          setOpenDesktopNav((prev) => (prev === item.name ? null : item.name));
+                          return;
+                        }
+                        setSelectedCategory(item.name);
+                        setSelectedProduct(null);
+                        setSearchQuery('');
+                        setOpenDesktopNav(null);
+                      }}
+                      aria-expanded={item.subItems ? isDropdownOpen : undefined}
+                      aria-haspopup={item.subItems ? 'menu' : undefined}
+                      className={`text-[12px] font-bold uppercase tracking-wider transition-colors whitespace-nowrap h-20 md:h-22 flex items-center gap-1 cursor-pointer ${
+                        isNavActive || isDropdownOpen
+                          ? 'text-red-600 font-black'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>{item.name}</span>
+                      {item.subItems && (
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                            isDropdownOpen ? 'rotate-180 text-red-600' : 'opacity-70'
+                          }`}
+                        />
+                      )}
+                    </button>
+                    {item.subItems && (
+                      <div
+                        className={`absolute left-0 top-[100%] w-64 bg-white border border-slate-200 shadow-xl rounded-b-xl transition-all duration-200 z-50 py-2 border-t-2 border-t-red-600 flex flex-col ${
+                          isDropdownOpen
+                            ? 'opacity-100 visible translate-y-0 pointer-events-auto'
+                            : 'opacity-0 invisible -translate-y-1 pointer-events-none'
+                        }`}
+                      >
                         <button
-                          key={sub}
+                          type="button"
                           onClick={() => {
-                            setSelectedCategory(sub);
+                            setSelectedCategory(item.name);
                             setSelectedProduct(null);
                             setSearchQuery('');
+                            setOpenDesktopNav(null);
                           }}
-                          className="block w-full text-left px-5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-red-600 transition-colors cursor-pointer"
+                          className={`block w-full text-left px-5 py-2.5 text-xs font-bold uppercase tracking-wide border-b border-slate-100 transition-colors cursor-pointer ${
+                            selectedCategory === item.name
+                              ? 'text-red-600 bg-red-50/50'
+                              : 'text-slate-800 hover:bg-slate-50 hover:text-red-600'
+                          }`}
                         >
-                          {sub}
+                          All {item.name}
                         </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                        {item.subItems.map(sub => (
+                          <button
+                            key={sub}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCategory(sub);
+                              setSelectedProduct(null);
+                              setSearchQuery('');
+                              setOpenDesktopNav(null);
+                            }}
+                            className={`block w-full text-left px-5 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                              selectedCategory === sub
+                                ? 'bg-red-50/70 text-red-600 font-semibold'
+                                : 'text-slate-700 hover:bg-slate-50 hover:text-red-600'
+                            }`}
+                          >
+                            {sub}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex items-center gap-3">
@@ -1414,42 +1512,141 @@ export function StorefrontTab({
           </div>
         </div>
 
-        {/* Mobile Quick Category Strip (always visible on mobile & tablet) */}
-        <div className="lg:hidden border-t border-slate-100 bg-white px-3 py-2 overflow-x-auto">
-          <div className="flex items-center gap-2 min-w-max">
-            {[
-              'All',
-              'Ready to Ship',
-              'Office Studio',
-              'Homes',
-              'Educational & Institutional',
-              'Factories & Warehouses',
-              'Catalogues',
-              'Collection'
-            ].map((catName) => {
-              const isActive = selectedCategory === catName;
-              return (
-                <button
-                  key={catName}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(catName);
-                    setSelectedProduct(null);
-                    setSearchQuery('');
-                    setIsMobileMenuOpen(false);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-red-600 text-white shadow-2xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {catName}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        {/* Mobile & Tablet Quick Category Strip (with expandable subcategory bar) */}
+        {(() => {
+          const tabletNavItems: Array<{ name: string; subItems?: string[] }> = [
+            { name: 'All' },
+            { name: 'Ready to Ship' },
+            {
+              name: 'Office Studio',
+              subItems: ["Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"]
+            },
+            {
+              name: 'Homes',
+              subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks"]
+            },
+            {
+              name: 'Educational & Institutional',
+              subItems: ["School desks & chairs", "Library furniture", "Admin Furniture"]
+            },
+            {
+              name: 'Factories & Warehouses',
+              subItems: ["Racks", "Lockers", "Customize"]
+            },
+            { name: 'Catalogues' },
+            { name: 'Collection' }
+          ];
+          const activeSubNavGroup = tabletNavItems.find(
+            (it) => it.subItems && openTabletSubNav === it.name
+          );
+
+          return (
+            <div className="lg:hidden border-t border-slate-100 bg-white">
+              <div className="px-3 py-2 overflow-x-auto">
+                <div className="flex items-center gap-2 min-w-max">
+                  {tabletNavItems.map((catItem) => {
+                    const hasSubs = Boolean(catItem.subItems && catItem.subItems.length > 0);
+                    const isSubOpen = activeSubNavGroup?.name === catItem.name;
+                    const isActive =
+                      selectedCategory === catItem.name ||
+                      Boolean(catItem.subItems?.includes(selectedCategory));
+                    return (
+                      <button
+                        key={catItem.name}
+                        type="button"
+                        onClick={() => {
+                          setIsMobileMenuOpen(false);
+                          if (hasSubs) {
+                            if (openTabletSubNav === catItem.name) {
+                              setOpenTabletSubNav(null);
+                            } else {
+                              setOpenTabletSubNav(catItem.name);
+                              setSelectedCategory(catItem.name);
+                              setSelectedProduct(null);
+                              setSearchQuery('');
+                            }
+                            return;
+                          }
+                          setOpenTabletSubNav(null);
+                          setSelectedCategory(catItem.name);
+                          setSelectedProduct(null);
+                          setSearchQuery('');
+                        }}
+                        aria-expanded={hasSubs ? isSubOpen : undefined}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
+                          isActive || isSubOpen
+                            ? 'bg-red-600 text-white shadow-2xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <span>{catItem.name}</span>
+                        {hasSubs && (
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                              isSubOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {activeSubNavGroup?.subItems && (
+                <div className="border-t border-slate-100 bg-slate-50/90 px-3 py-2 overflow-x-auto">
+                  <div className="flex items-center gap-1.5 min-w-max">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory(activeSubNavGroup.name);
+                        setSelectedProduct(null);
+                        setSearchQuery('');
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        selectedCategory === activeSubNavGroup.name
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:border-red-300 hover:text-red-600'
+                      }`}
+                    >
+                      All {activeSubNavGroup.name}
+                    </button>
+                    {activeSubNavGroup.subItems.map((sub) => {
+                      const isSubSelected = selectedCategory === sub;
+                      return (
+                        <button
+                          key={sub}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCategory(sub);
+                            setSelectedProduct(null);
+                            setSearchQuery('');
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                            isSubSelected
+                              ? 'bg-red-600 text-white font-semibold shadow-2xs'
+                              : 'bg-white text-slate-700 border border-slate-200 hover:border-red-300 hover:text-red-600'
+                          }`}
+                        >
+                          {sub}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setOpenTabletSubNav(null)}
+                      className="ml-1 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                      aria-label="Close subcategories"
+                      title="Hide subcategories"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Mobile Navigation Drawer */}
         {isMobileMenuOpen && (

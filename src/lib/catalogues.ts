@@ -78,14 +78,71 @@ export interface CatalogueItem {
   title: string;
   description?: string;
   category: string;
+  sourceType?: 'pdf' | 'drive';
+  driveUrl?: string;
   fileName: string;
   fileSize: number;
   pageCount?: number;
   chunkCount: number;
+  displayOrder?: number;
   coverImageData?: string;
   uploadedBy?: string;
   createdAt?: any;
   updatedAt?: any;
+}
+
+export function normalizeCatalogueUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProtocol);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function extractGoogleDriveFileId(rawUrl?: string): string | null {
+  const normalized = normalizeCatalogueUrl(rawUrl);
+  if (!normalized) return null;
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase();
+    if (!host.includes('drive.google.com') && !host.includes('docs.google.com')) {
+      return null;
+    }
+    // /file/d/<ID>/...
+    const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+    if (fileMatch) return fileMatch[1];
+    // /open?id=<ID> or /uc?id=<ID>
+    const idParam = parsed.searchParams.get('id');
+    if (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam)) return idParam;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getCatalogueDriveViewUrl(rawUrl?: string): string {
+  const normalized = normalizeCatalogueUrl(rawUrl);
+  if (!normalized) return '';
+  const fileId = extractGoogleDriveFileId(normalized);
+  if (fileId) {
+    return `https://drive.google.com/file/d/${fileId}/view`;
+  }
+  return normalized;
+}
+
+export function getCatalogueDriveDownloadUrl(rawUrl?: string): string {
+  const normalized = normalizeCatalogueUrl(rawUrl);
+  if (!normalized) return '';
+  const fileId = extractGoogleDriveFileId(normalized);
+  if (fileId) {
+    return `https://drive.google.com/uc?export=download&id=${fileId}`;
+  }
+  return normalized;
 }
 
 export const CATALOGUE_CATEGORIES = [
@@ -99,6 +156,7 @@ export const CATALOGUE_CATEGORIES = [
   'Homes',
   'Educational & Institutional',
   'Factories & Warehouses',
+  'Other Catalogues',
 ] as const;
 
 export const MAX_CATALOGUE_PDF_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -206,6 +264,38 @@ function getChunkDocId(index: number): string {
   return `chunk_${String(index).padStart(4, '0')}`;
 }
 
+function toTimestampMs(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isNaN(t) ? 0 : t;
+  }
+  if (typeof val?.toMillis === 'function') {
+    try {
+      return val.toMillis();
+    } catch {
+      return 0;
+    }
+  }
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  return 0;
+}
+
+export function sortCatalogues(items: CatalogueItem[]): CatalogueItem[] {
+  return [...items].sort((a, b) => {
+    const orderA = typeof a.displayOrder === 'number' && a.displayOrder > 0 ? a.displayOrder : null;
+    const orderB = typeof b.displayOrder === 'number' && b.displayOrder > 0 ? b.displayOrder : null;
+    if (orderA !== null && orderB !== null && orderA !== orderB) {
+      return orderA - orderB;
+    }
+    if (orderA !== null && orderB === null) return -1;
+    if (orderA === null && orderB !== null) return 1;
+    return toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt);
+  });
+}
+
 export function subscribeToCatalogues(
   callback: (items: CatalogueItem[]) => void,
   onError?: (err: Error) => void
@@ -217,23 +307,31 @@ export function subscribeToCatalogues(
     (snapshot) => {
       const list: CatalogueItem[] = snapshot.docs.map((d) => {
         const data = d.data() as any;
+        const driveUrl = typeof data.driveUrl === 'string' ? data.driveUrl.trim() : '';
+        const chunkCount = Number(data.chunkCount) || 0;
+        const sourceType: 'pdf' | 'drive' =
+          data.sourceType === 'drive' || (Boolean(driveUrl) && chunkCount === 0) ? 'drive' : 'pdf';
+        const rawOrder = Number(data.displayOrder);
         return {
           id: d.id,
           docId: d.id,
           title: data.title || 'Untitled Catalogue',
           description: data.description || '',
           category: data.category || 'General',
-          fileName: data.fileName || `${data.title || 'catalogue'}.pdf`,
+          sourceType,
+          driveUrl: driveUrl || undefined,
+          fileName: data.fileName || (sourceType === 'drive' ? '' : `${data.title || 'catalogue'}.pdf`),
           fileSize: Number(data.fileSize) || 0,
           pageCount: Number(data.pageCount) || 0,
-          chunkCount: Number(data.chunkCount) || 0,
+          chunkCount,
+          displayOrder: Number.isFinite(rawOrder) && rawOrder > 0 ? Math.floor(rawOrder) : undefined,
           coverImageData: data.coverImageData || undefined,
           uploadedBy: data.uploadedBy || '',
           createdAt: data.createdAt,
           updatedAt: data.updatedAt,
         };
       });
-      callback(list);
+      callback(sortCatalogues(list));
     },
     (error) => {
       try {
@@ -252,6 +350,7 @@ export interface UploadCatalogueParams {
   description?: string;
   coverImageData?: string;
   pageCount?: number;
+  displayOrder?: number;
   uploadedBy?: string;
   onProgress?: (percent: number) => void;
 }
@@ -330,6 +429,9 @@ export async function uploadCataloguePdf(params: UploadCatalogueParams): Promise
     if (coverImageData) {
       payload.coverImageData = coverImageData;
     }
+    if (typeof params.displayOrder === 'number' && params.displayOrder > 0) {
+      payload.displayOrder = Math.floor(params.displayOrder);
+    }
 
     await setDoc(catalogueRef, payload);
 
@@ -362,6 +464,81 @@ export async function uploadCataloguePdf(params: UploadCatalogueParams): Promise
   }
 }
 
+export interface CreateDriveCatalogueParams {
+  driveUrl: string;
+  title: string;
+  category: string;
+  description?: string;
+  coverImageData?: string;
+  displayOrder?: number;
+  uploadedBy?: string;
+  onProgress?: (percent: number) => void;
+}
+
+export async function createDriveCatalogue(
+  params: CreateDriveCatalogueParams
+): Promise<CatalogueItem> {
+  const { title, category, description = '', uploadedBy = '', onProgress } = params;
+  const normalizedUrl = normalizeCatalogueUrl(params.driveUrl);
+  if (!normalizedUrl) {
+    throw new Error('Please enter a valid Google Drive or web link (starting with https://).');
+  }
+
+  onProgress?.(25);
+  const coverImageData = await prepareCoverDataUrl(params.coverImageData);
+  onProgress?.(60);
+
+  const catalogueRef = doc(collection(db, 'catalogues'));
+  const catalogueId = catalogueRef.id;
+  const cleanTitle = title.trim().slice(0, 200) || 'Product Catalogue';
+
+  try {
+    const payload: Record<string, any> = {
+      title: cleanTitle,
+      description: description.trim().slice(0, 1000),
+      category: (category || 'General').trim().slice(0, 120),
+      sourceType: 'drive',
+      driveUrl: normalizedUrl,
+      fileName: '',
+      fileSize: 0,
+      pageCount: 0,
+      chunkCount: 0,
+      uploadedBy: uploadedBy.slice(0, 160),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (coverImageData) {
+      payload.coverImageData = coverImageData;
+    }
+    if (typeof params.displayOrder === 'number' && params.displayOrder > 0) {
+      payload.displayOrder = Math.floor(params.displayOrder);
+    }
+
+    await setDoc(catalogueRef, payload);
+    onProgress?.(100);
+
+    return {
+      id: catalogueId,
+      docId: catalogueId,
+      title: cleanTitle,
+      description: payload.description,
+      category: payload.category,
+      sourceType: 'drive',
+      driveUrl: normalizedUrl,
+      fileName: '',
+      fileSize: 0,
+      pageCount: 0,
+      chunkCount: 0,
+      coverImageData,
+      uploadedBy: payload.uploadedBy,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `catalogues/${catalogueId}`);
+  }
+}
+
 export interface UpdateCatalogueParams {
   catalogueId: string;
   previousChunkCount: number;
@@ -369,6 +546,9 @@ export interface UpdateCatalogueParams {
   category: string;
   description?: string;
   coverImageData?: string;
+  driveUrl?: string;
+  sourceType?: 'pdf' | 'drive';
+  displayOrder?: number;
   newFile?: File | null;
   pageCount?: number;
   onProgress?: (percent: number) => void;
@@ -394,6 +574,30 @@ export async function updateCatalogueItem(params: UpdateCatalogueParams): Promis
       category: (category || 'General').trim().slice(0, 120),
       updatedAt: serverTimestamp(),
     };
+
+    if (params.sourceType === 'drive') {
+      const normalizedUrl = normalizeCatalogueUrl(params.driveUrl);
+      if (!normalizedUrl) {
+        throw new Error('Please enter a valid Google Drive or web link (starting with https://).');
+      }
+      updates.sourceType = 'drive';
+      updates.driveUrl = normalizedUrl;
+    } else if (params.driveUrl !== undefined) {
+      const trimmed = params.driveUrl.trim();
+      if (trimmed) {
+        const normalizedUrl = normalizeCatalogueUrl(trimmed);
+        if (!normalizedUrl) {
+          throw new Error('Please enter a valid Google Drive or web link (starting with https://).');
+        }
+        updates.driveUrl = normalizedUrl;
+      } else {
+        updates.driveUrl = '';
+      }
+    }
+
+    if (typeof params.displayOrder === 'number' && params.displayOrder > 0) {
+      updates.displayOrder = Math.floor(params.displayOrder);
+    }
 
     if (params.coverImageData !== undefined) {
       const prepared = await prepareCoverDataUrl(params.coverImageData);
@@ -456,6 +660,7 @@ export async function updateCatalogueItem(params: UpdateCatalogueParams): Promis
         await Promise.all(deletes);
       }
 
+      updates.sourceType = 'pdf';
       updates.fileName = newFile.name.slice(0, 260);
       updates.fileSize = newFile.size;
       updates.pageCount = pageCount;
@@ -553,6 +758,24 @@ export async function downloadCataloguePdf(
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+}
+
+/**
+ * Saves sequential 1-based `displayOrder` numbers (1, 2, 3, ...) for the given catalogue IDs.
+ */
+export async function reorderCatalogues(orderedDocIds: string[]): Promise<void> {
+  try {
+    await Promise.all(
+      orderedDocIds.map((docId, idx) =>
+        updateDoc(doc(db, 'catalogues', docId), {
+          displayOrder: idx + 1,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'catalogues');
+  }
 }
 
 export async function deleteCatalogueItem(catalogueId: string): Promise<void> {

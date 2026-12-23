@@ -18,6 +18,12 @@ import {
   CheckCircle2,
   AlertCircle,
   BookOpen,
+  Link2,
+  ExternalLink,
+  Plus,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpToLine,
 } from 'lucide-react';
 import {
   CatalogueItem,
@@ -25,13 +31,19 @@ import {
   MAX_CATALOGUE_PDF_BYTES,
   subscribeToCatalogues,
   uploadCataloguePdf,
+  createDriveCatalogue,
   updateCatalogueItem,
+  reorderCatalogues,
   deleteCatalogueItem,
   loadCataloguePdfBytes,
   downloadCataloguePdf,
   extractPdfMetaAndCover,
   formatFileSize,
   deriveTitleFromFilename,
+  normalizeCatalogueUrl,
+  extractGoogleDriveFileId,
+  getCatalogueDriveViewUrl,
+  getCatalogueDriveDownloadUrl,
 } from '../lib/catalogues';
 import { compressImageFile } from '../lib/fileStorage';
 
@@ -63,10 +75,13 @@ export function CataloguesSection({
   // Upload / Edit Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCatalogue, setEditingCatalogue] = useState<CatalogueItem | null>(null);
+  const [sourceMode, setSourceMode] = useState<'drive' | 'pdf'>('drive');
+  const [driveUrl, setDriveUrl] = useState('');
   const [selectedPdfFile, setSelectedPdfFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>('General');
   const [description, setDescription] = useState('');
+  const [orderInput, setOrderInput] = useState<string>('');
   const [coverPreview, setCoverPreview] = useState<string | undefined>(undefined);
   const [detectedPageCount, setDetectedPageCount] = useState<number>(0);
   const [isExtractingMeta, setIsExtractingMeta] = useState(false);
@@ -75,8 +90,9 @@ export function CataloguesSection({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Download & Delete feedback state
+  // Download, Reorder & Delete feedback state
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -111,8 +127,10 @@ export function CataloguesSection({
   }, [actionNotice]);
 
   const availableCategories = useMemo(() => {
-    const present = Array.from(new Set(catalogues.map((c) => c.category || 'General'))).sort();
-    return ['All', ...present];
+    const present = Array.from(new Set(catalogues.map((c) => c.category || 'General')))
+      .filter((c) => c !== 'Other Catalogues')
+      .sort();
+    return ['All', ...present, 'Other Catalogues'];
   }, [catalogues]);
 
   const filteredCatalogues = useMemo(() => {
@@ -131,12 +149,21 @@ export function CataloguesSection({
     });
   }, [catalogues, activeCategoryFilter, searchQuery]);
 
+  const catalogueIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    catalogues.forEach((c, idx) => map.set(c.docId, idx));
+    return map;
+  }, [catalogues]);
+
   const resetModal = () => {
     setEditingCatalogue(null);
+    setSourceMode('drive');
+    setDriveUrl('');
     setSelectedPdfFile(null);
     setTitle('');
     setCategory('General');
     setDescription('');
+    setOrderInput('');
     setCoverPreview(undefined);
     setDetectedPageCount(0);
     setIsExtractingMeta(false);
@@ -148,20 +175,61 @@ export function CataloguesSection({
     if (coverInputRef.current) coverInputRef.current.value = '';
   };
 
-  const openUploadModal = () => {
+  const openUploadModal = (defaultCategory?: string) => {
     resetModal();
+    if (defaultCategory && defaultCategory !== 'All') {
+      setCategory(defaultCategory);
+    } else if (activeCategoryFilter !== 'All') {
+      setCategory(activeCategoryFilter);
+    }
     setIsModalOpen(true);
   };
 
   const openEditModal = (item: CatalogueItem) => {
     resetModal();
     setEditingCatalogue(item);
+    const isDrive = item.sourceType === 'drive' || (Boolean(item.driveUrl) && !(item.chunkCount > 0));
+    setSourceMode(isDrive ? 'drive' : 'pdf');
+    setDriveUrl(item.driveUrl || '');
     setTitle(item.title);
     setCategory(item.category || 'General');
     setDescription(item.description || '');
+    const currentPos = (catalogueIndexById.get(item.docId) ?? -1) + 1;
+    setOrderInput(currentPos > 0 ? String(currentPos) : '');
     setCoverPreview(item.coverImageData);
     setDetectedPageCount(item.pageCount || 0);
     setIsModalOpen(true);
+  };
+
+  const applyCataloguePosition = async (docId: string, targetPosition1Based: number, label?: string) => {
+    if (reorderingId) return;
+    const currentIds = catalogues.map((c) => c.docId);
+    const fromIdx = currentIds.indexOf(docId);
+    if (fromIdx === -1) return;
+
+    const clampedIdx = Math.max(0, Math.min(currentIds.length - 1, targetPosition1Based - 1));
+    if (clampedIdx === fromIdx && catalogues.every((c, i) => c.displayOrder === i + 1)) return;
+
+    const nextIds = [...currentIds];
+    const [moved] = nextIds.splice(fromIdx, 1);
+    nextIds.splice(clampedIdx, 0, moved);
+
+    setReorderingId(docId);
+    try {
+      await reorderCatalogues(nextIds);
+      setActionNotice({
+        type: 'success',
+        text:
+          clampedIdx === 0
+            ? `Moved "${label || 'catalogue'}" to #1 (Top).`
+            : `Moved "${label || 'catalogue'}" to position #${clampedIdx + 1}.`,
+      });
+    } catch (err) {
+      console.error('Failed to reorder catalogues:', err);
+      setActionNotice({ type: 'error', text: 'Could not update catalogue order. Please try again.' });
+    } finally {
+      setReorderingId(null);
+    }
   };
 
   const closeModal = () => {
@@ -222,19 +290,31 @@ export function CataloguesSection({
     e.preventDefault();
     setFormError(null);
 
-    if (!editingCatalogue && !selectedPdfFile) {
-      setFormError('Please select a Catalogue PDF file to upload.');
-      return;
-    }
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       setFormError('Please enter a catalogue title.');
       return;
     }
 
+    if (sourceMode === 'drive') {
+      const normalized = normalizeCatalogueUrl(driveUrl);
+      if (!normalized) {
+        setFormError('Please paste a valid Google Drive link (e.g. https://drive.google.com/file/d/.../view).');
+        return;
+      }
+    } else if (!editingCatalogue && !selectedPdfFile) {
+      setFormError('Please select a Catalogue PDF file to upload.');
+      return;
+    }
+
     setIsSubmitting(true);
     setUploadProgress(5);
+    const parsedOrder = parseInt(orderInput.trim(), 10);
+    const desiredOrder =
+      Number.isFinite(parsedOrder) && parsedOrder >= 1 ? Math.floor(parsedOrder) : undefined;
+
     try {
+      let savedDocId = editingCatalogue?.docId || '';
       if (editingCatalogue) {
         await updateCatalogueItem({
           catalogueId: editingCatalogue.docId,
@@ -243,29 +323,56 @@ export function CataloguesSection({
           category,
           description,
           coverImageData: coverPreview,
-          newFile: selectedPdfFile,
+          sourceType: sourceMode,
+          driveUrl: sourceMode === 'drive' ? driveUrl : editingCatalogue.driveUrl || '',
+          displayOrder: desiredOrder,
+          newFile: sourceMode === 'pdf' ? selectedPdfFile : null,
           pageCount: detectedPageCount || editingCatalogue.pageCount || 0,
           onProgress: setUploadProgress,
         });
         setActionNotice({ type: 'success', text: `Updated "${cleanTitle}".` });
+      } else if (sourceMode === 'drive') {
+        const created = await createDriveCatalogue({
+          driveUrl,
+          title: cleanTitle,
+          category,
+          description,
+          coverImageData: coverPreview,
+          displayOrder: desiredOrder,
+          uploadedBy: uploadedByName,
+          onProgress: setUploadProgress,
+        });
+        savedDocId = created.docId;
+        setActionNotice({ type: 'success', text: `Added "${cleanTitle}" with Google Drive link.` });
       } else if (selectedPdfFile) {
-        await uploadCataloguePdf({
+        const created = await uploadCataloguePdf({
           file: selectedPdfFile,
           title: cleanTitle,
           category,
           description,
           coverImageData: coverPreview,
           pageCount: detectedPageCount,
+          displayOrder: desiredOrder,
           uploadedBy: uploadedByName,
           onProgress: setUploadProgress,
         });
+        savedDocId = created.docId;
         setActionNotice({ type: 'success', text: `Uploaded "${cleanTitle}" PDF successfully.` });
       }
+
+      // Normalize 1..N ordering whenever a specific position number was requested
+      if (savedDocId && desiredOrder !== undefined) {
+        const remainingIds = catalogues.map((c) => c.docId).filter((id) => id !== savedDocId);
+        const insertIdx = Math.max(0, Math.min(remainingIds.length, desiredOrder - 1));
+        remainingIds.splice(insertIdx, 0, savedDocId);
+        await reorderCatalogues(remainingIds);
+      }
+
       setIsModalOpen(false);
       resetModal();
     } catch (err: any) {
       console.error('Catalogue save error:', err);
-      setFormError(err?.message || 'Failed to save catalogue PDF. Please try again.');
+      setFormError(err?.message || 'Failed to save catalogue. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -322,11 +429,11 @@ export function CataloguesSection({
           {canManage && (
             <button
               type="button"
-              onClick={openUploadModal}
+              onClick={() => openUploadModal()}
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-sm cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Upload className="w-4 h-4 shrink-0" />
-              <span>Upload Catalogue PDF</span>
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Add Catalogue</span>
             </button>
           )}
         </div>
@@ -361,7 +468,7 @@ export function CataloguesSection({
       )}
 
       {/* Category Filter Bar */}
-      {!isLoading && availableCategories.length > 2 && (
+      {!isLoading && (catalogues.length > 0 || canManage) && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-8">
           {availableCategories.map((cat) => {
             const isActive = activeCategoryFilter === cat;
@@ -413,31 +520,51 @@ export function CataloguesSection({
           </div>
           {catalogues.length > 0 && (searchQuery || activeCategoryFilter !== 'All') ? (
             <>
-              <h3 className="text-xl font-bold text-slate-900 mb-2">No matching catalogues found</h3>
+              <h3 className="text-xl font-bold text-slate-900 mb-2">
+                {activeCategoryFilter === 'Other Catalogues' && !searchQuery
+                  ? 'No Other Catalogues added yet'
+                  : 'No matching catalogues found'}
+              </h3>
               <p className="text-sm text-slate-500 max-w-md mx-auto mb-6">
-                Try clearing your search or switching back to all catalogue categories.
+                {activeCategoryFilter === 'Other Catalogues' && !searchQuery
+                  ? canManage
+                    ? 'Add catalogues under the "Other Catalogues" category to display them in this section.'
+                    : 'Additional catalogues will be published in this section shortly.'
+                  : 'Try clearing your search or switching back to all catalogue categories.'}
               </p>
-              <button
-                type="button"
-                onClick={() => setActiveCategoryFilter('All')}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-semibold transition-colors cursor-pointer"
-              >
-                Show All Catalogues
-              </button>
+              <div className="flex items-center justify-center gap-3 flex-wrap">
+                {canManage && activeCategoryFilter !== 'All' && !searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => openUploadModal(activeCategoryFilter)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>Add to {activeCategoryFilter}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveCategoryFilter('All')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  Show All Catalogues
+                </button>
+              </div>
             </>
           ) : canManage ? (
             <>
-              <h3 className="text-2xl font-bold text-slate-900 mb-2">No catalogues uploaded yet</h3>
+              <h3 className="text-2xl font-bold text-slate-900 mb-2">No catalogues added yet</h3>
               <p className="text-slate-500 max-w-md mx-auto mb-6">
-                Upload your first product catalogue PDF so customers and sales teams can preview and download it.
+                Add a Google Drive catalogue link with a custom cover image, or upload a PDF directly for customers to view and download.
               </p>
               <button
                 type="button"
-                onClick={openUploadModal}
+                onClick={() => openUploadModal()}
                 className="inline-flex items-center gap-2 px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-sm cursor-pointer whitespace-nowrap"
               >
-                <Upload className="w-4 h-4 shrink-0" />
-                <span>Upload Catalogue PDF</span>
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Add Catalogue</span>
               </button>
             </>
           ) : (
@@ -451,10 +578,69 @@ export function CataloguesSection({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {filteredCatalogues.map((cat) => {
+          {filteredCatalogues.map((cat, filteredIdx) => {
             const isDownloading = downloadingId === cat.docId;
             const isDeleting = deletingId === cat.docId;
             const isConfirmingDelete = confirmDeleteId === cat.docId;
+            const globalIdx = catalogueIndexById.get(cat.docId) ?? filteredIdx;
+            const displayNumber = globalIdx + 1;
+            const totalCount = catalogues.length;
+            const isTopItem = displayNumber === 1;
+            const isReorderingAny = Boolean(reorderingId);
+            const driveViewUrl = cat.driveUrl ? getCatalogueDriveViewUrl(cat.driveUrl) : '';
+            const driveDownloadUrl = cat.driveUrl ? getCatalogueDriveDownloadUrl(cat.driveUrl) : '';
+            const isDriveCatalogue = Boolean(driveViewUrl) && (cat.sourceType === 'drive' || !(cat.chunkCount > 0));
+
+            const numberBadge = (
+              <span
+                className={`absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold tabular-nums shadow-sm backdrop-blur-xs ${
+                  isTopItem
+                    ? 'bg-amber-500 text-white ring-1 ring-amber-300/80'
+                    : 'bg-slate-900/80 text-white'
+                }`}
+              >
+                <span>#{displayNumber}</span>
+                {isTopItem && totalCount > 1 && (
+                  <span className="text-[10px] font-semibold uppercase tracking-wide opacity-95">
+                    · Top
+                  </span>
+                )}
+              </span>
+            );
+
+            const coverInner = (
+              <>
+                {numberBadge}
+                {cat.coverImageData ? (
+                  <img
+                    src={cat.coverImageData}
+                    alt={`${cat.title} catalogue cover`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-slate-50 via-slate-100 to-slate-200/80 p-6 pt-12 flex flex-col justify-between">
+                    <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+                      <span>SRK Modular</span>
+                      <span>{isDriveCatalogue ? 'Google Drive' : 'PDF'}</span>
+                    </div>
+                    <div className="my-auto py-4">
+                      <BookOpen className="w-10 h-10 text-slate-400 mb-4" />
+                      <div className="text-lg font-bold text-slate-900 leading-snug line-clamp-3">
+                        {cat.title}
+                      </div>
+                    </div>
+                    <div className="text-xs text-slate-500 tabular-nums">
+                      {isDriveCatalogue
+                        ? 'Click to open in Drive'
+                        : cat.pageCount
+                        ? `${cat.pageCount} pages`
+                        : formatFileSize(cat.fileSize)}
+                    </div>
+                  </div>
+                )}
+              </>
+            );
 
             return (
               <article
@@ -462,55 +648,75 @@ export function CataloguesSection({
                 className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md group"
               >
                 {/* Cover Thumbnail (3:4 editorial book/catalogue aspect) */}
-                <button
-                  type="button"
-                  onClick={() => setViewingCatalogue(cat)}
-                  className="aspect-[3/4] w-full bg-slate-100 relative overflow-hidden flex items-center justify-center text-left cursor-pointer border-b border-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
-                  aria-label={`Preview ${cat.title} PDF`}
-                >
-                  {cat.coverImageData ? (
-                    <img
-                      src={cat.coverImageData}
-                      alt={`${cat.title} catalogue cover`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
-                    />
-                  ) : (
-                    <div className="w-full h-full bg-gradient-to-br from-slate-50 via-slate-100 to-slate-200/80 p-6 flex flex-col justify-between">
-                      <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
-                        <span>SRK Modular</span>
-                        <span>PDF</span>
-                      </div>
-                      <div className="my-auto py-4">
-                        <BookOpen className="w-10 h-10 text-slate-400 mb-4" />
-                        <div className="text-lg font-bold text-slate-900 leading-snug line-clamp-3">
-                          {cat.title}
-                        </div>
-                      </div>
-                      <div className="text-xs text-slate-500 tabular-nums">
-                        {cat.pageCount ? `${cat.pageCount} pages` : formatFileSize(cat.fileSize)}
-                      </div>
-                    </div>
-                  )}
-                </button>
+                {isDriveCatalogue ? (
+                  <a
+                    href={driveViewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="aspect-[3/4] w-full bg-slate-100 relative overflow-hidden flex items-center justify-center text-left cursor-pointer border-b border-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                    aria-label={`Open ${cat.title} on Google Drive`}
+                  >
+                    {coverInner}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setViewingCatalogue(cat)}
+                    className="aspect-[3/4] w-full bg-slate-100 relative overflow-hidden flex items-center justify-center text-left cursor-pointer border-b border-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                    aria-label={`Preview ${cat.title} PDF`}
+                  >
+                    {coverInner}
+                  </button>
+                )}
 
                 {/* Metadata & Actions */}
                 <div className="p-5 flex flex-col flex-1">
                   {/* Quiet unboxed metadata line */}
                   <div className="flex items-center flex-wrap gap-1.5 text-xs text-slate-500 mb-2 tabular-nums">
                     <span className="font-medium text-slate-600">{cat.category || 'General'}</span>
-                    {cat.pageCount ? (
+                    {isDriveCatalogue ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>{cat.pageCount} {cat.pageCount === 1 ? 'page' : 'pages'}</span>
+                        <span className="inline-flex items-center gap-1 text-indigo-600 font-medium">
+                          <Link2 className="w-3 h-3" />
+                          <span>Google Drive</span>
+                        </span>
                       </>
-                    ) : null}
-                    <span aria-hidden="true">·</span>
-                    <span>{formatFileSize(cat.fileSize)}</span>
+                    ) : (
+                      <>
+                        {cat.pageCount ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{cat.pageCount} {cat.pageCount === 1 ? 'page' : 'pages'}</span>
+                          </>
+                        ) : null}
+                        <span aria-hidden="true">·</span>
+                        <span>{formatFileSize(cat.fileSize)}</span>
+                      </>
+                    )}
                   </div>
 
                   <h3 className="text-base font-semibold text-slate-900 leading-snug line-clamp-2 mb-1.5">
-                    {cat.title}
+                    {driveViewUrl ? (
+                      <a
+                        href={driveViewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hover:text-indigo-600 transition-colors inline-flex items-start gap-1 group/title"
+                        title="Open catalogue in Google Drive to view or download"
+                      >
+                        <span>{cat.title}</span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0 mt-1 text-slate-400 group-hover/title:text-indigo-600 transition-colors" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setViewingCatalogue(cat)}
+                        className="text-left hover:text-indigo-600 transition-colors cursor-pointer"
+                      >
+                        {cat.title}
+                      </button>
+                    )}
                   </h3>
 
                   {cat.description ? (
@@ -523,74 +729,169 @@ export function CataloguesSection({
 
                   {/* Actions */}
                   <div className="mt-auto pt-3 border-t border-slate-100 space-y-2.5">
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setViewingCatalogue(cat)}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        <Eye className="w-3.5 h-3.5 shrink-0" />
-                        <span>View PDF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDownload(cat)}
-                        disabled={isDownloading}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
-                      >
-                        {isDownloading ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                        ) : (
+                    {isDriveCatalogue ? (
+                      <div className="grid grid-cols-2 gap-2">
+                        <a
+                          href={driveViewUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          <span>View</span>
+                        </a>
+                        <a
+                          href={driveDownloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
                           <Download className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span>{isDownloading ? 'Saving...' : 'Download'}</span>
-                      </button>
-                    </div>
+                          <span>Download</span>
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setViewingCatalogue(cat)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                          <span>View PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownload(cat)}
+                          disabled={isDownloading}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                        >
+                          {isDownloading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{isDownloading ? 'Saving...' : 'Download'}</span>
+                        </button>
+                      </div>
+                    )}
 
                     {canManage && (
-                      <div className="flex items-center justify-between pt-1">
-                        {isConfirmingDelete ? (
-                          <div className="flex items-center justify-between w-full gap-2">
-                            <span className="text-xs font-medium text-red-700">Delete PDF?</span>
-                            <div className="flex items-center gap-1.5">
+                      <div className="space-y-2 pt-1.5 border-t border-slate-100">
+                        {/* Order & Pin-to-Top Controls */}
+                        {totalCount > 1 && (
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="inline-flex items-center gap-1.5">
+                              <label
+                                htmlFor={`cat-order-${cat.docId}`}
+                                className="text-[11px] font-medium text-slate-500"
+                              >
+                                Order
+                              </label>
+                              <select
+                                id={`cat-order-${cat.docId}`}
+                                value={displayNumber}
+                                disabled={isReorderingAny}
+                                onChange={(e) =>
+                                  applyCataloguePosition(cat.docId, Number(e.target.value), cat.title)
+                                }
+                                className="px-2 py-1 text-xs font-semibold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer disabled:opacity-50 tabular-nums"
+                                title="Set exact display position"
+                              >
+                                {Array.from({ length: totalCount }, (_, i) => i + 1).map((pos) => (
+                                  <option key={pos} value={pos}>
+                                    #{pos}
+                                    {pos === 1 ? ' (Top)' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="inline-flex items-center gap-1">
+                              {!isTopItem && (
+                                <button
+                                  type="button"
+                                  disabled={isReorderingAny}
+                                  onClick={() => applyCataloguePosition(cat.docId, 1, cat.title)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+                                  title="Move this catalogue to #1 (Top)"
+                                >
+                                  <ArrowUpToLine className="w-3 h-3 shrink-0" />
+                                  <span>Top</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                disabled={isDeleting}
-                                className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 rounded cursor-pointer"
+                                disabled={isReorderingAny || displayNumber <= 1}
+                                onClick={() =>
+                                  applyCataloguePosition(cat.docId, displayNumber - 1, cat.title)
+                                }
+                                className="p-1 rounded-md text-slate-600 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer disabled:opacity-35"
+                                title="Move up"
+                                aria-label={`Move ${cat.title} up`}
                               >
-                                Cancel
+                                <ArrowUp className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDelete(cat)}
-                                disabled={isDeleting}
-                                className="px-2.5 py-1 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded cursor-pointer disabled:opacity-60"
+                                disabled={isReorderingAny || displayNumber >= totalCount}
+                                onClick={() =>
+                                  applyCataloguePosition(cat.docId, displayNumber + 1, cat.title)
+                                }
+                                className="p-1 rounded-md text-slate-600 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer disabled:opacity-35"
+                                title="Move down"
+                                aria-label={`Move ${cat.title} down`}
                               >
-                                {isDeleting ? 'Deleting...' : 'Confirm'}
+                                <ArrowDown className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           </div>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(cat)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(cat.docId)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Delete</span>
-                            </button>
-                          </>
                         )}
+
+                        <div className="flex items-center justify-between">
+                          {isConfirmingDelete ? (
+                            <div className="flex items-center justify-between w-full gap-2">
+                              <span className="text-xs font-medium text-red-700">Delete catalogue?</span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  disabled={isDeleting}
+                                  className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 rounded cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(cat)}
+                                  disabled={isDeleting}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded cursor-pointer disabled:opacity-60"
+                                >
+                                  {isDeleting ? 'Deleting...' : 'Confirm'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(cat)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(cat.docId)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -614,10 +915,12 @@ export function CataloguesSection({
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
               <div>
                 <h3 id="catalogue-modal-title" className="text-lg font-bold text-slate-900">
-                  {editingCatalogue ? 'Edit Catalogue PDF' : 'Upload Catalogue PDF'}
+                  {editingCatalogue ? 'Edit Catalogue' : 'Add Catalogue'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Upload a PDF up to 25 MB. Page 1 is automatically captured as the catalogue cover.
+                  {sourceMode === 'drive'
+                    ? 'Paste a Google Drive share link and upload a cover image. Clicking the name or cover opens Drive to view or download.'
+                    : 'Upload a PDF up to 25 MB. Page 1 is automatically captured as the catalogue cover.'}
                 </p>
               </div>
               <button
@@ -633,83 +936,155 @@ export function CataloguesSection({
 
             {/* Modal Body */}
             <form onSubmit={handleSubmitForm} className="overflow-y-auto p-6 space-y-5">
-              {/* PDF Dropzone */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-2">
-                  Catalogue PDF File {editingCatalogue ? '(Optional — leave empty to keep existing PDF)' : '*'}
-                </label>
-                <input
-                  ref={pdfInputRef}
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  className="hidden"
-                  onChange={(e) => handleSelectPdfFile(e.target.files?.[0] || null)}
-                />
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFile(true);
+              {/* Source Mode Toggle: Google Drive Link vs Upload PDF */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSourceMode('drive');
+                    setFormError(null);
                   }}
-                  onDragLeave={() => setIsDraggingFile(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFile(false);
-                    const file = e.dataTransfer.files?.[0] || null;
-                    handleSelectPdfFile(file);
-                  }}
-                  onClick={() => pdfInputRef.current?.click()}
-                  className={`rounded-xl border-2 border-dashed p-5 transition-colors cursor-pointer ${
-                    isDraggingFile
-                      ? 'border-indigo-500 bg-indigo-50/70'
-                      : selectedPdfFile
-                      ? 'border-emerald-300 bg-emerald-50/40'
-                      : 'border-slate-300 bg-slate-50/70 hover:border-indigo-400 hover:bg-slate-50'
+                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    sourceMode === 'drive'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {selectedPdfFile ? (
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-slate-900 truncate">
-                            {selectedPdfFile.name}
-                          </div>
-                          <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                            {formatFileSize(selectedPdfFile.size)}
-                            {isExtractingMeta
-                              ? ' · Extracting cover & page count...'
-                              : detectedPageCount > 0
-                              ? ` · ${detectedPageCount} ${detectedPageCount === 1 ? 'page' : 'pages'}`
-                              : ''}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-indigo-600 whitespace-nowrap shrink-0">
-                        Change PDF
-                      </span>
-                    </div>
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Google Drive Link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSourceMode('pdf');
+                    setFormError(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    sourceMode === 'pdf'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Upload PDF File</span>
+                </button>
+              </div>
+
+              {sourceMode === 'drive' ? (
+                <div>
+                  <label htmlFor="catalogue-drive-url" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Google Drive Link *
+                  </label>
+                  <div className="relative">
+                    <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      id="catalogue-drive-url"
+                      type="url"
+                      value={driveUrl}
+                      onChange={(e) => {
+                        setDriveUrl(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                      required
+                      className="w-full pl-10 pr-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                  </div>
+                  {driveUrl.trim() && extractGoogleDriveFileId(driveUrl) ? (
+                    <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Google Drive file detected — direct View &amp; Download links will be enabled automatically.</span>
+                    </p>
                   ) : (
-                    <div className="text-center py-2">
-                      <Upload className="w-7 h-7 text-indigo-600 mx-auto mb-2" />
-                      <div className="text-sm font-semibold text-slate-800">
-                        Click to choose a PDF file or drag and drop here
-                      </div>
-                      <div className="text-xs text-slate-500 mt-1">
-                        PDF format (.pdf) · Maximum size 25 MB
-                      </div>
-                    </div>
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      Tip: Set sharing to <strong>Anyone with the link → Viewer</strong> in Google Drive so customers can view and download without requesting access.
+                    </p>
                   )}
                 </div>
-              </div>
+              ) : (
+                /* PDF Dropzone */
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-2">
+                    Catalogue PDF File {editingCatalogue ? '(Optional — leave empty to keep existing PDF)' : '*'}
+                  </label>
+                  <input
+                    ref={pdfInputRef}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    className="hidden"
+                    onChange={(e) => handleSelectPdfFile(e.target.files?.[0] || null)}
+                  />
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingFile(true);
+                    }}
+                    onDragLeave={() => setIsDraggingFile(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingFile(false);
+                      const file = e.dataTransfer.files?.[0] || null;
+                      handleSelectPdfFile(file);
+                    }}
+                    onClick={() => pdfInputRef.current?.click()}
+                    className={`rounded-xl border-2 border-dashed p-5 transition-colors cursor-pointer ${
+                      isDraggingFile
+                        ? 'border-indigo-500 bg-indigo-50/70'
+                        : selectedPdfFile
+                        ? 'border-emerald-300 bg-emerald-50/40'
+                        : 'border-slate-300 bg-slate-50/70 hover:border-indigo-400 hover:bg-slate-50'
+                    }`}
+                  >
+                    {selectedPdfFile ? (
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-11 h-11 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 truncate">
+                              {selectedPdfFile.name}
+                            </div>
+                            <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                              {formatFileSize(selectedPdfFile.size)}
+                              {isExtractingMeta
+                                ? ' · Extracting cover & page count...'
+                                : detectedPageCount > 0
+                                ? ` · ${detectedPageCount} ${detectedPageCount === 1 ? 'page' : 'pages'}`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-xs font-semibold text-indigo-600 whitespace-nowrap shrink-0">
+                          Change PDF
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-center py-2">
+                        <Upload className="w-7 h-7 text-indigo-600 mx-auto mb-2" />
+                        <div className="text-sm font-semibold text-slate-800">
+                          Click to choose a PDF file or drag and drop here
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1">
+                          PDF format (.pdf) · Maximum size 25 MB
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Cover Preview & Metadata Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-5 items-start">
                 {/* Cover Thumbnail Column */}
                 <div>
-                  <span className="block text-xs font-semibold text-slate-700 mb-2">Cover Preview</span>
-                  <div className="aspect-[3/4] w-full rounded-lg border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center relative">
+                  <span className="block text-xs font-semibold text-slate-700 mb-2">Cover Image</span>
+                  <button
+                    type="button"
+                    onClick={() => coverInputRef.current?.click()}
+                    className="aspect-[3/4] w-full rounded-lg border border-slate-200 hover:border-indigo-400 bg-slate-100 overflow-hidden flex items-center justify-center relative cursor-pointer transition-colors"
+                    title="Click to upload cover image"
+                  >
                     {isExtractingMeta ? (
                       <div className="flex flex-col items-center gap-1.5 text-slate-500">
                         <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
@@ -724,11 +1099,13 @@ export function CataloguesSection({
                       />
                     ) : (
                       <div className="text-center p-3 text-slate-400">
-                        <FileText className="w-7 h-7 mx-auto mb-1" />
-                        <span className="text-[11px] block">Page 1 auto-cover</span>
+                        <ImagePlus className="w-7 h-7 mx-auto mb-1" />
+                        <span className="text-[11px] block">
+                          {sourceMode === 'drive' ? 'Upload cover image' : 'Page 1 auto-cover'}
+                        </span>
                       </div>
                     )}
-                  </div>
+                  </button>
                   <input
                     ref={coverInputRef}
                     type="file"
@@ -742,7 +1119,7 @@ export function CataloguesSection({
                     className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
                   >
                     <ImagePlus className="w-3.5 h-3.5" />
-                    <span>Custom Cover</span>
+                    <span>{coverPreview ? 'Change Cover' : 'Upload Cover'}</span>
                   </button>
                 </div>
 
@@ -764,22 +1141,40 @@ export function CataloguesSection({
                     />
                   </div>
 
-                  <div>
-                    <label htmlFor="catalogue-category" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                      Category
-                    </label>
-                    <select
-                      id="catalogue-category"
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-                    >
-                      {CATALOGUE_CATEGORIES.map((catOpt) => (
-                        <option key={catOpt} value={catOpt}>
-                          {catOpt}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="catalogue-category" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Category
+                      </label>
+                      <select
+                        id="catalogue-category"
+                        value={category}
+                        onChange={(e) => setCategory(e.target.value)}
+                        className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                      >
+                        {CATALOGUE_CATEGORIES.map((catOpt) => (
+                          <option key={catOpt} value={catOpt}>
+                            {catOpt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="catalogue-order" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Display Position (#)
+                      </label>
+                      <input
+                        id="catalogue-order"
+                        type="number"
+                        min={1}
+                        max={Math.max(1, catalogues.length + (editingCatalogue ? 0 : 1))}
+                        value={orderInput}
+                        onChange={(e) => setOrderInput(e.target.value)}
+                        placeholder="1 = Top (leave blank for auto)"
+                        className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 tabular-nums"
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -803,7 +1198,9 @@ export function CataloguesSection({
               {isSubmitting && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-700 tabular-nums">
-                    <span>Uploading catalogue PDF to cloud...</span>
+                    <span>
+                      {sourceMode === 'drive' ? 'Saving catalogue link...' : 'Uploading catalogue PDF to cloud...'}
+                    </span>
                     <span>{uploadProgress}%</span>
                   </div>
                   <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -835,18 +1232,33 @@ export function CataloguesSection({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting || (!editingCatalogue && !selectedPdfFile)}
+                  disabled={
+                    isSubmitting ||
+                    (sourceMode === 'drive'
+                      ? !driveUrl.trim()
+                      : !editingCatalogue && !selectedPdfFile)
+                  }
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   {isSubmitting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      <span>Uploading...</span>
+                      <span>{sourceMode === 'drive' ? 'Saving...' : 'Uploading...'}</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="w-4 h-4 shrink-0" />
-                      <span>{editingCatalogue ? 'Save Changes' : 'Upload Catalogue PDF'}</span>
+                      {sourceMode === 'drive' ? (
+                        <Link2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Upload className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {editingCatalogue
+                          ? 'Save Changes'
+                          : sourceMode === 'drive'
+                          ? 'Add Catalogue'
+                          : 'Upload Catalogue PDF'}
+                      </span>
                     </>
                   )}
                 </button>
