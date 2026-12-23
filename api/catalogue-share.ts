@@ -174,6 +174,7 @@ export default async function handler(req: any, res: any) {
   <meta name="twitter:description" content="${escapeHtml(ogDescription)}" />
   <meta name="twitter:image" content="${escapeHtml(coverImageUrl)}" />
   <link rel="icon" type="image/png" href="${escapeHtml(origin)}/logo.png" />
+  <script>window.location.replace(${JSON.stringify(primaryHref)});</script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
