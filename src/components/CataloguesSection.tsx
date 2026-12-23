@@ -95,59 +95,10 @@ function buildCatalogueWhatsAppUrl(cat: CatalogueItem): string {
   return `https://wa.me/?text=${encodeURIComponent(buildCatalogueShareText(cat))}`;
 }
 
-function dataUrlToImageFile(dataUrl: string, baseTitle: string): File | null {
-  try {
-    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-    if (!match) return null;
-    const mime = match[1];
-    const b64 = match[2];
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
-    const safeName = (baseTitle || 'SRK-Catalogue')
-      .replace(/[^a-zA-Z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60);
-    return new File([bytes], `${safeName || 'SRK-Catalogue'}.${ext}`, { type: mime });
-  } catch {
-    return null;
-  }
-}
-
-async function shareCatalogueOnWhatsApp(cat: CatalogueItem): Promise<void> {
-  const shareText = buildCatalogueShareText(cat);
-
-  // On mobile/tablet browsers supporting Web Share with files, attach the actual cover image
-  // so WhatsApp receives the cover photo directly with the catalogue name & link as caption.
-  if (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function' &&
-    typeof navigator.canShare === 'function' &&
-    cat.coverImageData
-  ) {
-    const coverFile = dataUrlToImageFile(cat.coverImageData, cat.title);
-    if (coverFile) {
-      const shareData: ShareData = {
-        files: [coverFile],
-        title: cat.title,
-        text: shareText,
-      };
-      if (navigator.canShare(shareData)) {
-        try {
-          await navigator.share(shareData);
-          return;
-        } catch (err: any) {
-          if (err?.name === 'AbortError') return;
-        }
-      }
-    }
-  }
-
-  // Fallback (PC / desktop / browsers without file share): open WhatsApp with the rich OG share link
-  // so WhatsApp displays the cover image + catalogue name preview card.
+function shareCatalogueOnWhatsApp(cat: CatalogueItem): void {
+  // Always open WhatsApp with ONE single message containing the catalogue name + OG share link.
+  // WhatsApp automatically renders the cover image on top and the title/text below in a single bubble
+  // (avoiding native file+text share which splits into two separate messages in WhatsApp).
   window.open(buildCatalogueWhatsAppUrl(cat), '_blank', 'noopener,noreferrer');
 }
 

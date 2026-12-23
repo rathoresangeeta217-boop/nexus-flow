@@ -1,4 +1,32 @@
-import { fetchCatalogueByIdFromFirestoreRest, isValidFirestoreDocId } from './_firestoreRest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const DATA_URL_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,/i;
+
+function getFirestoreBaseUrl(): string {
+  let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
+  let databaseId =
+    process.env.FIREBASE_DATABASE_ID ||
+    'ai-studio-nexusflowenterpr-71986131-a5cc-4eb8-8637-e19c6c912d2c';
+
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+        projectId = parsed.projectId.trim();
+      }
+      if (typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
+        databaseId = parsed.firestoreDatabaseId.trim();
+      }
+    }
+  } catch {}
+
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents`;
+}
 
 function escapeHtml(str: string): string {
   return String(str || '')
@@ -43,7 +71,8 @@ function getRequestOrigin(req: any): string {
   const protoHeader = req.headers?.['x-forwarded-proto'];
   const proto =
     (Array.isArray(protoHeader) ? protoHeader[0] : protoHeader)?.split(',')[0]?.trim() ||
-    (req.protocol || 'https');
+    req.protocol ||
+    'https';
   const hostHeader = req.headers?.['x-forwarded-host'] || req.headers?.host || 'localhost:3000';
   const host = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader).split(',')[0].trim();
   return `${proto}://${host}`;
@@ -57,20 +86,30 @@ export default async function handler(req: any, res: any) {
   const rawId = Array.isArray(req.query?.id) ? req.query.id[0] : req.query?.id;
   const origin = getRequestOrigin(req);
 
-  if (!isValidFirestoreDocId(rawId)) {
+  if (typeof rawId !== 'string' || !SAFE_DOC_ID_RE.test(rawId)) {
     return res.redirect(302, `${origin}/catalogues`);
   }
 
   try {
-    const item = await fetchCatalogueByIdFromFirestoreRest(rawId);
-    if (!item) {
+    const baseUrl = getFirestoreBaseUrl();
+    const resp = await fetch(`${baseUrl}/catalogues/${encodeURIComponent(rawId)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+
+    if (!resp.ok) {
       return res.redirect(302, `${origin}/catalogues`);
     }
 
-    const title = String(item.title || 'Product Catalogue').trim();
-    const category = String(item.category || 'General').trim();
-    const description = String(item.description || '').trim();
-    const rawDriveUrl = typeof item.driveUrl === 'string' ? item.driveUrl.trim() : '';
+    const rawDoc = (await resp.json()) as { fields?: Record<string, any> };
+    const fields = rawDoc?.fields || {};
+
+    const title = String(fields?.title?.stringValue || 'Product Catalogue').trim();
+    const category = String(fields?.category?.stringValue || 'General').trim();
+    const description = String(fields?.description?.stringValue || '').trim();
+    const rawDriveUrl = String(fields?.driveUrl?.stringValue || '').trim();
+    const coverData = String(fields?.coverImageData?.stringValue || '').trim();
+
     const normalizedDrive = normalizeHttpUrl(rawDriveUrl);
     const driveFileId = extractDriveFileId(normalizedDrive);
     const driveViewUrl = driveFileId
@@ -80,7 +119,14 @@ export default async function handler(req: any, res: any) {
       ? `https://drive.google.com/uc?export=download&id=${driveFileId}`
       : normalizedDrive;
 
-    const hasCover = typeof item.coverImageData === 'string' && item.coverImageData.startsWith('data:image/');
+    const mimeMatch = coverData.match(DATA_URL_MIME_RE);
+    const hasCover = Boolean(mimeMatch);
+    const imageMime = mimeMatch
+      ? mimeMatch[1].toLowerCase() === 'image/jpg'
+        ? 'image/jpeg'
+        : mimeMatch[1].toLowerCase()
+      : 'image/png';
+
     const coverImageUrl = hasCover
       ? `${origin}/api/catalogue-cover?id=${encodeURIComponent(rawId)}`
       : `${origin}/logo.png`;
@@ -94,7 +140,7 @@ export default async function handler(req: any, res: any) {
       : `${category} · SRK Modular Furniture Co. — Tap to view or download the catalogue.`;
 
     const html = `<!doctype html>
-<html lang="en">
+<html lang="en" prefix="og: https://ogp.me/ns#">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -105,6 +151,10 @@ export default async function handler(req: any, res: any) {
   <meta property="og:title" content="${escapeHtml(ogTitle)}" />
   <meta property="og:description" content="${escapeHtml(ogDescription)}" />
   <meta property="og:image" content="${escapeHtml(coverImageUrl)}" />
+  <meta property="og:image:secure_url" content="${escapeHtml(coverImageUrl)}" />
+  <meta property="og:image:type" content="${escapeHtml(imageMime)}" />
+  <meta property="og:image:width" content="640" />
+  <meta property="og:image:height" content="853" />
   <meta property="og:image:alt" content="${escapeHtml(title)}" />
   <meta property="og:url" content="${escapeHtml(sharePageUrl)}" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -229,10 +279,7 @@ export default async function handler(req: any, res: any) {
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=900, stale-while-revalidate=86400');
-    if (req.method === 'HEAD') {
-      return res.status(200).end();
-    }
-    return res.status(200).send(html);
+    return req.method === 'HEAD' ? res.status(200).end() : res.status(200).send(html);
   } catch (error) {
     console.error('[api/catalogue-share] Error:', error);
     return res.redirect(302, `${origin}/catalogues`);
