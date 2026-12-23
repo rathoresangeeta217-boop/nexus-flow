@@ -100,6 +100,8 @@ function buildCatalogueShareText(cat: CatalogueItem): string {
     '',
     'View & Download Catalogue:',
     targetUrl,
+    '',
+    'Website: www.srkmodular.com',
   ];
   return lines.join('\n');
 }
