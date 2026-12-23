@@ -17,6 +17,8 @@ import {
   fetchCollectionFromFirestoreRest,
   invalidateCollectionWarmCache,
 } from "./api/_firestoreRest";
+import catalogueCoverHandler from "./api/catalogue-cover";
+import catalogueShareHandler from "./api/catalogue-share";
 
 const adminApp = getAdminApps().length
   ? getAdminApps()[0]
@@ -936,6 +938,14 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Could not load storefront banner.", bannerUrl: null });
     }
+  });
+
+  app.get("/api/catalogue-cover", async (req, res) => {
+    await catalogueCoverHandler(req, res);
+  });
+
+  app.get("/api/catalogue-share", async (req, res) => {
+    await catalogueShareHandler(req, res);
   });
 
   // Authenticated shared server-side cache for heavy business collections (eliminates redundant per-browser Firestore reads)

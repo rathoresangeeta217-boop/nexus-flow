@@ -88,11 +88,56 @@ interface WarmCache<T> {
 let catalogWarmCache: WarmCache<any[]> | null = null;
 let bannerWarmCache: WarmCache<string | null> | null = null;
 const mediaWarmCache = new Map<string, WarmCache<any>>();
+const catalogueWarmCache = new Map<string, WarmCache<Record<string, any> | null>>();
 
 const CATALOG_WARM_TTL_MS = 60 * 60 * 1000;
 const MEDIA_WARM_TTL_MS = 30 * 60 * 1000;
 const EMPTY_MEDIA_WARM_TTL_MS = 2 * 60 * 1000;
 const BANNER_WARM_TTL_MS = 60 * 60 * 1000;
+const CATALOGUE_WARM_TTL_MS = 5 * 60 * 1000;
+
+export async function fetchCatalogueByIdFromFirestoreRest(
+  catalogueId: string
+): Promise<Record<string, any> | null> {
+  if (!isValidFirestoreDocId(catalogueId)) return null;
+
+  const now = Date.now();
+  const cached = catalogueWarmCache.get(catalogueId);
+  if (cached && now - cached.fetchedAt < CATALOGUE_WARM_TTL_MS) {
+    return cached.data;
+  }
+
+  try {
+    const url = `${FIRESTORE_BASE_URL}/catalogues/${encodeURIComponent(catalogueId)}`;
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+
+    if (resp.status === 404) {
+      catalogueWarmCache.set(catalogueId, { data: null, fetchedAt: Date.now() });
+      return null;
+    }
+
+    if (!resp.ok) {
+      throw new Error(`Firestore REST catalogue error ${resp.status}`);
+    }
+
+    const rawDoc = await resp.json();
+    const decoded = decodeFirestoreDocument(rawDoc);
+
+    if (catalogueWarmCache.size > 100) {
+      const oldestKey = catalogueWarmCache.keys().next().value;
+      if (oldestKey) catalogueWarmCache.delete(oldestKey);
+    }
+    catalogueWarmCache.set(catalogueId, { data: decoded, fetchedAt: Date.now() });
+    return decoded;
+  } catch (err) {
+    console.warn(`[API catalogue] Firestore REST fetch failed for ${catalogueId}:`, err);
+    if (cached) return cached.data;
+    throw err;
+  }
+}
 
 export function invalidateCatalogWarmCache(productId?: string): void {
   catalogWarmCache = null;
