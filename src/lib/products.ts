@@ -794,29 +794,6 @@ export const ensureExecutiveTableStandardVariants = (
     }
   }
 
-  const existingReturnStorageKeys = new Set(
-    result
-      .filter((v) => v.variantType === 'side_storage' || Boolean(v.sideStorage))
-      .map((v) => normalizeReturnStorageKey(v.sideStorage || v.name))
-      .filter(Boolean)
-  );
-
-  for (const ret of EXECUTIVE_TABLE_STANDARD_RETURN_STORAGES) {
-    const key = normalizeReturnStorageKey(ret.name);
-    if (!existingReturnStorageKeys.has(key) && !suppressedSet.has(`side_storage:${key}`)) {
-      result.push({
-        id: `exec_ret_${prefix}_${ret.key}`,
-        variantType: 'side_storage',
-        name: ret.name,
-        sideStorage: ret.name,
-        imageData: ret.imageData,
-        price: '0',
-        priceMode: 'addon',
-      });
-      existingReturnStorageKeys.add(key);
-    }
-  }
-
   return result;
 };
 

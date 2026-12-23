@@ -1625,7 +1625,7 @@ export function NewProductModal({
                     {projectContextName
                       ? 'Full product specifications, multi-angle photos, pricing and variants for this customized project'
                       : isSittingSeries 
-                        ? 'Office Studio Sitting Series — color variants, prices & 360° photos'
+                        ? 'Office Studio Seating Series — name, category, price, specifications & angle photos'
                         : 'Create or update product specifications, images and variants'}
                   </p>
                 </div>
@@ -1757,7 +1757,7 @@ export function NewProductModal({
 
                   {/* Best Seller Toggle & Table Type Selector */}
                   <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
+                    <div className={`space-y-1.5 ${isSittingSeries ? 'md:col-span-2' : ''}`}>
                       <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                         Best Seller Highlight
                       </label>
@@ -1782,51 +1782,55 @@ export function NewProductModal({
                       </button>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        Table Type (MD / Manager Filter)
-                      </label>
-                      <select
-                        value={tableType}
-                        onChange={(e) => setTableType(e.target.value as TableFilterType)}
-                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium text-slate-800"
-                      >
-                        <option value="">Standard / Not Specified</option>
-                        <option value="MD Table">MD Table</option>
-                        <option value="Manager Table">Manager Table</option>
-                      </select>
-                    </div>
+                    {!isSittingSeries && (
+                      <>
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                            Table Type (MD / Manager Filter)
+                          </label>
+                          <select
+                            value={tableType}
+                            onChange={(e) => setTableType(e.target.value as TableFilterType)}
+                            className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium text-slate-800"
+                          >
+                            <option value="">Standard / Not Specified</option>
+                            <option value="MD Table">MD Table</option>
+                            <option value="Manager Table">Manager Table</option>
+                          </select>
+                        </div>
 
-                    <div className="space-y-1.5 md:col-span-2">
-                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        Table Style Filter (Either L-Shape or Simple + Optional Metal Base)
-                      </label>
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        {TABLE_STYLE_OPTIONS.map((styleOpt) => {
-                          const checked = tableStyles.includes(styleOpt);
-                          return (
-                            <label
-                              key={styleOpt}
-                              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                                checked
-                                  ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
-                                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setTableStyles((prev) => toggleExclusiveTableStyle(prev, styleOpt))
-                                }
-                                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
-                              />
-                              <span>{styleOpt}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
+                        <div className="space-y-1.5 md:col-span-2">
+                          <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                            Table Style Filter (Either L-Shape or Simple + Optional Metal Base)
+                          </label>
+                          <div className="flex items-center gap-2.5 flex-wrap">
+                            {TABLE_STYLE_OPTIONS.map((styleOpt) => {
+                              const checked = tableStyles.includes(styleOpt);
+                              return (
+                                <label
+                                  key={styleOpt}
+                                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                                    checked
+                                      ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setTableStyles((prev) => toggleExclusiveTableStyle(prev, styleOpt))
+                                    }
+                                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
+                                  />
+                                  <span>{styleOpt}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* 2. PRODUCT SPECIFICATIONS (Field first, then Spec Value) */}
@@ -2301,7 +2305,8 @@ export function NewProductModal({
                   </p>
                 </div>
 
-                {/* 4. VARIANTS SECTION: COLOR, SIZES, SIDE STORAGE & ELECTRIC OPTIONS */}
+                {/* 4. VARIANTS SECTION: Hidden for Office Studio Seating Series (no color options or custom variants) */}
+                {!isSittingSeries && (
                 <div className="border-t border-slate-200 pt-6">
                   {isOfficeStudioTableCategory ? (
                     /* OFFICE STUDIO EXECUTIVE/CONFERENCE/RECEPTION TABLE VARIANTS */
@@ -2884,186 +2889,14 @@ export function NewProductModal({
                         {/* 5. CUSTOM VARIANTS BUILDER */}
                         {renderCustomVariantBuilder(tablePresets)}
                       </div>
-                    ) : isSittingSeries ? (
-                    /* SITTING SERIES: COLOR OPTIONS + CUSTOM VARIANTS */
-                    <div className="space-y-6">
-                      {/* Color Variants & Colour Combos with per-color Photo Upload */}
-                      <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div>
-                            <h5 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
-                              <Palette className="w-4 h-4 text-amber-600" />
-                              Color Options &amp; Colour Combos (Upload Photo per Option)
-                            </h5>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              Attach single colors or multi-tone colour combos (e.g. Black + Gray) with a matching photo for each.
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 flex-wrap shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleAddSittingColorVariant()}
-                              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer shrink-0"
-                            >
-                              + Add Color Option
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleAddColorComboVariant(POPULAR_COLOR_COMBOS[4].stops, { target: 'color', priceMode: 'total' })}
-                              className="px-3 py-1.5 bg-slate-900 hover:bg-black text-white rounded-lg text-xs font-bold shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5 shrink-0"
-                            >
-                              <span
-                                className="w-3 h-3 rounded-full border border-white/50 shrink-0"
-                                style={{ background: 'linear-gradient(135deg, #18181B 50%, #71717A 50%)' }}
-                              />
-                              <span>+ Create Colour Combo</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[11px] font-bold text-slate-500 mr-1">Quick Add:</span>
-                          {[
-                            { name: 'Gray', hex: '#71717a', priceOffset: 0 },
-                            { name: 'Black', hex: '#18181b', priceOffset: 0 },
-                            { name: 'Pink', hex: '#ec4899', priceOffset: 0 },
-                            ...SITTING_SERIES_POPULAR_COLORS.slice(0, 5)
-                          ].map(c => (
-                            <button
-                              key={c.name}
-                              type="button"
-                              onClick={() => handleAddSittingColorVariant(c)}
-                              className="px-2 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700 hover:bg-amber-50 flex items-center gap-1 cursor-pointer"
-                            >
-                              <span className="w-2.5 h-2.5 rounded-full border border-slate-300" style={{ backgroundColor: c.hex }} />
-                              {c.name}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[11px] font-bold text-amber-700 mr-1">Quick Combos:</span>
-                          {[POPULAR_COLOR_COMBOS[4], POPULAR_COLOR_COMBOS[5], POPULAR_COLOR_COMBOS[0], POPULAR_COLOR_COMBOS[3]].map((combo) => (
-                            <button
-                              key={combo.label}
-                              type="button"
-                              onClick={() => handleAddColorComboVariant(combo.stops, { target: 'color', priceMode: 'total' })}
-                              className="px-2 py-0.5 bg-amber-50/70 border border-amber-200 rounded text-[11px] font-semibold text-slate-800 hover:bg-amber-100 flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <span
-                                className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
-                                style={{ background: `linear-gradient(135deg, ${combo.stops[0].colorCode} 50%, ${combo.stops[1].colorCode} 50%)` }}
-                              />
-                              {combo.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        {(() => {
-                          const seatColorVars = variants.filter(v =>
-                            v.variantType === 'color' ||
-                            Boolean((v.color || v.colorCode) && !v.sideStorage && !v.electricOption && v.variantType !== 'custom' && !v.groupName)
-                          );
-                          if (seatColorVars.length === 0) {
-                            return (
-                              <div className="p-3 border border-dashed border-slate-200 rounded-xl bg-white/70 text-center text-xs text-slate-500">
-                                No color options added yet. Click &quot;+ Add Color Option&quot;, &quot;+ Create Colour Combo&quot;, or a chip above.
-                              </div>
-                            );
-                          }
-                          return seatColorVars.map((v) => {
-                            const isCombo = isColorComboVariant(v);
-                            return (
-                              <div key={v.id} className="p-3 bg-white rounded-xl border border-slate-200">
-                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                                  {isCombo ? (
-                                    <span
-                                      className="w-8 h-8 rounded-full border border-slate-300 shadow-2xs shrink-0 self-start sm:self-center"
-                                      style={getVariantSwatchStyle(v)}
-                                      title={v.color || v.name}
-                                    />
-                                  ) : (
-                                    <input
-                                      type="color"
-                                      value={v.colorCode || '#475569'}
-                                      onChange={(e) => handleUpdateVariant(v.id, { colorCode: e.target.value })}
-                                      className="w-8 h-8 rounded-lg border border-slate-300 p-0.5 cursor-pointer shrink-0"
-                                      title="Choose color swatch"
-                                    />
-                                  )}
-                                  <input
-                                    type="text"
-                                    value={v.color || v.name || ''}
-                                    onChange={(e) => handleUpdateColorOrComboName(v, e.target.value, true)}
-                                    placeholder={isCombo ? 'Combo Name (e.g. Black + Gray)' : 'Color Name (e.g. Gray, Black, Pink)'}
-                                    className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                                  />
-                                  {!isCombo && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleConvertVariantToCombo(v.id)}
-                                      className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
-                                      title="Add a second colour to create a combo"
-                                    >
-                                      + Combo
-                                    </button>
-                                  )}
-                                  <div className="sm:w-32 relative">
-                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">₹</span>
-                                    <input
-                                      type="number"
-                                      value={v.price || ''}
-                                      onChange={(e) => handleUpdateVariant(v.id, { price: e.target.value, priceMode: 'total' })}
-                                      placeholder="Price (₹)"
-                                      className="w-full pl-6 pr-2 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                                    />
-                                  </div>
-                                  <div className="sm:w-52">
-                                    <input
-                                      type="file"
-                                      id={`seat-col-${v.id}`}
-                                      className="hidden"
-                                      accept="image/*"
-                                      onChange={(e) => e.target.files?.[0] && handleVariantImageChange(v.id, e.target.files[0])}
-                                    />
-                                    {v.imageData ? (
-                                      <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 p-1 rounded-lg">
-                                        <img src={v.imageData} alt={v.color || v.name} className="w-7 h-7 object-cover rounded bg-white shrink-0 border border-slate-200" />
-                                        <span className="text-[10px] font-bold text-emerald-800 flex-1 truncate">Photo Uploaded</span>
-                                        <button type="button" onClick={() => document.getElementById(`seat-col-${v.id}`)?.click()} className="text-[10px] text-indigo-600 font-bold hover:underline cursor-pointer">Change</button>
-                                        <button type="button" onClick={() => handleRemoveVariantImage(v.id)} className="text-[10px] text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => document.getElementById(`seat-col-${v.id}`)?.click()}
-                                        className="w-full py-1.5 border border-dashed border-slate-300 hover:border-amber-500 rounded-lg text-xs font-semibold text-slate-600 hover:text-amber-700 flex items-center justify-center gap-1.5 bg-slate-50 cursor-pointer"
-                                      >
-                                        <Upload className="w-3 h-3 text-slate-400" /> Upload Color Photo
-                                      </button>
-                                    )}
-                                  </div>
-                                  <button type="button" onClick={() => handleDeleteVariant(v.id)} className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Delete">
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </div>
-                                {isCombo && renderComboStopsStrip(v)}
-                              </div>
-                            );
-                          });
-                        })()}
-                      </div>
-
-                      {/* Custom Variant Builder for Seating/Sitting Series */}
-                      {renderCustomVariantBuilder(seatingPresets)}
-                    </div>
-                  ) : (
+                    ) : (
                     /* Custom Variant & Sub Options Builder */
                     <div>
                       {renderCustomVariantBuilder(generalPresets)}
                     </div>
                   )}
                 </div>
+                )}
 
               </form>
             </div>
