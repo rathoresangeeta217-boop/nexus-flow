@@ -36,6 +36,7 @@ export interface WorkstationSetupData {
   drawer?: boolean;
   condrawer?: boolean;
   addons?: string[];
+  customBranding?: boolean;
   calculatedPrice?: number;
   priceBreakdown?: any;
 }
@@ -188,9 +189,9 @@ export const WorkstationLiveRenderer: React.FC<{ setup?: WorkstationSetupData | 
     )
   );
 
-  // Modesty panel / CNC Sheet
+  // Modesty panel / CNC Sheet (front modesty can be removed independently of side CNC sheet)
   const hasCncSheet = Boolean(setup?.includeCncSheet || setup?.cncSheet);
-  const hasModesty = hasCncSheet || (setup?.modesty ? setup.modesty !== 'None' : true);
+  const hasModesty = setup?.modesty ? setup.modesty !== 'None' : true;
 
   // Storage & Addons
   const hasPedestal = Boolean(setup?.pedestal3Drawer || setup?.addons?.includes('3-Drawer Pedestal') || setup?.addons?.includes('3-Drawer Mobile Pedestal'));
@@ -626,7 +627,7 @@ export const WorkstationLiveRenderer: React.FC<{ setup?: WorkstationSetupData | 
         </span>
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/95 border border-emerald-200 text-emerald-950 shadow-xs backdrop-blur-xs">
           <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-          Modesty: {setup?.modesty === 'None' ? 'Optional' : 'Included'}
+          Modesty: {setup?.modesty === 'None' ? 'None' : setup?.includeCncSheet ? 'CNC Sheet' : 'Included'}
         </span>
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/95 border border-cyan-200 text-cyan-950 shadow-xs backdrop-blur-xs">
           <span className="w-2 h-2 rounded-full bg-cyan-500 shrink-0" />

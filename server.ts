@@ -948,6 +948,11 @@ async function startServer() {
     await catalogueShareHandler(req, res);
   });
 
+  app.get("/c/img/:id/:file", async (req, res) => {
+    req.query = { ...req.query, id: req.params.id };
+    await catalogueCoverHandler(req, res);
+  });
+
   app.get("/c/:id", async (req, res) => {
     req.query = { ...req.query, id: req.params.id };
     await catalogueShareHandler(req, res);

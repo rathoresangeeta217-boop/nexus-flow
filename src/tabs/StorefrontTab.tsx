@@ -1,6 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
+import {
+  calculateWorkstationCost,
+  getBoardRate,
+  isLaminateSelectable,
+  MASTER_SHEET_RATES,
+  parseMm,
+  type BoardGrade,
+} from '../lib/workstationCosting';
 import { subscribeToVendors, Vendor } from '../lib/vendors';
 import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
@@ -4941,73 +4949,70 @@ function parseSizeDimensions(sizeStr?: string): { width?: string; depth?: string
 
 export const WORKSTATION_PRICING = {
   material: {
-    'PLPB': 0,
-    'MDF': 1200,
-    'HDFM': 2400,
-    'HDHMR': 2400,
-    'Plywood': 3800
+    'PLPB': MASTER_SHEET_RATES.board.STANDARD.PLPB[25],
+    'MDF': MASTER_SHEET_RATES.board.STANDARD.MDF[25],
+    'HDFM': MASTER_SHEET_RATES.board.STANDARD.HDHMR[25],
+    'HDHMR': MASTER_SHEET_RATES.board.STANDARD.HDHMR[25],
+    'Plywood': MASTER_SHEET_RATES.board.STANDARD.Plywood[18],
+    'PLY Century 1mm': MASTER_SHEET_RATES.board.STANDARD['PLY Century 1mm'][25],
   } as Record<string, number>,
   thickness: {
-    '18 mm': 0,
-    '25 g': 1500,
-    '25 mm': 1500,
-    '36 mm': 3200
+    '18 mm': MASTER_SHEET_RATES.edgeBanding.upTo18mm,
+    '25 g': MASTER_SHEET_RATES.edgeBanding.mm25,
+    '25 mm': MASTER_SHEET_RATES.edgeBanding.mm25,
+    '36 mm': MASTER_SHEET_RATES.edgeBanding.over25mm,
   } as Record<string, number>,
   laminate: {
-    front: 800,
-    back: 800
+    front: MASTER_SHEET_RATES.outerMica10mm,
+    back: MASTER_SHEET_RATES.innerMica08mm,
   },
   metalPipeThickness: {
-    '40x40': 0,
-    '50x50': 800,
-    '40 x 40': 0,
-    '50 x 50': 800
+    '40x40': MASTER_SHEET_RATES.msPipePerRft['40x40'],
+    '50x50': MASTER_SHEET_RATES.msPipePerRft['50x50'],
+    '40 x 40': MASTER_SHEET_RATES.msPipePerRft['40x40'],
+    '50 x 50': MASTER_SHEET_RATES.msPipePerRft['50x50'],
   } as Record<string, number>,
   legStyle: {
     'Straight legs': 0,
-    'U-shaped leg': 1200,
-    'U shape legs': 1200,
-    'Angular leg': 1800,
-    'Angular legs': 1800
+    'U-shaped leg': 0,
+    'U shape legs': 0,
+    'Angular leg': 0,
+    'Angular legs': 0,
   } as Record<string, number>,
-  cncSheet: 1500,
+  cncSheet: MASTER_SHEET_RATES.metalModestyCncPerSqft,
   frontScreen: {
-    'Acrylic sheet': 0,
-    'Pinna board': 600,
-    'Pin up board': 600,
-    'Wooden partition': 1200,
-    'Wooden': 1200,
-    'Magnetic glass': 2500,
-    'Aluminum framing': 1800,
-    'Aluminium framing': 1800,
-    '6 mm lacquer glass': 2800,
-    'No Screen': 0
+    'Acrylic sheet': MASTER_SHEET_RATES.screenPerSqft.acrylic,
+    'Pinna board': MASTER_SHEET_RATES.screenPerSqft.pinUpBoard,
+    'Pin up board': MASTER_SHEET_RATES.screenPerSqft.pinUpBoard,
+    'Wooden partition': MASTER_SHEET_RATES.board.STANDARD.PLPB[18],
+    'Wooden': MASTER_SHEET_RATES.board.STANDARD.PLPB[18],
+    'Magnetic glass': MASTER_SHEET_RATES.screenPerSqft.magneticGlass,
+    'Aluminum framing': MASTER_SHEET_RATES.screenPerSqft.aluminiumFraming,
+    'Aluminium framing': MASTER_SHEET_RATES.screenPerSqft.aluminiumFraming,
+    '6 mm lacquer glass': MASTER_SHEET_RATES.screenPerSqft.lacquerGlass,
+    'No Screen': 0,
   } as Record<string, number>,
   screenHeight: {
-    '300 mm': 0,
-    '300MM': 0,
-    '400 mm': 500,
-    '400MM': 500,
-    '450 mm': 900,
-    '450MM': 900
+    '300 mm': 300,
+    '300MM': 300,
+    '400 mm': 400,
+    '400MM': 400,
+    '450 mm': 450,
+    '450MM': 450,
   } as Record<string, number>,
-  wireManagement: 350,
-  wireRaceway: 500,
-  racewaySwitches: {
-    '1 switch': 400,
-    '2 switches': 550,
-    '3 switches': 700
-  } as Record<string, number>,
+  wireManagement: MASTER_SHEET_RATES.pvcGrommet,
+  wireRaceway: MASTER_SHEET_RATES.metalRaceway,
+  racewaySwitches: MASTER_SHEET_RATES.flapBoxBySwitches,
   storage: {
-    '3-drawer pedestal': 3500,
-    'drawer': 1200,
-    'condrawer': 950
+    '3-drawer pedestal': MASTER_SHEET_RATES.fixed3DrawerPedestal,
+    'drawer': 620,
+    'condrawer': 460,
   } as Record<string, number>,
   addons: {
-    '3-Drawer Pedestal': 3500,
-    '3-Drawer Mobile Pedestal': 3500,
-    'Drawer': 1200,
-    'Condrawer': 950
+    '3-Drawer Pedestal': MASTER_SHEET_RATES.fixed3DrawerPedestal,
+    '3-Drawer Mobile Pedestal': MASTER_SHEET_RATES.fixed3DrawerPedestal,
+    'Drawer': 620,
+    'Condrawer': 460,
   } as Record<string, number>,
   tableTopColor: {
     'Frosty white': 0,
@@ -5064,7 +5069,8 @@ function WorkstationSetup({
   // 3. Tabletop Thickness: 25 mm, 18 mm, 36 mm
   const [thickness, setThickness] = useState('25 mm');
 
-  // 4. Tabletop Material: PLPB, MDF, HDHMR, Plywood
+  // 4. Tabletop Material: PLPB, MDF, HDHMR, Plywood, PLY Century 1mm + Board Grade (Standard / Affordable)
+  const [boardGrade, setBoardGrade] = useState<BoardGrade>('STANDARD');
   const [material, setMaterial] = useState('PLPB');
 
   // 5. Laminate tick boxes for Front or Another side (N/A for PLPB)
@@ -5077,8 +5083,11 @@ function WorkstationSetup({
   // 7. Leg Style: Straight legs, U-shaped leg, Angular leg
   const [legStyle, setLegStyle] = useState('Straight legs');
 
-  // 8. CNC Sheet (Optional): placed between two legs of understructure
+  // 8. Front Modesty Panel & Side CNC Sheet (independent controls)
+  const [includeModesty, setIncludeModesty] = useState(true);
   const [includeCncSheet, setIncludeCncSheet] = useState(false);
+  const onChangeRef = React.useRef(onChange);
+  onChangeRef.current = onChange;
 
   // 9. Front Screen Options: 6 options + Height (300 mm, 400 mm, 450 mm)
   const [frontScreen, setFrontScreen] = useState('Acrylic sheet');
@@ -5098,6 +5107,9 @@ function WorkstationSetup({
   // Aesthetics: tabletop and leg colors for 3D visualizer
   const [tableTopColor, setTableTopColor] = useState('Frosty white');
   const [legColor, setLegColor] = useState('Black');
+
+  // 12. Custom Branding (simple tick option)
+  const [customBranding, setCustomBranding] = useState(false);
 
   // Sync width and depth when activeVariant changes
   useEffect(() => {
@@ -5128,76 +5140,51 @@ function WorkstationSetup({
     }
   };
 
-  // Base price calculation per person
-  const personMultiplier = personQuantity || 1;
-  const wNum = parseInt(width.replace(/[^0-9]/g, ''), 10) || 1200;
-  const dNum = parseInt(depth.replace(/[^0-9]/g, ''), 10) || 600;
-  const wDiff = Math.max(0, wNum - 800);
-  const dDiff = Math.max(0, dNum - 600);
-  const basePerPerson = 12000 + Math.round((wDiff / 100) * 600 + (dDiff / 100) * 500);
-  const effectiveBasePrice = basePerPerson * personMultiplier;
+  // Cost Master Sheet calculation (Page 15 Rate Card & 8-Step Formula)
+  const wNum = parseMm(width, 1200);
+  const dNum = parseMm(depth, 600);
+  const thicknessNum = parseMm(thickness, 25);
+  const screenHeightNum = parseMm(screenHeight, 300);
+  const isLaminateApplicable = isLaminateSelectable(material);
 
-  // Material cost
-  const materialCost = (WORKSTATION_PRICING.material[material] || 0) * personMultiplier;
+  const costBreakdown = calculateWorkstationCost({
+    workstationStructure,
+    widthMm: wNum,
+    depthMm: dNum,
+    heightMm: 750,
+    personQuantity: personQuantity || 1,
+    boardGrade,
+    material,
+    thicknessMm: thicknessNum,
+    laminateFront: isLaminateApplicable ? laminateFront : false,
+    laminateBack: isLaminateApplicable ? laminateBack : false,
+    understructureType: 'metal-pipe',
+    metalPipeThickness,
+    legStyle,
+    includeModesty,
+    includeCncSheet,
+    frontScreen,
+    screenHeightMm: screenHeightNum,
+    wireManagement,
+    wireRaceway,
+    racewaySwitches: wireRaceway ? racewaySwitches : 'None',
+    pedestal3Drawer,
+    drawer,
+    condrawer,
+  });
 
-  // Thickness cost
-  const thicknessCost = (WORKSTATION_PRICING.thickness[thickness] || 0) * personMultiplier;
-
-  // Laminate cost (Only applies if not PLPB)
-  const isLaminateApplicable = material !== 'PLPB';
-  const laminateFrontCost = (isLaminateApplicable && laminateFront ? 800 : 0) * personMultiplier;
-  const laminateBackCost = (isLaminateApplicable && laminateBack ? 800 : 0) * personMultiplier;
-  const totalLaminateCost = laminateFrontCost + laminateBackCost;
-
-  // Metal pipe thickness cost
-  const pipeCost = (WORKSTATION_PRICING.metalPipeThickness[metalPipeThickness] || 0) * personMultiplier;
-
-  // Leg style cost
-  const legStyleCost = (WORKSTATION_PRICING.legStyle[legStyle] || 0) * (personMultiplier > 1 ? Math.ceil(personMultiplier * 0.75) : 1);
-
-  // CNC sheet cost
-  const cncCost = includeCncSheet ? (WORKSTATION_PRICING.cncSheet * (personMultiplier > 1 ? Math.ceil(personMultiplier * 0.75) : 1)) : 0;
-
-  // Front screen cost
-  const screenQtyMultiplier = personMultiplier > 1 ? Math.ceil(personMultiplier / 2) : 1;
-  const screenCost = (WORKSTATION_PRICING.frontScreen[frontScreen] || 0) * screenQtyMultiplier;
-  const screenHeightCost = (WORKSTATION_PRICING.screenHeight[screenHeight] || 0) * screenQtyMultiplier;
-
-  // Wiring & electrical cost
-  const wireMgmtCost = (wireManagement ? WORKSTATION_PRICING.wireManagement : 0) * personMultiplier;
-  const wireRacewayCost = (wireRaceway ? WORKSTATION_PRICING.wireRaceway : 0) * personMultiplier;
-  const switchesCost = (wireRaceway ? (WORKSTATION_PRICING.racewaySwitches[racewaySwitches] || 400) : 0) * personMultiplier;
-  const totalElectricCost = wireMgmtCost + wireRacewayCost + switchesCost;
-
-  // Storage cost (3-drawer pedestal, drawer, condrawer)
-  const pedestalCost = (pedestal3Drawer ? WORKSTATION_PRICING.storage['3-drawer pedestal'] : 0) * personMultiplier;
-  const drawerCost = (drawer ? WORKSTATION_PRICING.storage['drawer'] : 0) * personMultiplier;
-  const condrawerCost = (condrawer ? WORKSTATION_PRICING.storage['condrawer'] : 0) * personMultiplier;
-  const totalStorageCost = pedestalCost + drawerCost + condrawerCost;
-
-  const totalCalculatedPrice = Math.round(
-    effectiveBasePrice +
-    materialCost +
-    thicknessCost +
-    totalLaminateCost +
-    pipeCost +
-    legStyleCost +
-    cncCost +
-    screenCost +
-    screenHeightCost +
-    totalElectricCost +
-    totalStorageCost
-  );
+  const totalCalculatedPrice = costBreakdown.totalPrice;
 
   useEffect(() => {
-    if (onChange) {
+    if (onChangeRef.current) {
       const activeAddons: string[] = [];
       if (pedestal3Drawer) activeAddons.push('3-Drawer Pedestal');
       if (drawer) activeAddons.push('Drawer');
       if (condrawer) activeAddons.push('Condrawer');
 
-      onChange({
+      onChangeRef.current({
         edgeOption,
+        boardGrade,
         structure: workstationStructure,
         workstationStructure,
         layoutType: workstationStructure === 'wall-facing' ? 'linear' : 'cluster',
@@ -5213,6 +5200,7 @@ function WorkstationSetup({
         metalPipeThickness,
         legStyle,
         legSize: metalPipeThickness,
+        modesty: includeModesty ? 'Included' : 'None',
         includeCncSheet,
         cncSheet: includeCncSheet,
         frontScreen,
@@ -5229,24 +5217,14 @@ function WorkstationSetup({
         addons: activeAddons,
         tableTopColor,
         legColor,
+        customBranding,
         calculatedPrice: totalCalculatedPrice,
-        priceBreakdown: {
-          effectiveBasePrice,
-          materialCost,
-          thicknessCost,
-          totalLaminateCost,
-          pipeCost,
-          legStyleCost,
-          cncCost,
-          screenCost,
-          screenHeightCost,
-          totalElectricCost,
-          totalStorageCost
-        }
+        priceBreakdown: costBreakdown,
       });
     }
   }, [
     edgeOption,
+    boardGrade,
     workstationStructure,
     width,
     depth,
@@ -5258,6 +5236,7 @@ function WorkstationSetup({
     isLaminateApplicable,
     metalPipeThickness,
     legStyle,
+    includeModesty,
     includeCncSheet,
     frontScreen,
     screenHeight,
@@ -5271,19 +5250,8 @@ function WorkstationSetup({
     condrawer,
     tableTopColor,
     legColor,
+    customBranding,
     totalCalculatedPrice,
-    effectiveBasePrice,
-    materialCost,
-    thicknessCost,
-    totalLaminateCost,
-    pipeCost,
-    legStyleCost,
-    cncCost,
-    screenCost,
-    screenHeightCost,
-    totalElectricCost,
-    totalStorageCost,
-    onChange
   ]);
 
   return (
@@ -5384,7 +5352,7 @@ function WorkstationSetup({
                 onChange={(e) => handleWidthChange(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg shadow-2xs px-3 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
               >
-                {['800 mm', '900 mm', '1000 mm', '1050 mm', '1200 mm', '1500 mm', '1600 mm', '1800 mm', '2100 mm', '2400 mm'].map(w => (
+                {['800 mm', '900 mm', '1000 mm', '1050 mm', '1200 mm', '1350 mm', '1500 mm', '1600 mm', '1800 mm', '2100 mm', '2400 mm'].map(w => (
                   <option key={w} value={w}>{w}</option>
                 ))}
               </select>
@@ -5398,7 +5366,7 @@ function WorkstationSetup({
                 onChange={(e) => handleDepthChange(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg shadow-2xs px-3 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
               >
-                {['600 mm', '750 mm', '800 mm', '900 mm'].map(d => (
+                {['400 mm', '600 mm', '750 mm', '800 mm', '900 mm', '1100 mm'].map(d => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
@@ -5470,64 +5438,89 @@ function WorkstationSetup({
           </div>
         </div>
 
-        {/* 4. Tabletop Material: PLPB, MDF, HDHMR, Plywood */}
+        {/* 4. Tabletop Material: PLPB, MDF, HDHMR, Plywood, PLY Century 1mm + Grade */}
         <div className="p-3.5 bg-white rounded-xl border border-slate-200">
-          <label className="block text-xs font-black uppercase tracking-wider text-slate-900 mb-2">
-            4. Tabletop Material: <span className="text-indigo-700">{material}</span>
-          </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-900">
+              4. Tabletop Material: <span className="text-indigo-700">{material}</span>
+            </label>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold">
+              {(['STANDARD', 'AFFORDABLE'] as BoardGrade[]).map(g => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setBoardGrade(g)}
+                  className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                    boardGrade === g
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {g === 'STANDARD' ? 'Standard' : 'Affordable'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {[
               { id: 'PLPB', label: 'PLPB', desc: 'Pre-laminated Board' },
               { id: 'MDF', label: 'MDF', desc: 'Medium Density Fibre' },
-              { id: 'HDHMR', label: 'HDHMR', desc: 'High Density High Moisture Resistance' },
-              { id: 'Plywood', label: 'Plywood', desc: 'Commercial BWP Plywood' }
-            ].map(mat => (
-              <button
-                key={mat.id}
-                type="button"
-                onClick={() => setMaterial(mat.id)}
-                className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
-                  material === mat.id
-                    ? 'border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/25 text-indigo-950 font-bold'
-                    : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span className="font-extrabold text-sm">{mat.label}</span>
-                <span className="text-[10px] text-slate-500">{mat.desc}</span>
-              </button>
-            ))}
+              { id: 'HDHMR', label: 'HDHMR', desc: 'High Moisture Resistant' },
+              { id: 'Plywood', label: 'Plywood', desc: 'PLY Laminate' },
+              { id: 'PLY Century 1mm', label: 'PLY Century', desc: '1mm Laminate Ply' }
+            ].map(mat => {
+              const rate = getBoardRate(mat.id, thicknessNum, boardGrade);
+              return (
+                <button
+                  key={mat.id}
+                  type="button"
+                  onClick={() => setMaterial(mat.id)}
+                  className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
+                    material === mat.id
+                      ? 'border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/25 text-indigo-950 font-bold'
+                      : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="font-extrabold text-xs sm:text-sm">{mat.label}</span>
+                  <span className="text-[10px] text-slate-500">{mat.desc}</span>
+                  <span className="text-[10px] font-bold text-indigo-700 mt-0.5">₹{rate}/sq.ft</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* 5. Laminate Application: For PLPB N/A; For MDF, HDHMR, Plywood tick boxes */}
+        {/* 5. Laminate Application: For PLPB / Pre-Laminated Century N/A; For MDF, HDHMR, Plywood tick boxes */}
         <div className="p-3.5 bg-white rounded-xl border border-slate-200">
           <div className="flex items-center justify-between mb-2">
             <label className="block text-xs font-black uppercase tracking-wider text-slate-900">
-              5. Laminate Application on Board
+              5. Laminate / Mica Application on Board
             </label>
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-              material === 'PLPB' 
+              !isLaminateApplicable
                 ? 'bg-amber-50 text-amber-800 border-amber-200' 
                 : 'bg-emerald-50 text-emerald-800 border-emerald-200'
             }`}>
-              {material === 'PLPB' ? 'Not Applicable for PLPB' : 'Laminate Customization Active'}
+              {!isLaminateApplicable ? `Included / N/A for ${material}` : 'Mica Rate Active'}
             </span>
           </div>
 
-          {material === 'PLPB' ? (
+          {!isLaminateApplicable ? (
             <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
               <span className="text-base leading-none">ℹ️</span>
               <div>
-                <span className="font-bold block">For PLPB, laminate does not apply.</span>
+                <span className="font-bold block">For {material}, extra mica does not apply.</span>
                 <span className="text-amber-700 text-[11px]">
-                  Pre-Laminated Particle Board (PLPB) arrives pre-laminated from the board manufacturer with melamine surface. Additional laminate is not applicable.
+                  {material === 'PLPB'
+                    ? 'Pre-Laminated Particle Board (PLPB) arrives pre-laminated from the manufacturer. Additional laminate is not applicable.'
+                    : 'PLY Century 1mm Laminate rate already includes 1mm factory laminate.'}
                 </span>
               </div>
             </div>
           ) : (
             <div className="space-y-2">
               <p className="text-[11px] text-slate-500 mb-2">
-                Check whether laminate is present on the front or another side of the {material} board:
+                Select Outer (1.0 mm) and/or Inner (0.8 mm) mica on the {material} board ({costBreakdown.topAreaSqft.toFixed(2)} sq.ft):
               </p>
               <label className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer ${
                 laminateFront ? 'border-indigo-600 bg-indigo-50/50' : 'border-slate-200 hover:bg-slate-50'
@@ -5539,10 +5532,10 @@ function WorkstationSetup({
                   className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
                 />
                 <div className="flex-1">
-                  <span className="text-xs font-bold text-slate-800">Laminate Present on Front Side (Top)</span>
-                  <span className="text-[10px] text-slate-500 block">Top workstation work surface finished in premium decorative laminate</span>
+                  <span className="text-xs font-bold text-slate-800">Outer Mica 1.0 mm (Front / Top Side)</span>
+                  <span className="text-[10px] text-slate-500 block">Top workstation work surface finished in 1.0 mm decorative laminate</span>
                 </div>
-                <span className="text-xs font-bold text-indigo-700">+₹800</span>
+                <span className="text-xs font-bold text-indigo-700">₹{MASTER_SHEET_RATES.outerMica10mm}/sq.ft</span>
               </label>
 
               <label className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer ${
@@ -5555,10 +5548,10 @@ function WorkstationSetup({
                   className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
                 />
                 <div className="flex-1">
-                  <span className="text-xs font-bold text-slate-800">Laminate Present on Another Side (Bottom / Back)</span>
-                  <span className="text-[10px] text-slate-500 block">Balancing under-surface laminate to prevent board warping</span>
+                  <span className="text-xs font-bold text-slate-800">Inner Mica 0.8 mm (Bottom / Back Side)</span>
+                  <span className="text-[10px] text-slate-500 block">Balancing 0.8 mm under-surface laminate to prevent board warping</span>
                 </div>
-                <span className="text-xs font-bold text-indigo-700">+₹800</span>
+                <span className="text-xs font-bold text-indigo-700">₹{MASTER_SHEET_RATES.innerMica08mm}/sq.ft</span>
               </label>
             </div>
           )}
@@ -5571,8 +5564,8 @@ function WorkstationSetup({
           </label>
           <div className="grid grid-cols-2 gap-2.5">
             {[
-              { id: '40x40', label: '40x40', desc: 'Standard 40×40 mm Steel Pipe', price: 'Standard' },
-              { id: '50x50', label: '50x50', desc: 'Heavy-Gauge 50×50 mm Steel Pipe', price: '+₹800' }
+              { id: '40x40', label: '40x40', desc: 'Standard 40×40 mm MS Pipe + Powder Coating', price: `₹${MASTER_SHEET_RATES.msPipePerRft['40x40']}+₹${MASTER_SHEET_RATES.pipePowderCoatingPerRft}/rft` },
+              { id: '50x50', label: '50x50', desc: 'Heavy-Gauge 50×50 mm MS Pipe + Powder Coating', price: `₹${MASTER_SHEET_RATES.msPipePerRft['50x50']}+₹${MASTER_SHEET_RATES.pipePowderCoatingPerRft}/rft` }
             ].map(p => (
               <button
                 key={p.id}
@@ -5622,14 +5615,41 @@ function WorkstationSetup({
           </div>
         </div>
 
-        {/* 8. CNC Sheet (Optional): placed between two legs of understructure */}
-        <div className="p-3.5 bg-white rounded-xl border border-slate-200">
-          <label className="block text-xs font-black uppercase tracking-wider text-slate-900 mb-1">
-            8. CNC Sheet (Understructure Modesty Panel)
+        {/* 8. Front Modesty Panel & Side CNC Sheet (independent toggles) */}
+        <div className="p-3.5 bg-white rounded-xl border border-slate-200 space-y-2.5">
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-900 mb-0.5">
+              8. Modesty Panel &amp; Side CNC Sheet
+            </label>
+            <p className="text-[11px] text-slate-500">
+              Toggle the front under-desk modesty panel independently from the decorative side CNC sheet between legs.
+            </p>
+          </div>
+
+          <label className={`flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer ${
+            includeModesty
+              ? 'border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/20 text-indigo-950'
+              : 'border-rose-300 bg-rose-50/60 hover:bg-rose-50 text-rose-900'
+          }`}>
+            <input
+              type="checkbox"
+              checked={includeModesty}
+              onChange={(e) => setIncludeModesty(e.target.checked)}
+              className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
+            />
+            <div className="flex-1">
+              <span className="font-bold text-xs">Include Front Modesty Panel</span>
+              <span className="text-[10px] text-slate-500 block">
+                {includeModesty
+                  ? `Under-desk front modesty panel (₹${includeCncSheet ? MASTER_SHEET_RATES.metalModestyCncPerSqft : MASTER_SHEET_RATES.metalModestyPlainPerSqft}/sq.ft)`
+                  : 'Front modesty panel removed (open under-desk)'}
+              </span>
+            </div>
+            <span className={`text-xs font-bold ${includeModesty ? 'text-emerald-700' : 'text-rose-600'}`}>
+              {includeModesty ? `₹${costBreakdown.frontModestyCost.toLocaleString()}` : 'Removed (₹0)'}
+            </span>
           </label>
-          <p className="text-[11px] text-slate-500 mb-2.5">
-            Placed between the two legs of the understructure as a decorative CNC-designed laser-cut steel sheet.
-          </p>
+
           <label className={`flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer ${
             includeCncSheet
               ? 'border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/20 text-indigo-950'
@@ -5643,31 +5663,32 @@ function WorkstationSetup({
             />
             <div className="flex-1">
               <span className="font-bold text-xs">Include CNC Sheet (Between the Two Legs)</span>
-              <span className="text-[10px] text-slate-500 block">Laser-cut perforated architectural metal panel</span>
+              <span className="text-[10px] text-slate-500 block">Laser-cut perforated metal CNC panel (₹{MASTER_SHEET_RATES.metalModestyCncPerSqft}/sq.ft)</span>
             </div>
-            <span className="text-xs font-bold text-indigo-700">+₹1,500</span>
+            <span className="text-xs font-bold text-indigo-700">₹{MASTER_SHEET_RATES.metalModestyCncPerSqft}/sq.ft</span>
           </label>
         </div>
 
-        {/* 9. Front Screen Options: 6 options + Height (300 mm, 400 mm, 450 mm) */}
+        {/* 9. Front Screen Options: 6 options + No Screen + Height (300 mm, 400 mm, 450 mm) */}
         <div className="p-3.5 bg-white rounded-xl border border-slate-200">
           <div className="flex items-center justify-between mb-2">
             <label className="block text-xs font-black uppercase tracking-wider text-slate-900">
               9. Front Screen Options: <span className="text-indigo-700">{frontScreen}</span>
             </label>
             <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
-              Height: {screenHeight}
+              {frontScreen === 'No Screen' ? 'None' : `Height: ${screenHeight}`}
             </span>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-3">
             {[
-              { id: 'Acrylic sheet', label: 'Acrylic sheet', desc: 'Translucent Privacy' },
-              { id: 'Pin up board', label: 'Pin up board', desc: 'Fabric Pin-up Board' },
-              { id: 'Wooden partition', label: 'Wooden partition', desc: 'Laminated Timber' },
-              { id: 'Magnetic glass', label: 'Magnetic glass', desc: 'Tempered Glass' },
-              { id: 'Aluminum framing', label: 'Aluminum framing', desc: 'Extruded Frame' },
-              { id: '6 mm lacquer glass', label: '6 mm lacquer glass', desc: 'Back-Coated Gloss' }
+              { id: 'Acrylic sheet', label: 'Acrylic sheet', desc: `₹${MASTER_SHEET_RATES.screenPerSqft.acrylic}/sq.ft • Translucent` },
+              { id: 'Pin up board', label: 'Pin up board', desc: `₹${MASTER_SHEET_RATES.screenPerSqft.pinUpBoard}/sq.ft • Fabric Pin-up` },
+              { id: 'Wooden partition', label: 'Wooden partition', desc: 'Board + Mica Rate/sq.ft' },
+              { id: 'Magnetic glass', label: 'Magnetic glass', desc: `₹${MASTER_SHEET_RATES.screenPerSqft.magneticGlass}/sq.ft • Tempered` },
+              { id: 'Aluminum framing', label: 'Aluminum framing', desc: `₹${MASTER_SHEET_RATES.screenPerSqft.aluminiumFraming}/sq.ft • Extruded` },
+              { id: '6 mm lacquer glass', label: '6 mm lacquer glass', desc: `₹${MASTER_SHEET_RATES.screenPerSqft.lacquerGlass}/sq.ft • Gloss Glass` },
+              { id: 'No Screen', label: 'No Screen', desc: '₹0 • Open Desk Top' }
             ].map(sc => (
               <button
                 key={sc.id}
@@ -5686,32 +5707,34 @@ function WorkstationSetup({
           </div>
 
           {/* Height of front partition: 300 mm, 400 mm, 450 mm */}
-          <div className="pt-2.5 border-t border-slate-100">
-            <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1.5">
-              Height of Front Partition:
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { id: '300 mm', label: '300 mm', desc: 'Standard (₹0)' },
-                { id: '400 mm', label: '400 mm', desc: 'Medium (+₹500)' },
-                { id: '450 mm', label: '450 mm', desc: 'Tall Privacy (+₹900)' }
-              ].map(h => (
-                <button
-                  key={h.id}
-                  type="button"
-                  onClick={() => setScreenHeight(h.id)}
-                  className={`p-2 rounded-lg border text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
-                    screenHeight === h.id
-                      ? 'border-indigo-600 bg-indigo-600 text-white font-bold shadow-2xs'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <span className="font-bold text-xs">{h.label}</span>
-                  <span className={`text-[9px] ${screenHeight === h.id ? 'text-indigo-100' : 'text-slate-500'}`}>{h.desc}</span>
-                </button>
-              ))}
+          {frontScreen !== 'No Screen' && (
+            <div className="pt-2.5 border-t border-slate-100">
+              <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1.5">
+                Height of Front Partition (Priced by Area + ₹{MASTER_SHEET_RATES.screenBracketPerPc}/bracket):
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { id: '300 mm', label: '300 mm', desc: `${((wNum * 300) / 90000).toFixed(2)} sq.ft/screen` },
+                  { id: '400 mm', label: '400 mm', desc: `${((wNum * 400) / 90000).toFixed(2)} sq.ft/screen` },
+                  { id: '450 mm', label: '450 mm', desc: `${((wNum * 450) / 90000).toFixed(2)} sq.ft/screen` }
+                ].map(h => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => setScreenHeight(h.id)}
+                    className={`p-2 rounded-lg border text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
+                      screenHeight === h.id
+                        ? 'border-indigo-600 bg-indigo-600 text-white font-bold shadow-2xs'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-bold text-xs">{h.label}</span>
+                    <span className={`text-[9px] ${screenHeight === h.id ? 'text-indigo-100' : 'text-slate-500'}`}>{h.desc}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* 10. Wiring and Electrical Options: Compulsory and already checked */}
@@ -5739,10 +5762,10 @@ function WorkstationSetup({
                 className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
               />
               <div className="flex-1">
-                <span className="text-xs font-bold text-slate-800">Wire Management</span>
-                <span className="text-[10px] text-slate-500 block">Under-desk clips, routing guides & vertical snake wire manager</span>
+                <span className="text-xs font-bold text-slate-800">Wire Management (PVC Grommet)</span>
+                <span className="text-[10px] text-slate-500 block">Desk grommet, routing clips & cable manager</span>
               </div>
-              <span className="text-xs font-bold text-slate-600">+₹350</span>
+              <span className="text-xs font-bold text-slate-600">₹{MASTER_SHEET_RATES.pvcGrommet}/seat</span>
             </label>
 
             <label className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer ${
@@ -5755,10 +5778,10 @@ function WorkstationSetup({
                 className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
               />
               <div className="flex-1">
-                <span className="text-xs font-bold text-slate-800">Wire Raceway</span>
+                <span className="text-xs font-bold text-slate-800">Metal Wire Raceway</span>
                 <span className="text-[10px] text-slate-500 block">Horizontal under-desk metal cable raceway channel</span>
               </div>
-              <span className="text-xs font-bold text-slate-600">+₹500</span>
+              <span className="text-xs font-bold text-slate-600">₹{MASTER_SHEET_RATES.metalRaceway}/seat</span>
             </label>
           </div>
 
@@ -5766,13 +5789,13 @@ function WorkstationSetup({
           {wireRaceway && (
             <div className="p-2.5 bg-indigo-50/60 rounded-xl border border-indigo-100">
               <label className="block text-[11px] font-bold uppercase text-indigo-900 mb-1.5">
-                Number of Switches in Wire Raceway:
+                Flap Box / Switches in Wire Raceway:
               </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
-                  { id: '1 switch', label: '1 switch', desc: '1 Module (+₹400)' },
-                  { id: '2 switches', label: '2 switches', desc: '2 Modules (+₹550)' },
-                  { id: '3 switches', label: '3 switches', desc: '3 Modules (+₹700)' }
+                  { id: '1 switch', label: '1 switch', desc: `1 Module (₹${MASTER_SHEET_RATES.flapBoxBySwitches['1 switch']}/seat)` },
+                  { id: '2 switches', label: '2 switches', desc: `2 Modules (₹${MASTER_SHEET_RATES.flapBoxBySwitches['2 switches']}/seat)` },
+                  { id: '3 switches', label: '3 switches', desc: `3 Modules (₹${MASTER_SHEET_RATES.flapBoxBySwitches['3 switches']}/seat)` }
                 ].map(sw => (
                   <button
                     key={sw.id}
@@ -5812,9 +5835,9 @@ function WorkstationSetup({
               />
               <div className="flex-1">
                 <span className="text-xs font-bold text-slate-800">3-Drawer Pedestal</span>
-                <span className="text-[10px] text-slate-500 block">Mobile 3-drawer lockable storage pedestal unit</span>
+                <span className="text-[10px] text-slate-500 block">Fixed 3-drawer lockable storage pedestal unit</span>
               </div>
-              <span className="text-xs font-bold text-indigo-700">+₹3,500</span>
+              <span className="text-xs font-bold text-indigo-700">₹{MASTER_SHEET_RATES.fixed3DrawerPedestal.toLocaleString()}/unit</span>
             </label>
 
             <label className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer ${
@@ -5828,9 +5851,9 @@ function WorkstationSetup({
               />
               <div className="flex-1">
                 <span className="text-xs font-bold text-slate-800">Drawer</span>
-                <span className="text-[10px] text-slate-500 block">Single under-desk personal slide-out storage drawer</span>
+                <span className="text-[10px] text-slate-500 block">Single lockable under-desk drawer (Board + Channel ₹235 + Handle ₹50 + Lock ₹90)</span>
               </div>
-              <span className="text-xs font-bold text-indigo-700">+₹1,200</span>
+              <span className="text-xs font-bold text-indigo-700">₹{Math.round(5 * costBreakdown.boardRate18mm + 375)}/seat</span>
             </label>
 
             <label className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer ${
@@ -5844,9 +5867,9 @@ function WorkstationSetup({
               />
               <div className="flex-1">
                 <span className="text-xs font-bold text-slate-800">Condrawer</span>
-                <span className="text-[10px] text-slate-500 block">Concealed slim stationary & document condrawer</span>
+                <span className="text-[10px] text-slate-500 block">Concealed slim stationary drawer (Board + Channel ₹235 + Handle ₹50)</span>
               </div>
-              <span className="text-xs font-bold text-indigo-700">+₹950</span>
+              <span className="text-xs font-bold text-indigo-700">₹{Math.round(3.5 * costBreakdown.boardRate18mm + 285)}/seat</span>
             </label>
           </div>
         </div>
@@ -5977,18 +6000,45 @@ function WorkstationSetup({
           </div>
         </div>
 
-        {/* Real-time Configured Pricing Summary */}
+        {/* 13. Custom Branding (tick option) */}
+        <div className="p-3.5 bg-white rounded-xl border border-slate-200">
+          <label className="block text-xs font-black uppercase tracking-wider text-slate-900 mb-2">
+            13. Custom Branding
+          </label>
+          <label className={`flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer ${
+            customBranding
+              ? 'border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/20 text-indigo-950'
+              : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100 text-slate-700'
+          }`}>
+            <input
+              type="checkbox"
+              checked={customBranding}
+              onChange={(e) => setCustomBranding(e.target.checked)}
+              className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
+            />
+            <div className="flex-1">
+              <span className="font-bold text-xs">Include Custom Branding</span>
+              <span className="text-[10px] text-slate-500 block">Add company branding / logo customization</span>
+            </div>
+            <span className="text-xs font-bold text-indigo-700">Optional</span>
+          </label>
+        </div>
+
+        {/* Real-time Configured Pricing Summary (Cost Master Sheet) */}
         <div className="pt-2">
           <div className="p-4 bg-slate-900 text-white rounded-xl shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Configured Workstation Price ({personQuantity}P)
+                  Configured Workstation Price ({personQuantity}P • {boardGrade} Grade • Excl. GST)
                 </span>
-                <div className="flex items-baseline gap-2 mt-0.5">
+                <div className="flex items-baseline gap-2.5 mt-0.5 flex-wrap">
                   <span className="text-2xl font-black text-white">₹{totalCalculatedPrice.toLocaleString()}</span>
-                  <span className="text-xs text-slate-400 line-through">₹{Math.floor(totalCalculatedPrice * 1.25).toLocaleString()}</span>
-                  <span className="text-xs font-bold text-emerald-400">20% Off</span>
+                  {personQuantity > 1 && (
+                    <span className="text-xs font-bold text-emerald-400">
+                      (₹{costBreakdown.perPersonPrice.toLocaleString()} / person)
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -6008,85 +6058,118 @@ function WorkstationSetup({
               <div>
                 <span className="text-slate-500 block text-[10px]">LEGS & UNDERSTRUCTURE</span>
                 <span className="font-semibold text-amber-300 truncate block">
-                  {metalPipeThickness} • {legStyle} {includeCncSheet ? '+ CNC' : ''}
+                  {metalPipeThickness} • {legStyle} {includeCncSheet ? '+ CNC' : ''} {!includeModesty ? '• No Front Modesty' : ''}
                 </span>
               </div>
               <div>
                 <span className="text-slate-500 block text-[10px]">SCREEN & WIRING</span>
                 <span className="font-semibold text-blue-300 truncate block">
-                  {frontScreen} ({screenHeight}) {wireRaceway ? `• ${racewaySwitches}` : ''}
+                  {frontScreen}{frontScreen !== 'No Screen' ? ` (${screenHeight})` : ''} {wireRaceway ? `• ${racewaySwitches}` : ''}
                 </span>
               </div>
             </div>
 
-            {/* Approximate Cost Breakdown Panel */}
+            {/* Cost Master Sheet Breakdown Panel */}
             <div className="mt-4 pt-3.5 border-t border-slate-800">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <span>📊 Approximate Cost Breakdown</span>
+                  <span>📊 Cost Master Sheet Breakdown</span>
                 </span>
-                <span className="text-[10px] text-slate-400">Itemized additions</span>
+                <span className="text-[10px] text-slate-400">Formula: (W×D)/90,000 • Waste 15% • Labor 20% • Profit 25%</span>
               </div>
-              
+
               <div className="space-y-1.5 text-xs">
                 <div className="flex items-center justify-between text-slate-300">
-                  <span>Base Workstation ({personQuantity}P • {width}×{depth} {workstationStructure === 'wall-facing' ? 'Wall-Facing' : 'Face-to-Face'})</span>
-                  <span className="font-bold text-white">₹{effectiveBasePrice.toLocaleString()}</span>
+                  <span>
+                    Board + Edge Banding ({costBreakdown.topAreaSqft.toFixed(2)} sq.ft @ ₹{costBreakdown.boardRatePerSqft}
+                    {costBreakdown.totalMicaCost > 0 ? ` + Mica ₹${costBreakdown.totalMicaCost.toLocaleString()}` : ''}
+                    {' '}+ {costBreakdown.edgeBandingRm.toFixed(1)} r.m. @ ₹{costBreakdown.edgeBandingRatePerRm})
+                  </span>
+                  <span className="font-bold text-white">₹{costBreakdown.boardAndEbCost.toLocaleString()}</span>
                 </div>
 
                 <div className="flex items-center justify-between text-slate-300">
-                  <span>Tabletop Substrate ({material})</span>
-                  <span className="font-bold text-white">{materialCost > 0 ? `+₹${materialCost.toLocaleString()}` : 'Included (₹0)'}</span>
+                  <span>Material Waste (15% of Board &amp; EB)</span>
+                  <span className="font-bold text-white">₹{costBreakdown.wasteCost.toLocaleString()}</span>
                 </div>
 
                 <div className="flex items-center justify-between text-slate-300">
-                  <span>Tabletop Thickness ({thickness})</span>
-                  <span className="font-bold text-white">{thicknessCost > 0 ? `+₹${thicknessCost.toLocaleString()}` : 'Standard (₹0)'}</span>
-                </div>
-
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>Laminate Finish</span>
+                  <span>
+                    Understructure Pipe, Coating &amp; Hardware ({metalPipeThickness} {legStyle} • {costBreakdown.pipeRftTotal.toFixed(1)} rft + Leg Sets + Fasteners)
+                  </span>
                   <span className="font-bold text-white">
-                    {isLaminateApplicable ? (totalLaminateCost > 0 ? `+₹${totalLaminateCost.toLocaleString()} (${laminateFront ? 'Front ' : ''}${laminateBack ? 'Back' : ''})` : 'Standard (₹0)') : 'N/A for PLPB'}
+                    ₹{(costBreakdown.hardwareAndLegsCost - costBreakdown.totalWiringCost).toLocaleString()}
                   </span>
                 </div>
 
                 <div className="flex items-center justify-between text-slate-300">
-                  <span>Understructure Pipe & Legs ({metalPipeThickness} • {legStyle})</span>
-                  <span className="font-bold text-white">{pipeCost + legStyleCost > 0 ? `+₹${(pipeCost + legStyleCost).toLocaleString()}` : 'Standard (₹0)'}</span>
-                </div>
-
-                {includeCncSheet && (
-                  <div className="flex items-center justify-between text-slate-300">
-                    <span>CNC Sheet (Understructure Modesty Panel)</span>
-                    <span className="font-bold text-amber-400">+₹{cncCost.toLocaleString()}</span>
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between text-slate-300">
-                  <div className="flex items-center gap-1">
-                    <span>Front Screen ({frontScreen} • {screenHeight})</span>
-                    {(frontScreen === 'Pin up board' || frontScreen === 'Pinna board') && (
-                      <span className="text-[10px] text-emerald-400 font-bold">(Approx +₹600 vs Acrylic)</span>
-                    )}
-                  </div>
-                  <span className="font-bold text-white">{screenCost + screenHeightCost > 0 ? `+₹${(screenCost + screenHeightCost).toLocaleString()} approx` : 'Standard (₹0)'}</span>
+                  <span>
+                    Wiring &amp; Electrical ({[wireManagement ? 'PVC Grommet' : '', wireRaceway ? `Metal Raceway + ${racewaySwitches}` : ''].filter(Boolean).join(' + ') || 'None'})
+                  </span>
+                  <span className="font-bold text-white">₹{costBreakdown.totalWiringCost.toLocaleString()}</span>
                 </div>
 
                 <div className="flex items-center justify-between text-slate-300">
-                  <span>Wiring & Electrical ({wireManagement ? 'Wire Mgmt' : ''}{wireRaceway ? ` + Raceway ${racewaySwitches}` : ''})</span>
-                  <span className="font-bold text-white">{totalElectricCost > 0 ? `+₹${totalElectricCost.toLocaleString()}` : 'None (₹0)'}</span>
+                  <span>
+                    Modesty &amp; CNC Sheet (
+                    {includeModesty ? `Front ${costBreakdown.frontModestyAreaSqft.toFixed(2)} sq.ft` : 'Front Removed'}
+                    {includeCncSheet ? ` + Side CNC ${costBreakdown.sideCncAreaSqft.toFixed(2)} sq.ft` : ''})
+                  </span>
+                  <span className={`font-bold ${costBreakdown.modestyTotalCost > 0 ? 'text-white' : 'text-slate-400'}`}>
+                    ₹{costBreakdown.modestyTotalCost.toLocaleString()}
+                  </span>
                 </div>
 
-                {totalStorageCost > 0 && (
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>
+                    Front Screen ({frontScreen}
+                    {costBreakdown.screenAreaSqft > 0
+                      ? ` • ${costBreakdown.screenAreaSqft.toFixed(2)} sq.ft @ ₹${costBreakdown.screenRatePerSqft} + ${costBreakdown.screenBracketsCount} brackets`
+                      : ''})
+                  </span>
+                  <span className="font-bold text-white">₹{costBreakdown.screenTotalCost.toLocaleString()}</span>
+                </div>
+
+                {costBreakdown.totalStorageCost > 0 && (
                   <div className="flex items-center justify-between text-slate-300">
-                    <span>Storage Units ({[pedestal3Drawer ? '3-Drawer Pedestal' : '', drawer ? 'Drawer' : '', condrawer ? 'Condrawer' : ''].filter(Boolean).join(', ')})</span>
-                    <span className="font-bold text-white">+₹{totalStorageCost.toLocaleString()}</span>
+                    <span>
+                      Storage Add-ons ({[pedestal3Drawer ? '3-Drawer Pedestal' : '', drawer ? 'Drawer' : '', condrawer ? 'Condrawer' : ''].filter(Boolean).join(', ')})
+                    </span>
+                    <span className="font-bold text-white">₹{costBreakdown.totalStorageCost.toLocaleString()}</span>
                   </div>
                 )}
+
+                {customBranding && (
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>Custom Branding</span>
+                    <span className="font-bold text-emerald-400">Selected</span>
+                  </div>
+                )}
+
+                <div className="pt-1.5 mt-1.5 border-t border-slate-800/80 space-y-1.5">
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>Labor &amp; Making (20%)</span>
+                    <span className="font-bold text-white">₹{costBreakdown.laborCost.toLocaleString()}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>Packing &amp; Tooling (₹100 + ₹100 × {personQuantity}P)</span>
+                    <span className="font-bold text-white">₹{costBreakdown.packAndToolCost.toLocaleString()}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-slate-200 font-semibold">
+                    <span>Subtotal (Direct Cost + Overheads)</span>
+                    <span>₹{costBreakdown.subtotal.toLocaleString()}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>Profit Margin (25% of Subtotal)</span>
+                    <span className="font-bold text-emerald-300">₹{costBreakdown.profitCost.toLocaleString()}</span>
+                  </div>
+                </div>
 
                 <div className="pt-2 mt-2 border-t border-slate-800 flex items-center justify-between font-extrabold text-white">
-                  <span className="text-amber-300">Total Approximate Workstation Cost:</span>
+                  <span className="text-amber-300">Total Workstation Price (Excl. GST):</span>
                   <span className="text-base text-amber-300">₹{totalCalculatedPrice.toLocaleString()}</span>
                 </div>
               </div>

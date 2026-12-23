@@ -6,6 +6,10 @@
   },
   "rewrites": [
     {
+      "source": "/c/img/:id/:file",
+      "destination": "/api/catalogue-cover?id=:id"
+    },
+    {
       "source": "/c/:id",
       "destination": "/api/catalogue-share?id=:id"
     },

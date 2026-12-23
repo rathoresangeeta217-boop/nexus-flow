@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { WorkstationSetupData, getTableTopHex, getScreenHex, getLegHex } from './WorkstationLiveRenderer';
+import { WorkstationLiveRenderer, WorkstationSetupData, getTableTopHex, getScreenHex, getLegHex } from './WorkstationLiveRenderer';
 import JSZip from 'jszip';
 import { 
   RotateCw, 
@@ -378,6 +378,8 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
   const [isUserInteracting, setIsUserInteracting] = useState<boolean>(false);
   const [showHotspots, setShowHotspots] = useState<boolean>(true);
   const [hasWebGLError, setHasWebGLError] = useState<boolean>(false);
+  const [webglErrorText, setWebglErrorText] = useState<string>('');
+  const [webglRetryNonce, setWebglRetryNonce] = useState<number>(0);
   const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>('light');
   const [snapshotSuccess, setSnapshotSuccess] = useState<boolean>(false);
@@ -822,9 +824,27 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
   const topColorHex = useMemo(() => getTableTopHex(setup?.tableTopColor), [setup?.tableTopColor]);
   const screenColorHex = useMemo(() => getScreenHex(setup?.screenColor), [setup?.screenColor]);
   const legColorHex = useMemo(() => getLegHex(setup?.legColor, setup?.legMaterial), [setup?.legColor, setup?.legMaterial]);
+  const setupSignature = useMemo(() => JSON.stringify(setup || {}), [setup]);
+
+  const disposeObject3D = useCallback((root: THREE.Object3D) => {
+    root.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (mesh.geometry) {
+        mesh.geometry.dispose();
+      }
+      if (mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m: any) => {
+          if (m?.map && typeof m.map.dispose === 'function') m.map.dispose();
+          if (typeof m?.dispose === 'function') m.dispose();
+        });
+      }
+    });
+  }, []);
 
   // Initialize Three.js scene
   useEffect(() => {
+    if (hasWebGLError) return;
     try {
       const container = mountRef.current;
       if (!container) return;
@@ -843,10 +863,25 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
       camera.position.set(2.4, 1.6, 2.6);
       cameraRef.current = camera;
 
-    // Renderer
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    // Renderer (progressive fallback for laptops/webviews where high-performance or MSAA is rejected)
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch {
+      renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        alpha: false,
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+    setWebglErrorText('');
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
@@ -854,6 +889,12 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
     renderer.domElement.style.touchAction = 'none';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglErrorText('WebGL context lost');
+      setHasWebGLError(true);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
@@ -890,8 +931,8 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
     const keyLight = new THREE.DirectionalLight(0xfff8ee, 1.6);
     keyLight.position.set(4.5, 5.5, 3.5);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
+    keyLight.shadow.mapSize.width = 512;
+    keyLight.shadow.mapSize.height = 512;
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
@@ -948,19 +989,9 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
     tableGroupRef.current = tableGroup;
 
     // Animation Loop
-    let lastAngleUpdate = 0;
-    const animate = (time: number) => {
+    const animate = () => {
       reqAnimRef.current = requestAnimationFrame(animate);
       controls.update();
-
-      // Update 360 degree compass angle for UI feedback (throttled to ~10fps)
-      if (time - lastAngleUpdate > 100) {
-        lastAngleUpdate = time;
-        const angleRad = controls.getAzimuthalAngle();
-        let deg = Math.round((angleRad * 180) / Math.PI);
-        if (deg < 0) deg += 360;
-        setCurrentAngleDeg(deg);
-      }
 
       // Update 3D interactive callout badges in screen space
       if (dynamicParamsRef.current.showHotspots && container && camera) {
@@ -1085,17 +1116,20 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
     return () => {
       if (reqAnimRef.current) cancelAnimationFrame(reqAnimRef.current);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
       controls.dispose();
+      disposeObject3D(scene);
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
     };
-  } catch (err) {
+  } catch (err: any) {
     console.warn("WebGL is unavailable or encountered an error:", err);
+    setWebglErrorText(err?.message || String(err || ''));
     setHasWebGLError(true);
   }
-}, []);
+}, [hasWebGLError, webglRetryNonce]);
 
   // Update autoRotate flag when state changes
   useEffect(() => {
@@ -1109,11 +1143,11 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
     const tableGroup = tableGroupRef.current;
     if (!tableGroup) return;
 
-    // Clear previous mesh objects
+    // Clear and properly dispose all nested mesh geometries, materials, and textures
     while (tableGroup.children.length > 0) {
       const obj = tableGroup.children[0];
       tableGroup.remove(obj);
-      if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+      disposeObject3D(obj);
     }
 
     // Dynamically scale turntable & camera framing when workstation footprint changes
@@ -1494,55 +1528,85 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
           });
 
         } else if (isAngular) {
-          // A-frame angular flared legs on perimeter (flaring in Z depth and X width)
-          const angleZ = 0.12; // Forward/backward slant
-          const angleX = 0.04; // Slight outward width flare
+          // True A-frame angular legs: NARROW at the top, WIDER at the bottom
+          const angleZ = 0.14; // Forward/backward A-frame splay (~8 deg)
+          const angleX = 0.04; // Subtle outward width flare
+          const slantedLegHeight = legHeight / (Math.cos(angleZ) * Math.cos(angleX));
+          const halfSplayZ = (slantedLegHeight / 2) * Math.sin(angleZ);
+          const halfSplayX = (slantedLegHeight / 2) * Math.sin(angleX);
+          const legCenterInsetZ = 0.015;
 
           cornerPositions.forEach(pos => {
-            const legGeo = new THREE.BoxGeometry(legSizeM, legHeight, legSizeM);
+            const legGeo = new THREE.BoxGeometry(legSizeM, slantedLegHeight, legSizeM);
             const legMesh = new THREE.Mesh(legGeo, legMat);
             const dirX = pos.isLeft ? -1 : 1;
             const dirZ = pos.isRear ? -1 : 1;
-            
+
+            // Right-hand rule: +dirX*angleX splays bottom outward in X; -dirZ*angleZ splays bottom outward in Z
             legMesh.rotation.z = dirX * angleX;
-            legMesh.rotation.x = dirZ * angleZ;
-            legMesh.position.set(
-              pos.x + dirX * 0.01,
-              legY,
-              pos.z + dirZ * 0.02
-            );
+            legMesh.rotation.x = -dirZ * angleZ;
+
+            const centerX = pos.x;
+            const centerZ = pos.z - dirZ * legCenterInsetZ;
+            legMesh.position.set(centerX, legY, centerZ);
             legMesh.castShadow = true;
             deskParent.add(legMesh);
 
+            // Rubber leveling glide positioned directly beneath the flared bottom of each slanted leg
             const glideGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.008, 16);
             const glideMesh = new THREE.Mesh(glideGeo, glideMat);
             glideMesh.position.set(
-              pos.x + dirX * (0.01 + legHeight * Math.tan(angleX) * 0.5),
+              centerX + dirX * halfSplayX,
               0.004,
-              pos.z + dirZ * (0.02 + legHeight * Math.tan(angleZ) * 0.5)
+              centerZ + dirZ * halfSplayZ
             );
             deskParent.add(glideMesh);
           });
 
-          // Left & Right Side Metal Gable / CNC Panels (spanning between slanted posts)
-          const sideGableGeo = new THREE.BoxGeometry(0.005, legHeight * 0.55, depthM - legInset * 2.2);
+          // Top horizontal A-frame crossbars & matching trapezoidal side gables (narrow at top, wider at bottom)
+          const legBaseHalfZ = Math.max(0.08, halfD - legInset - legCenterInsetZ);
+          const topHalfZ = Math.max(0.06, legBaseHalfZ - halfSplayZ);
+          const gableH = legHeight * 0.55;
+          const gableTopY = heightM - thicknessM - 0.015;
+          const gableBotY = gableTopY - gableH;
+          const gableTopHalfZ = Math.max(0.05, topHalfZ);
+          const gableBotHalfZ = gableTopHalfZ + gableH * Math.tan(angleZ);
+
+          const topRailGeo = new THREE.BoxGeometry(legSizeM * 0.9, legSizeM * 0.85, topHalfZ * 2 + legSizeM * 0.6);
+          const gableShape = new THREE.Shape();
+          gableShape.moveTo(-gableTopHalfZ, gableTopY);
+          gableShape.lineTo(gableTopHalfZ, gableTopY);
+          gableShape.lineTo(gableBotHalfZ, gableBotY);
+          gableShape.lineTo(-gableBotHalfZ, gableBotY);
+          gableShape.closePath();
+
+          const sideGableGeo = new THREE.ExtrudeGeometry(gableShape, {
+            depth: 0.006,
+            bevelEnabled: false
+          });
+          sideGableGeo.translate(0, 0, -0.003);
+          sideGableGeo.rotateY(Math.PI / 2);
+
           const sideGableMat = hasCncSheet
-            ? createCncMaterial(legColorHex.main, Math.max(1, Math.round((depthM - legInset * 2.2) / 0.45)), 1)
+            ? createCncMaterial(legColorHex.main, Math.max(1, Math.round((depthM - legInset * 2) / 0.45)), 1)
             : new THREE.MeshStandardMaterial({
                 color: legColorObj,
                 roughness: 0.4,
                 metalness: 0.3
               });
-          
-          const leftGable = new THREE.Mesh(sideGableGeo, sideGableMat);
-          leftGable.position.set(-halfW + legInset, heightM - thicknessM - (legHeight * 0.55) / 2 - 0.02, 0);
-          leftGable.castShadow = true;
-          deskParent.add(leftGable);
 
-          const rightGable = new THREE.Mesh(sideGableGeo, sideGableMat);
-          rightGable.position.set(halfW - legInset, heightM - thicknessM - (legHeight * 0.55) / 2 - 0.02, 0);
-          rightGable.castShadow = true;
-          deskParent.add(rightGable);
+          [-1, 1].forEach((sideDir) => {
+            const sideX = sideDir * (halfW - legInset);
+            const topRail = new THREE.Mesh(topRailGeo, legMat);
+            topRail.position.set(sideX - sideDir * halfSplayX, heightM - thicknessM - legSizeM * 0.45, 0);
+            topRail.castShadow = true;
+            deskParent.add(topRail);
+
+            const gableMesh = new THREE.Mesh(sideGableGeo, sideGableMat);
+            gableMesh.position.set(sideX - sideDir * (halfSplayX * 0.45), 0, 0);
+            gableMesh.castShadow = true;
+            deskParent.add(gableMesh);
+          });
 
           // Intermediate Middle Support Legs (Recessed inside)
           intermediateXPositions.forEach((xPos) => {
@@ -1937,8 +2001,8 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
         }
       }
 
-      // 4b. CNC SHEET (Optional decorative laser-cut sheet placed cleanly in each bay between legs)
-      if (hasCncSheet && !isCluster) {
+      // 4b. CNC SHEET FRONT MODESTY (Only shown when Front Modesty is enabled AND CNC Sheet is checked)
+      if (hasModesty && hasCncSheet && !isCluster) {
         const cncH = 0.36;
         const cncY = heightM - thicknessM - cncH / 2 - 0.03;
         const cncZ = -halfD + legInset + 0.015;
@@ -2570,52 +2634,90 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
         });
 
       } else if (isAngular) {
-        // --- 2. UNIFIED JOINT ANGULAR A-FRAME LEGS ---
-        const angleZ = 0.12;
+        // --- 2. UNIFIED JOINT ANGULAR A-FRAME LEGS (NARROW AT TOP, WIDER AT BOTTOM) ---
+        const angleZ = 0.14;
         const angleX = 0.04;
+        const slantedLegHeight = legHeight / (Math.cos(angleZ) * Math.cos(angleX));
+        const halfSplayZ = (slantedLegHeight / 2) * Math.sin(angleZ);
+        const halfSplayX = (slantedLegHeight / 2) * Math.sin(angleX);
+        const legCenterInsetZ = 0.015;
+
+        const frontCenterZ = outerFrontZ - legCenterInsetZ;
+        const rearCenterZ = outerRearZ + legCenterInsetZ;
+        const podTopFrontZ = Math.max(0.06, frontCenterZ - halfSplayZ);
+        const podTopRearZ = Math.min(-0.06, rearCenterZ + halfSplayZ);
+        const gableH = legHeight * 0.55;
+        const gableTopY = heightM - thicknessM - 0.015;
+        const gableBotY = gableTopY - gableH;
+        const gableBotFrontZ = podTopFrontZ + gableH * Math.tan(angleZ);
+        const gableBotRearZ = podTopRearZ - gableH * Math.tan(angleZ);
+
+        const topRailGeo = new THREE.BoxGeometry(
+          legSizeM * 0.9,
+          legSizeM * 0.85,
+          (podTopFrontZ - podTopRearZ) + legSizeM * 0.6
+        );
+        const gableShape = new THREE.Shape();
+        gableShape.moveTo(podTopRearZ, gableTopY);
+        gableShape.lineTo(podTopFrontZ, gableTopY);
+        gableShape.lineTo(gableBotFrontZ, gableBotY);
+        gableShape.lineTo(gableBotRearZ, gableBotY);
+        gableShape.closePath();
+
+        const sideGableGeo = new THREE.ExtrudeGeometry(gableShape, {
+          depth: 0.006,
+          bevelEnabled: false
+        });
+        sideGableGeo.translate(0, 0, -0.003);
+        sideGableGeo.rotateY(Math.PI / 2);
+
+        const sideGableMat = hasCncSheet
+          ? createCncMaterial(legColorHex.main, Math.max(1, Math.round(fullPodSpanZ / 0.55)), 1)
+          : new THREE.MeshStandardMaterial({
+              color: legColorObj,
+              roughness: 0.4,
+              metalness: 0.3
+            });
 
         outerXPositions.forEach((xPos, idx) => {
           const isLeft = idx === 0;
           const dirX = isLeft ? -1 : 1;
-          const legGeo = new THREE.BoxGeometry(legSizeM, legHeight, legSizeM);
+          const legGeo = new THREE.BoxGeometry(legSizeM, slantedLegHeight, legSizeM);
 
-          // Front Flared Leg
+          // Front Flared A-Frame Leg (top inward, bottom outward toward +Z)
           const frontMesh = new THREE.Mesh(legGeo, legMat);
           frontMesh.rotation.z = dirX * angleX;
-          frontMesh.rotation.x = angleZ;
-          frontMesh.position.set(xPos + dirX * 0.01, legY, outerFrontZ + 0.02);
+          frontMesh.rotation.x = -angleZ;
+          frontMesh.position.set(xPos, legY, frontCenterZ);
           frontMesh.castShadow = true;
           podGroup.add(frontMesh);
 
-          // Rear Flared Leg
+          // Rear Flared A-Frame Leg (top inward, bottom outward toward -Z)
           const rearMesh = new THREE.Mesh(legGeo, legMat);
           rearMesh.rotation.z = dirX * angleX;
-          rearMesh.rotation.x = -angleZ;
-          rearMesh.position.set(xPos + dirX * 0.01, legY, outerRearZ - 0.02);
+          rearMesh.rotation.x = angleZ;
+          rearMesh.position.set(xPos, legY, rearCenterZ);
           rearMesh.castShadow = true;
           podGroup.add(rearMesh);
 
-          // Full-span side gable / CNC sheet between slanted posts
-          const sideGableGeo = new THREE.BoxGeometry(0.005, legHeight * 0.55, fullPodSpanZ);
-          const sideGableMat = hasCncSheet
-            ? createCncMaterial(legColorHex.main, Math.max(1, Math.round(fullPodSpanZ / 0.55)), 1)
-            : new THREE.MeshStandardMaterial({
-                color: legColorObj,
-                roughness: 0.4,
-                metalness: 0.3
-              });
+          // Top A-frame crossbar & matching trapezoidal side gable
+          const topRail = new THREE.Mesh(topRailGeo, legMat);
+          topRail.position.set(xPos - dirX * halfSplayX, heightM - thicknessM - legSizeM * 0.45, 0);
+          topRail.castShadow = true;
+          podGroup.add(topRail);
+
           const sideGable = new THREE.Mesh(sideGableGeo, sideGableMat);
-          sideGable.position.set(xPos, heightM - thicknessM - (legHeight * 0.55) / 2 - 0.02, 0);
+          sideGable.position.set(xPos - dirX * (halfSplayX * 0.45), 0, 0);
           sideGable.castShadow = true;
           podGroup.add(sideGable);
 
-          // Glides
+          // Glides directly beneath flared bottoms
           const glideGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.008, 16);
           const g1 = new THREE.Mesh(glideGeo, glideMat);
-          g1.position.set(xPos + dirX * (0.01 + legHeight * Math.tan(angleX) * 0.5), 0.004, outerFrontZ + (0.02 + legHeight * Math.tan(angleZ) * 0.5));
+          g1.position.set(xPos + dirX * halfSplayX, 0.004, frontCenterZ + halfSplayZ);
           podGroup.add(g1);
           const g3 = new THREE.Mesh(glideGeo, glideMat);
-          g3.position.set(xPos + dirX * (0.01 + legHeight * Math.tan(angleX) * 0.5), 0.004, outerRearZ - (0.02 + legHeight * Math.tan(angleZ) * 0.5));
+          g3.position.set(xPos + dirX * halfSplayX, 0.004, rearCenterZ - halfSplayZ);
           podGroup.add(g3);
         });
 
@@ -2723,8 +2825,8 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
         spineRail.position.set(0, railY, 0);
         podGroup.add(spineRail);
 
-        // Unified Single Center Longitudinal Panel along Spine at z = 0
-        if (hasCncSheet) {
+        // Unified Single Center Longitudinal Modesty Panel along Spine at z = 0 (only when Front Modesty is enabled)
+        if (hasModesty && hasCncSheet) {
           const spineCncW = railLengthX - legSizeM - 0.02;
           const spineCncH = 0.34;
           const spineCncY = heightM - thicknessM - spineCncH / 2 - 0.03;
@@ -2803,8 +2905,10 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
     legSizeM, 
     topColorHex, 
     screenColorHex, 
-    legColorHex, 
-    setup
+    legColorHex,
+    setupSignature,
+    disposeObject3D,
+    webglRetryNonce
   ]);
 
   // Camera presets
@@ -2873,21 +2977,26 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
 
   if (hasWebGLError) {
     return (
-      <div className={`w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 rounded-xl ${className}`}>
-        <div className="w-12 h-12 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center mb-3">
-          <Layers className="w-6 h-6" />
+      <div className={`relative w-full h-full flex flex-col items-center justify-center p-4 bg-slate-50 rounded-xl overflow-hidden ${className}`}>
+        <div className="w-full h-full max-h-[420px] flex items-center justify-center">
+          <WorkstationLiveRenderer setup={setup || undefined} />
         </div>
-        <h3 className="font-bold text-slate-800 text-sm mb-1">Workstation Configured</h3>
-        <p className="text-xs text-slate-500 mb-4">WebGL 3D preview is initializing or unsupported on this display.</p>
-        <div className="flex flex-wrap gap-2 justify-center max-w-sm">
-          <span className="bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs px-2.5 py-1 rounded-lg font-bold">
-            {setup?.frontScreen || 'Acrylic sheet'}
-          </span>
-          <span className="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-2.5 py-1 rounded-lg font-bold">
-            {setup?.material ? `${setup.material} Board` : 'PLPB Board'} {setup?.thickness || '25 mm'}
-          </span>
-          <span className="bg-slate-100 border border-slate-200 text-slate-700 text-xs px-2.5 py-1 rounded-lg font-bold">
-            Legs: {setup?.legSize || '40 x 40'} ({setup?.legColor || 'Black'})
+        <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setWebglErrorText('');
+              setHasWebGLError(false);
+              setWebglRetryNonce((n) => n + 1);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer shadow-sm"
+            title={webglErrorText || 'Retry interactive 3D WebGL view'}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry 3D View</span>
+          </button>
+          <span className="text-[11px] font-medium text-slate-600 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1 shadow-xs">
+            2D Preview active (WebGL paused in this tab)
           </span>
         </div>
       </div>
@@ -2988,136 +3097,20 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
         </div>
       </div>
 
-      {/* Dynamic Top Floating Header Bar */}
-      <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between pointer-events-auto gap-2">
-        {/* Left Specifications Summary Pill */}
-        <div className="flex items-center gap-2 pointer-events-none">
-          <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shadow-sm backdrop-blur-md border ${
-            isFullScreen ? 'bg-slate-900/90 border-slate-700 text-slate-100' : 'bg-white/95 border-slate-200 text-slate-800'
-          }`}>
-            <span className="w-2.5 h-2.5 rounded-full bg-indigo-500 shrink-0 shadow-xs" />
-            <span className="font-bold">{setup?.dimensions || '1200 x 600 mm'}</span>
-            <span className="text-slate-400">•</span>
-            <span className="font-medium">
-              {setup?.personQuantity && setup.personQuantity > 1
-                ? `${setup.personQuantity}-Seater ${effectiveLayoutType === 'linear' ? 'Wall-Facing Row' : 'Face-to-Face Pod'}`
-                : effectiveLayoutType === 'linear' ? 'Single Wall-Facing Desk' : 'Single Desk'}
-            </span>
-            <span className="text-slate-400">•</span>
-            <span className="text-slate-500 font-medium">Height 750 mm</span>
-          </span>
-        </div>
-
-        {/* Right Controls: Infographic, Compass, Theme, Snapshot, and Large View Toggle */}
-        <div className="flex items-center gap-2">
-          {/* 2D Technical Infographic Specs Sheet Button */}
-          <button
-            type="button"
-            onClick={handleOpenInfographic}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer ${
-              isFullScreen
-                ? 'bg-amber-600 hover:bg-amber-700 text-white border border-amber-500/40'
-                : 'bg-linear-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white ring-2 ring-amber-500/20'
-            } hover:scale-105 active:scale-95`}
-            title="Open 2D Technical Line Drawing Infographic with All Sizes & Specs"
-          >
-            <FileText className="w-3.5 h-3.5 text-amber-100" />
-            <span>2D CAD & A4 PDF</span>
-          </button>
-
-          {/* 1-Click Download All Angles (ZIP archive with 8 angles + Contact Sheet) */}
-          <button
-            type="button"
-            onClick={handleDownloadAllAngles}
-            disabled={isDownloadingAllAngles}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer ${
-              downloadAllSuccess
-                ? 'bg-emerald-600 text-white'
-                : isDownloadingAllAngles
-                  ? 'bg-indigo-700 text-white opacity-90 cursor-wait'
-                  : 'bg-linear-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white ring-2 ring-indigo-500/20 hover:scale-105 active:scale-95'
-            }`}
-            title="Download All 8 Angle Images + Contact Sheet in 1 Click (ZIP)"
-          >
-            {isDownloadingAllAngles ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Capturing...</span>
-              </>
-            ) : downloadAllSuccess ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Downloaded!</span>
-              </>
-            ) : (
-              <>
-                <FolderArchive className="w-3.5 h-3.5 text-indigo-200" />
-                <span>Download All Angles</span>
-              </>
-            )}
-          </button>
-
-          {/* Single Snapshot Picture Button */}
-          <button
-            type="button"
-            onClick={handleTakeSnapshot}
-            disabled={isDownloadingAllAngles}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-sm cursor-pointer hover:scale-105 active:scale-95 ${
-              snapshotSuccess
-                ? 'bg-emerald-600 text-white shadow-emerald-500/30'
-                : isFullScreen
-                  ? 'bg-emerald-600/90 text-white hover:bg-emerald-600 border border-emerald-500/50'
-                  : 'bg-emerald-600 text-white hover:bg-emerald-700 border border-emerald-600'
-            }`}
-            title="Download Instant High-Resolution Picture (PNG)"
-          >
-            {snapshotSuccess ? <Check className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5 text-white" />}
-            <span>{snapshotSuccess ? '📸 Picture Saved!' : '📸 Make Picture'}</span>
-          </button>
-
-          {/* Theme switcher in Fullscreen */}
-          {isFullScreen && (
-            <button
-              type="button"
-              onClick={() => setThemeMode(prev => prev === 'dark' ? 'light' : 'dark')}
-              className="p-1.5 rounded-xl bg-slate-800/90 text-slate-200 hover:bg-slate-700 border border-slate-700 shadow-sm transition-colors cursor-pointer"
-              title={`Switch to ${themeMode === 'dark' ? 'Light Showroom' : 'Dark Studio'} Theme`}
-            >
-              {themeMode === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-300" />}
-            </button>
-          )}
-
-          {/* 360 Degree Live Compass Indicator */}
-          <div className="flex items-center gap-1.5 bg-slate-900/90 text-white backdrop-blur-xs px-2.5 py-1.5 rounded-xl text-xs font-bold shadow-md">
-            <Compass className="w-3.5 h-3.5 text-indigo-400 animate-spin" style={{ animationDuration: isAutoRotating ? '8s' : '0s' }} />
-            <span className="font-mono text-[11px]">{currentAngleDeg}°</span>
-          </div>
-
-          {/* Large View / Fullscreen Toggle Button */}
+      {/* Fullscreen Exit Control (only visible when expanded) */}
+      {isFullScreen && (
+        <div className="absolute top-3 right-3 z-20 flex items-center gap-2 pointer-events-auto">
           <button
             type="button"
             onClick={toggleFullScreen}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer hover:scale-105 active:scale-95 ${
-              isFullScreen
-                ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                : 'bg-indigo-600 hover:bg-indigo-700 text-white ring-2 ring-indigo-500/20'
-            }`}
-            title={isFullScreen ? 'Exit Large View (Esc)' : 'Open Large View Fullscreen 3D'}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white transition-all shadow-md cursor-pointer"
+            title="Exit Fullscreen (Esc)"
           >
-            {isFullScreen ? (
-              <>
-                <Minimize2 className="w-3.5 h-3.5" />
-                <span>Exit Fullscreen</span>
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-3.5 h-3.5" />
-                <span>Large View 3D</span>
-              </>
-            )}
+            <Minimize2 className="w-3.5 h-3.5" />
+            <span>Exit Fullscreen</span>
           </button>
         </div>
-      </div>
+      )}
 
       {/* Interactive Controls Toolbar (Bottom) */}
       <div className="absolute bottom-4 inset-x-4 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-auto">

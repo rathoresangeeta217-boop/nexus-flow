@@ -2,9 +2,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-const DATA_URL_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,/i;
-const LINK_PREVIEW_BOT_RE =
-  /whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|slackbot|linkedinbot|discordbot|pinterest|applebot|googlebot|bingbot|meta-externalagent|preview|unfurl|embedly|crawler|spider|bot/i;
+const DATA_URL_IMAGE_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function getImageDimensions(buf: Buffer, mime: string): { width: number; height: number } | null {
+  try {
+    if (mime === 'image/png' && buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    if (mime === 'image/jpeg' && buf.length >= 16 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) break;
+        const marker = buf[i + 1];
+        if (marker === 0xd9 || marker === 0xda) break;
+        const len = buf.readUInt16BE(i + 2);
+        if (
+          marker === 0xc0 ||
+          marker === 0xc1 ||
+          marker === 0xc2 ||
+          marker === 0xc3
+        ) {
+          return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+        }
+        if (len < 2) break;
+        i += 2 + len;
+      }
+    }
+  } catch {}
+  return null;
+}
 
 function getFirestoreBaseUrl(): string {
   let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
@@ -121,35 +147,49 @@ export default async function handler(req: any, res: any) {
       ? `https://drive.google.com/uc?export=download&id=${driveFileId}`
       : normalizedDrive;
 
-    const mimeMatch = coverData.match(DATA_URL_MIME_RE);
-    const hasCover = Boolean(mimeMatch);
-    const imageMime = mimeMatch
-      ? mimeMatch[1].toLowerCase() === 'image/jpg'
+    const imgMatch = coverData.match(DATA_URL_IMAGE_RE);
+    const hasCover = Boolean(imgMatch);
+    const imageMime = imgMatch
+      ? imgMatch[1].toLowerCase() === 'image/jpg'
         ? 'image/jpeg'
-        : mimeMatch[1].toLowerCase()
+        : imgMatch[1].toLowerCase()
       : 'image/png';
+    const imageExt =
+      imageMime === 'image/png'
+        ? 'png'
+        : imageMime === 'image/webp'
+        ? 'webp'
+        : imageMime === 'image/gif'
+        ? 'gif'
+        : 'jpg';
+    const decodedDims = imgMatch
+      ? getImageDimensions(Buffer.from(imgMatch[2].slice(0, 65536).replace(/\s+/g, ''), 'base64'), imageMime)
+      : null;
+    const imgWidth = decodedDims?.width || 480;
+    const imgHeight = decodedDims?.height || 640;
 
+    // Clean extension-bearing URL (no query string) for maximum WhatsApp Mobile + Desktop compatibility
     const coverImageUrl = hasCover
-      ? `${origin}/api/catalogue-cover?id=${encodeURIComponent(rawId)}`
+      ? `${origin}/c/img/${encodeURIComponent(rawId)}/cover.${imageExt}`
       : `${origin}/logo.png`;
     const sharePageUrl = `${origin}/c/${encodeURIComponent(rawId)}`;
     const primaryHref = driveViewUrl || `${origin}/catalogues`;
     const downloadHref = driveDownloadUrl || `${origin}/catalogues`;
 
-    // Human visitors clicking the WhatsApp card go straight to Google Drive (no intermediate page).
-    // WhatsApp & other link-preview crawlers receive the Open Graph HTML with the cover image + title.
-    const ua = String(req.headers?.['user-agent'] || '');
+    // Always serve 200 OK with Open Graph tags (no server-side 302 redirect!).
+    // WhatsApp Web / Desktop & some mobile clients fetch link previews with a standard browser User-Agent
+    // and never execute JavaScript, so serving 200 OK guarantees they always read og:title + og:image,
+    // while human visitors opening the link in a browser are immediately redirected via JS to Google Drive.
     const forcePreview = req.query?.preview === '1';
-    const isPreviewBot = LINK_PREVIEW_BOT_RE.test(ua);
-    if (!isPreviewBot && !forcePreview && req.method === 'GET') {
-      res.setHeader('Cache-Control', 'no-store');
-      return res.redirect(302, primaryHref);
-    }
 
     const ogTitle = title;
     const ogDescription = description
       ? `${category} · ${description}`
       : `${category} · SRK Modular Furniture Co. — Tap to view or download the catalogue.`;
+
+    const redirectScript = forcePreview
+      ? ''
+      : `<script>window.location.replace(${JSON.stringify(primaryHref)});</script>`;
 
     const html = `<!doctype html>
 <html lang="en" prefix="og: https://ogp.me/ns#">
@@ -165,8 +205,8 @@ export default async function handler(req: any, res: any) {
   <meta property="og:image" content="${escapeHtml(coverImageUrl)}" />
   <meta property="og:image:secure_url" content="${escapeHtml(coverImageUrl)}" />
   <meta property="og:image:type" content="${escapeHtml(imageMime)}" />
-  <meta property="og:image:width" content="640" />
-  <meta property="og:image:height" content="853" />
+  <meta property="og:image:width" content="${imgWidth}" />
+  <meta property="og:image:height" content="${imgHeight}" />
   <meta property="og:image:alt" content="${escapeHtml(title)}" />
   <meta property="og:url" content="${escapeHtml(sharePageUrl)}" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -174,7 +214,7 @@ export default async function handler(req: any, res: any) {
   <meta name="twitter:description" content="${escapeHtml(ogDescription)}" />
   <meta name="twitter:image" content="${escapeHtml(coverImageUrl)}" />
   <link rel="icon" type="image/png" href="${escapeHtml(origin)}/logo.png" />
-  <script>window.location.replace(${JSON.stringify(primaryHref)});</script>
+  ${redirectScript}
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -291,8 +331,9 @@ export default async function handler(req: any, res: any) {
 </html>`;
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Vary', 'User-Agent');
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=86400');
+    res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=86400');
     return req.method === 'HEAD' ? res.status(200).end() : res.status(200).send(html);
   } catch (error) {
     console.error('[api/catalogue-share] Error:', error);
