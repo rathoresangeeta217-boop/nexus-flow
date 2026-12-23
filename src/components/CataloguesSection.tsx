@@ -72,10 +72,13 @@ function WhatsAppIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
 function buildCatalogueShareText(cat: CatalogueItem): string {
   const driveViewUrl = cat.driveUrl ? getCatalogueDriveViewUrl(cat.driveUrl) : '';
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const shareCardUrl =
-    origin && cat.docId
+  const targetUrl =
+    driveViewUrl ||
+    (origin && cat.docId
       ? `${origin}/api/catalogue-share?id=${encodeURIComponent(cat.docId)}`
-      : driveViewUrl || (origin ? `${origin}/catalogues` : '');
+      : origin
+      ? `${origin}/catalogues`
+      : '');
   const categoryLine =
     cat.category && cat.category !== 'General'
       ? `${cat.category} · SRK Modular Furniture Co.`
@@ -85,8 +88,8 @@ function buildCatalogueShareText(cat: CatalogueItem): string {
     `*${cat.title}*`,
     categoryLine,
     '',
-    `View & Download Catalogue:`,
-    shareCardUrl,
+    'View & Download Catalogue:',
+    targetUrl,
   ];
   return lines.join('\n');
 }
