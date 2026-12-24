@@ -1,5 +1,9 @@
 import {
+  collection,
   getDoc,
+  limit,
+  onSnapshot,
+  query,
   setDoc,
   deleteDoc,
   doc
@@ -387,6 +391,10 @@ let syncTimer: ReturnType<typeof setInterval> | null = null;
 let inflightSync: Promise<void> | null = null;
 let apiServerUnavailable = false;
 let firestoreQuotaCooldownUntil = 0;
+let footfallFirestoreUnsub: (() => void) | null = null;
+let footfallVisitsFirestoreUnsub: (() => void) | null = null;
+let footfallSyncedFromFirestore = false;
+let footfallVisitsSyncedFromFirestore = false;
 
 function isFirestoreInCooldown(): boolean {
   return Date.now() < firestoreQuotaCooldownUntil;
@@ -415,11 +423,154 @@ function mirrorDocToFirestore(collectionName: string, docId: string, data: Recor
   });
 }
 
+async function mirrorDocToFirestoreAsync(
+  collectionName: string,
+  docId: string,
+  data: Record<string, any>
+): Promise<void> {
+  if (!docId || isFirestoreInCooldown()) return;
+  const payload = sanitizePayload({ ...data });
+  if (typeof payload.imageData === 'string' && payload.imageData.length > 200000) {
+    payload.imageData = '';
+  }
+  try {
+    await setDoc(doc(db, collectionName, docId), payload, { merge: true });
+  } catch (err) {
+    handleFirestoreSyncError(err);
+  }
+}
+
 function deleteDocFromFirestore(collectionName: string, docId: string) {
   if (!docId || isFirestoreInCooldown()) return;
   void deleteDoc(doc(db, collectionName, docId)).catch((err) => {
     handleFirestoreSyncError(err);
   });
+}
+
+async function deleteDocFromFirestoreAsync(collectionName: string, docId: string): Promise<void> {
+  if (!docId || isFirestoreInCooldown()) return;
+  try {
+    await deleteDoc(doc(db, collectionName, docId));
+  } catch (err) {
+    handleFirestoreSyncError(err);
+  }
+}
+
+function sortFootfallEntries(entries: ShowroomFootfallEntry[]): ShowroomFootfallEntry[] {
+  return entries
+    .slice()
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+function sortFootfallVisits(visits: ShowroomFootfallVisit[]): ShowroomFootfallVisit[] {
+  return visits.slice().sort((a, b) => {
+    const cmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (cmp !== 0) return cmp;
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+}
+
+function ensureFootfallFirestoreSync(): void {
+  if (typeof window === 'undefined' || footfallFirestoreUnsub || isFirestoreInCooldown()) return;
+  try {
+    const q = query(collection(db, 'showroom_footfall'), limit(400));
+    footfallFirestoreUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (snapshot.empty && snapshot.metadata.fromCache) return;
+        const docs: ShowroomFootfallEntry[] = snapshot.docs.map((d) => {
+          const raw = (d.data() || {}) as Record<string, any>;
+          return {
+            id: String(raw.id || d.id),
+            docId: d.id,
+            date: String(raw.date || '').slice(0, 10),
+            walkIns: Math.max(0, Number(raw.walkIns) || 0),
+            enquiries: Math.max(0, Number(raw.enquiries) || 0),
+            conversions: Math.max(0, Number(raw.conversions) || 0),
+            notes: typeof raw.notes === 'string' ? raw.notes : '',
+            updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy : '',
+            createdAt: raw.createdAt || '',
+            updatedAt: raw.updatedAt || ''
+          };
+        });
+        footfallSyncedFromFirestore = true;
+        storeState.footfall = sortFootfallEntries(docs);
+        writeLocalCache(storeState);
+        notifyChannel('footfall');
+      },
+      (err) => {
+        handleFirestoreSyncError(err);
+        if (footfallFirestoreUnsub) {
+          footfallFirestoreUnsub();
+          footfallFirestoreUnsub = null;
+        }
+      }
+    );
+  } catch (err) {
+    handleFirestoreSyncError(err);
+  }
+}
+
+function stopFootfallFirestoreSyncIfIdle(): void {
+  if (listeners.footfall.size === 0 && footfallFirestoreUnsub) {
+    footfallFirestoreUnsub();
+    footfallFirestoreUnsub = null;
+  }
+}
+
+function ensureFootfallVisitsFirestoreSync(): void {
+  if (typeof window === 'undefined' || footfallVisitsFirestoreUnsub || isFirestoreInCooldown()) return;
+  try {
+    const q = query(collection(db, 'showroom_footfall_visits'), limit(1000));
+    footfallVisitsFirestoreUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (snapshot.empty && snapshot.metadata.fromCache) return;
+        const docs: ShowroomFootfallVisit[] = snapshot.docs.map((d) => {
+          const raw = (d.data() || {}) as Record<string, any>;
+          return {
+            id: String(raw.id || d.id),
+            docId: d.id,
+            date: String(raw.date || '').slice(0, 10),
+            visitTime: typeof raw.visitTime === 'string' ? raw.visitTime : '',
+            customerName: String(raw.customerName || 'Walk-in Customer'),
+            customerPhone: typeof raw.customerPhone === 'string' ? raw.customerPhone : '',
+            customerCompany: typeof raw.customerCompany === 'string' ? raw.customerCompany : '',
+            visitorCount: Math.max(1, Number(raw.visitorCount) || 1),
+            interestedCategory:
+              typeof raw.interestedCategory === 'string' && raw.interestedCategory.trim()
+                ? raw.interestedCategory
+                : 'General Visit',
+            outcome: (raw.outcome || 'walk_in') as FootfallVisitOutcome,
+            attendedBy: typeof raw.attendedBy === 'string' ? raw.attendedBy : '',
+            notes: typeof raw.notes === 'string' ? raw.notes : '',
+            createdAt: raw.createdAt || '',
+            updatedAt: raw.updatedAt || ''
+          };
+        });
+        footfallVisitsSyncedFromFirestore = true;
+        storeState.footfallVisits = sortFootfallVisits(docs);
+        writeLocalCache(storeState);
+        notifyChannel('footfallVisits');
+      },
+      (err) => {
+        handleFirestoreSyncError(err);
+        if (footfallVisitsFirestoreUnsub) {
+          footfallVisitsFirestoreUnsub();
+          footfallVisitsFirestoreUnsub = null;
+        }
+      }
+    );
+  } catch (err) {
+    handleFirestoreSyncError(err);
+  }
+}
+
+function stopFootfallVisitsFirestoreSyncIfIdle(): void {
+  if (listeners.footfallVisits.size === 0 && footfallVisitsFirestoreUnsub) {
+    footfallVisitsFirestoreUnsub();
+    footfallVisitsFirestoreUnsub = null;
+  }
 }
 
 function notifyAll() {
@@ -485,15 +636,22 @@ async function showroomApiFetch<T>(
     ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {})
   });
   if (!res.ok) {
-    if (res.status === 404 || res.status === 405) {
-      apiServerUnavailable = true;
-    }
     let msg = `Showroom API error (${res.status})`;
+    let hasJsonApiError = false;
     try {
       const data = await res.json();
-      if (data?.error) msg = data.error;
+      if (data?.error) {
+        msg = data.error;
+        hasJsonApiError = true;
+      }
     } catch {
       // ignore json parse failure
+    }
+    if (
+      res.status === 405 ||
+      (res.status === 404 && (endpoint === '/state' || !hasJsonApiError))
+    ) {
+      apiServerUnavailable = true;
     }
     throw new Error(msg);
   }
@@ -542,15 +700,15 @@ export async function syncShowroomFromServer(): Promise<void> {
             ? serverData.bills
             : storeState.bills
           : storeState.bills,
-        footfall: Array.isArray(serverData.footfall)
-          ? serverData.footfall.length > 0
-            ? serverData.footfall
-            : storeState.footfall
+        footfall: footfallSyncedFromFirestore
+          ? storeState.footfall
+          : Array.isArray(serverData.footfall) && serverData.footfall.length > 0
+          ? mergeById(serverData.footfall, storeState.footfall)
           : storeState.footfall,
-        footfallVisits: Array.isArray(serverData.footfallVisits)
-          ? serverData.footfallVisits.length > 0
-            ? serverData.footfallVisits
-            : storeState.footfallVisits
+        footfallVisits: footfallVisitsSyncedFromFirestore
+          ? storeState.footfallVisits
+          : Array.isArray(serverData.footfallVisits) && serverData.footfallVisits.length > 0
+          ? mergeById(serverData.footfallVisits, storeState.footfallVisits)
           : storeState.footfallVisits,
         movements: Array.isArray(serverData.movements)
           ? serverData.movements.length > 0
@@ -567,8 +725,14 @@ export async function syncShowroomFromServer(): Promise<void> {
       writeLocalCache(storeState);
       notifyAll();
     } catch {
-      // Static deployments without Express server stay isolated on local cache (zero shared Firestore reads)
+      // Static deployments without Express server use shared Firestore listeners for walk-ins
     } finally {
+      if (listeners.footfall.size > 0 && !footfallFirestoreUnsub) {
+        ensureFootfallFirestoreSync();
+      }
+      if (listeners.footfallVisits.size > 0 && !footfallVisitsFirestoreUnsub) {
+        ensureFootfallVisitsFirestoreSync();
+      }
       inflightSync = null;
     }
   })();
@@ -2114,9 +2278,11 @@ export const subscribeToShowroomFootfall = (
 ) => {
   listeners.footfall.add(callback);
   callback([...storeState.footfall]);
+  ensureFootfallFirestoreSync();
   ensurePollingStarted();
   return () => {
     listeners.footfall.delete(callback);
+    stopFootfallFirestoreSyncIfIdle();
     stopPollingIfIdle();
   };
 };
@@ -2152,7 +2318,7 @@ export const saveShowroomFootfall = async (data: {
     storeState.footfall.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
     writeLocalCache(storeState);
     notifyChannel('footfall');
-    mirrorDocToFirestore('showroom_footfall', entry.id, entry);
+    await mirrorDocToFirestoreAsync('showroom_footfall', entry.id, entry);
     return entry;
   } catch {
     const existing = storeState.footfall.find(
@@ -2185,7 +2351,7 @@ export const saveShowroomFootfall = async (data: {
     storeState.footfall.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
     writeLocalCache(storeState);
     notifyChannel('footfall');
-    mirrorDocToFirestore('showroom_footfall', docId, entry);
+    await mirrorDocToFirestoreAsync('showroom_footfall', docId, entry);
     return entry;
   }
 };
@@ -2199,7 +2365,7 @@ export const deleteShowroomFootfall = async (docId: string): Promise<void> => {
   storeState.footfall = storeState.footfall.filter((f) => (f.docId || f.id) !== docId);
   writeLocalCache(storeState);
   notifyChannel('footfall');
-  deleteDocFromFirestore('showroom_footfall', docId);
+  await deleteDocFromFirestoreAsync('showroom_footfall', docId);
 };
 
 // ---------- INDIVIDUAL CUSTOMER FOOTFALL VISITS ----------
@@ -2209,9 +2375,11 @@ export const subscribeToShowroomFootfallVisits = (
 ) => {
   listeners.footfallVisits.add(callback);
   callback([...storeState.footfallVisits]);
+  ensureFootfallVisitsFirestoreSync();
   ensurePollingStarted();
   return () => {
     listeners.footfallVisits.delete(callback);
+    stopFootfallVisitsFirestoreSyncIfIdle();
     stopPollingIfIdle();
   };
 };
@@ -2253,7 +2421,7 @@ export const createShowroomFootfallVisit = async (data: {
     storeState.footfallVisits = [visit, ...storeState.footfallVisits].slice(0, 1000);
     writeLocalCache(storeState);
     notifyChannel('footfallVisits');
-    mirrorDocToFirestore('showroom_footfall_visits', visit.id, visit);
+    await mirrorDocToFirestoreAsync('showroom_footfall_visits', visit.id, visit);
     return visit;
   } catch {
     const docId = makeClientFallbackId('fv');
@@ -2267,7 +2435,7 @@ export const createShowroomFootfallVisit = async (data: {
     storeState.footfallVisits = [visit, ...storeState.footfallVisits].slice(0, 1000);
     writeLocalCache(storeState);
     notifyChannel('footfallVisits');
-    mirrorDocToFirestore('showroom_footfall_visits', docId, visit);
+    await mirrorDocToFirestoreAsync('showroom_footfall_visits', docId, visit);
     return visit;
   }
 };
@@ -2287,7 +2455,7 @@ export const updateShowroomFootfallVisit = async (
     );
     writeLocalCache(storeState);
     notifyChannel('footfallVisits');
-    mirrorDocToFirestore('showroom_footfall_visits', docId, res.visit);
+    await mirrorDocToFirestoreAsync('showroom_footfall_visits', docId, res.visit);
   } catch {
     let updatedRec: ShowroomFootfallVisit | null = null;
     storeState.footfallVisits = storeState.footfallVisits.map((v) => {
@@ -2298,7 +2466,7 @@ export const updateShowroomFootfallVisit = async (
     writeLocalCache(storeState);
     notifyChannel('footfallVisits');
     if (updatedRec) {
-      mirrorDocToFirestore('showroom_footfall_visits', docId, updatedRec);
+      await mirrorDocToFirestoreAsync('showroom_footfall_visits', docId, updatedRec);
     }
   }
 };
@@ -2314,7 +2482,7 @@ export const deleteShowroomFootfallVisit = async (docId: string): Promise<void> 
   );
   writeLocalCache(storeState);
   notifyChannel('footfallVisits');
-  deleteDocFromFirestore('showroom_footfall_visits', docId);
+  await deleteDocFromFirestoreAsync('showroom_footfall_visits', docId);
 };
 
 // ---------- SHOWROOM ARRIVALS & DISPATCHES (MOVEMENTS) ----------

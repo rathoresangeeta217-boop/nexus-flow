@@ -781,7 +781,8 @@ export function NewProductModal({
     };
   }, [isOpen, initialData, defaultCategory]);
 
-  // If user switches to Executive Table category on a new product with no variants yet, pre-fill standard sizes & colours
+  // If user switches to Executive Table category on a new product with no variants yet, pre-fill standard sizes & colours.
+  // If user switches AWAY from Executive Table (e.g. to Seating Series), strip any auto-generated exec_* variants!
   useEffect(() => {
     if (!isOpen) return;
     if (isExecutiveTableCategory(formData.category)) {
@@ -794,6 +795,11 @@ export function NewProductModal({
             )
           : stripAutoExecMaterialVariants(prev, formData.category)
       );
+    } else {
+      setVariants(prev => {
+        const cleaned = prev.filter(v => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
+        return cleaned.length === prev.length ? prev : cleaned;
+      });
     }
   }, [isOpen, formData.category]);
   
@@ -1089,6 +1095,14 @@ export function NewProductModal({
         filteredSizeMaterialPrices = pruned;
       }
 
+      const finalVariants = isExecutiveTableCategory(finalCategory)
+        ? variants
+        : isSittingSeries
+        ? []
+        : variants.filter(v => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
+      const finalTableType = isSittingSeries ? '' : tableType;
+      const finalTableStyles = isSittingSeries ? [] : tableStyles;
+
       if (onAddProduct) {
         await onAddProduct({
           ...formData,
@@ -1102,12 +1116,12 @@ export function NewProductModal({
           description: typedDescription,
           specification: typedDescription || formattedSpecSummary,
           specifications: cleanSpecs,
-          variants: variants,
+          variants: finalVariants,
           ...(suppressedStandardVariants !== undefined ? { suppressedStandardVariants } : {}),
-          hasVariants: variants.length > 0,
+          hasVariants: finalVariants.length > 0,
           isBestSeller,
-          tableType,
-          tableStyles,
+          tableType: finalTableType,
+          tableStyles: finalTableStyles,
           ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(filteredSizeMaterialPrices) > 0
             ? { sizeMaterialPrices: filteredSizeMaterialPrices }
             : {}),
@@ -1119,8 +1133,8 @@ export function NewProductModal({
             productName: formData.productName.trim(),
             category: finalCategory,
             isBestSeller,
-            tableType,
-            tableStyles,
+            tableType: finalTableType,
+            tableStyles: finalTableStyles,
             totalUnitPrice: formData.totalUnitPrice,
             perUnitPrice: formData.perUnitPrice,
             measuringMetric: formData.measuringMetric,

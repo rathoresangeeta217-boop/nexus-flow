@@ -670,7 +670,7 @@ export const ensureExecutiveTableStandardVariants = (
 ): ProductVariant[] => {
   const base = Array.isArray(existingVariants) ? existingVariants.filter(Boolean) : [];
   if (!isExecutiveTableCategory(category)) {
-    return base;
+    return base.filter((v) => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
   }
 
   const suppressedSet = new Set(Array.isArray(suppressedKeys) ? suppressedKeys : []);
