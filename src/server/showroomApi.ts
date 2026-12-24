@@ -713,6 +713,17 @@ export function createShowroomApiRouter() {
       customerCompany: cleanStr(body.customerCompany, 160),
       visitorCount: Math.max(1, Math.min(50, Math.floor(cleanNum(body.visitorCount, 1, 1)))),
       interestedCategory: cleanStr(body.interestedCategory, 120, 'General Visit'),
+      interestedProducts: Array.isArray(body.interestedProducts)
+        ? body.interestedProducts
+            .filter((p: any) => p && typeof p.productName === 'string' && p.productName.trim())
+            .slice(0, 20)
+            .map((p: any) => ({
+              productId: cleanStr(p.productId, 128),
+              productName: cleanStr(p.productName, 200),
+              sku: cleanStr(p.sku, 64),
+              price: cleanNum(p.price, 0, 0)
+            }))
+        : [],
       outcome: ALLOWED_VISIT_OUTCOMES.has(body.outcome) ? body.outcome : 'walk_in',
       attendedBy: cleanStr(body.attendedBy, 160, 'staff'),
       notes: cleanStr(body.notes, 500),

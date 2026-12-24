@@ -152,6 +152,13 @@ export interface ShowroomFootfallEntry {
 
 export type FootfallVisitOutcome = 'walk_in' | 'enquiry' | 'quotation' | 'converted';
 
+export interface FootfallInterestedProduct {
+  productId: string;
+  productName: string;
+  sku?: string;
+  price?: number;
+}
+
 export interface ShowroomFootfallVisit {
   id: string;
   docId?: string;
@@ -162,6 +169,7 @@ export interface ShowroomFootfallVisit {
   customerCompany?: string;
   visitorCount: number;
   interestedCategory?: string;
+  interestedProducts?: FootfallInterestedProduct[];
   outcome: FootfallVisitOutcome;
   attendedBy?: string;
   notes?: string;
@@ -541,6 +549,16 @@ function ensureFootfallVisitsFirestoreSync(): void {
               typeof raw.interestedCategory === 'string' && raw.interestedCategory.trim()
                 ? raw.interestedCategory
                 : 'General Visit',
+            interestedProducts: Array.isArray(raw.interestedProducts)
+              ? raw.interestedProducts
+                  .filter((p: any) => p && typeof p.productName === 'string' && p.productName.trim())
+                  .map((p: any) => ({
+                    productId: String(p.productId || '').slice(0, 128),
+                    productName: String(p.productName || '').trim().slice(0, 200),
+                    sku: typeof p.sku === 'string' ? p.sku.trim().slice(0, 64) : '',
+                    price: Number.isFinite(Number(p.price)) ? Math.max(0, Number(p.price)) : 0
+                  }))
+              : [],
             outcome: (raw.outcome || 'walk_in') as FootfallVisitOutcome,
             attendedBy: typeof raw.attendedBy === 'string' ? raw.attendedBy : '',
             notes: typeof raw.notes === 'string' ? raw.notes : '',
@@ -2392,11 +2410,23 @@ export const createShowroomFootfallVisit = async (data: {
   customerCompany?: string;
   visitorCount?: number;
   interestedCategory?: string;
+  interestedProducts?: FootfallInterestedProduct[];
   outcome?: FootfallVisitOutcome;
   attendedBy?: string;
   notes?: string;
 }): Promise<ShowroomFootfallVisit> => {
   const nowIso = new Date().toISOString();
+  const cleanInterestedProducts: FootfallInterestedProduct[] = Array.isArray(data.interestedProducts)
+    ? data.interestedProducts
+        .filter((p) => p && typeof p.productName === 'string' && p.productName.trim())
+        .slice(0, 20)
+        .map((p) => ({
+          productId: String(p.productId || '').trim().slice(0, 128),
+          productName: p.productName.trim().slice(0, 200),
+          sku: (p.sku || '').trim().slice(0, 64),
+          price: Number.isFinite(Number(p.price)) ? Math.max(0, Number(p.price)) : 0
+        }))
+    : [];
   const payload = {
     date: (data.date || nowIso.slice(0, 10)).slice(0, 10),
     visitTime:
@@ -2406,7 +2436,8 @@ export const createShowroomFootfallVisit = async (data: {
     customerPhone: (data.customerPhone || '').trim().slice(0, 40),
     customerCompany: (data.customerCompany || '').trim().slice(0, 160),
     visitorCount: Math.max(1, Math.min(50, Math.floor(Number(data.visitorCount) || 1))),
-    interestedCategory: (data.interestedCategory || 'General Visit').trim().slice(0, 120),
+    interestedCategory: (data.interestedCategory || (cleanInterestedProducts.length > 0 ? 'Ready to Ship' : 'General Visit')).trim().slice(0, 120),
+    interestedProducts: cleanInterestedProducts,
     outcome: (data.outcome || 'walk_in') as FootfallVisitOutcome,
     attendedBy: (data.attendedBy || auth.currentUser?.email || 'staff').trim().slice(0, 160),
     notes: (data.notes || '').trim().slice(0, 500)
@@ -2665,6 +2696,7 @@ export function exportCustomerFootfallCsv(
       'Company / Firm',
       'Visitors',
       'Interested Category',
+      'Ready to Ship Products',
       'Stage / Outcome',
       'Attended By',
       'Notes'
@@ -2675,6 +2707,12 @@ export function exportCustomerFootfallCsv(
 
   for (const v of visits) {
     const phoneCell = v.customerPhone ? `="${v.customerPhone.replace(/"/g, '')}"` : '';
+    const rtsNames = Array.isArray(v.interestedProducts)
+      ? v.interestedProducts
+          .map((p) => (p.sku ? `${p.productName} (${p.sku})` : p.productName))
+          .filter(Boolean)
+          .join('; ')
+      : '';
     rows.push(
       [
         v.date || '',
@@ -2684,6 +2722,7 @@ export function exportCustomerFootfallCsv(
         v.customerCompany || '',
         Math.max(1, Number(v.visitorCount) || 1),
         v.interestedCategory || 'General Visit',
+        rtsNames,
         FOOTFALL_OUTCOME_LABELS[v.outcome] || v.outcome || 'Walk-in',
         v.attendedBy || '',
         v.notes || ''
@@ -2804,7 +2843,13 @@ export function exportCustomerFootfallPdf(
     `${v.customerName || '-'}${v.customerCompany ? `\n${v.customerCompany}` : ''}`,
     v.customerPhone || '-',
     String(Math.max(1, Number(v.visitorCount) || 1)),
-    v.interestedCategory || 'General Visit',
+    (() => {
+      const cat = v.interestedCategory || 'General Visit';
+      const prods = Array.isArray(v.interestedProducts)
+        ? v.interestedProducts.map((p) => p.productName).filter(Boolean)
+        : [];
+      return prods.length > 0 ? `${cat}\n• ${prods.join('\n• ')}` : cat;
+    })(),
     FOOTFALL_OUTCOME_LABELS[v.outcome] || v.outcome || 'Walk-in',
     v.attendedBy || '-',
     v.notes || '-'

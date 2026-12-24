@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { get, set, del } from 'idb-keyval';
 import { db, auth } from './firebase';
 import { compressDataUrl, compressImageFile } from './fileStorage';
@@ -203,6 +203,174 @@ export function subscribeToStorefrontBanner(
     active = false;
     if (typeof window !== 'undefined') {
       window.removeEventListener(BANNER_EVENT, handleLocalEvent);
+    }
+  };
+}
+
+// ---------- READY TO SHIP SUBCATEGORIES (SIDEBAR FILTER ONLY, NOT IN TOP NAV) ----------
+
+const RTS_SUBCATS_DOC_REF = () => doc(db, 'storefront_settings', 'ready_to_ship_subcategories');
+const LOCAL_RTS_SUBCATS_KEY = 'srk_ready_to_ship_subcategories_v1';
+const RTS_SUBCATS_EVENT = 'srk-rts-subcategories-updated';
+
+function normalizeSubcategoryList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+export function readCachedReadyToShipSubcategories(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_RTS_SUBCATS_KEY);
+    if (!raw) return [];
+    return normalizeSubcategoryList(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedReadyToShipSubcategories(list: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_RTS_SUBCATS_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+function broadcastRtsSubcategoriesUpdate(list: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(RTS_SUBCATS_EVENT, { detail: list }));
+  } catch {}
+}
+
+export async function addReadyToShipSubcategory(name: string): Promise<string[]> {
+  const cleaned = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  const currentLocal = readCachedReadyToShipSubcategories();
+  if (!cleaned) return currentLocal;
+
+  let baseList = currentLocal;
+  try {
+    const snap = await getDoc(RTS_SUBCATS_DOC_REF());
+    if (snap.exists()) {
+      baseList = normalizeSubcategoryList([...(snap.data()?.subcategories || []), ...currentLocal]);
+    }
+  } catch {}
+
+  const updated = normalizeSubcategoryList([...baseList, cleaned]);
+  writeCachedReadyToShipSubcategories(updated);
+  broadcastRtsSubcategoriesUpdate(updated);
+
+  try {
+    await setDoc(
+      RTS_SUBCATS_DOC_REF(),
+      {
+        subcategories: updated,
+        updatedAt: new Date().toISOString()
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Could not persist Ready to Ship subcategories to Firestore:', err);
+  }
+  return updated;
+}
+
+export async function removeReadyToShipSubcategory(name: string): Promise<string[]> {
+  const targetKey = String(name || '').trim().toLowerCase();
+  const currentLocal = readCachedReadyToShipSubcategories();
+  if (!targetKey) return currentLocal;
+
+  let baseList = currentLocal;
+  try {
+    const snap = await getDoc(RTS_SUBCATS_DOC_REF());
+    if (snap.exists()) {
+      baseList = normalizeSubcategoryList(snap.data()?.subcategories || []);
+    }
+  } catch {}
+
+  const updated = baseList.filter((item) => item.toLowerCase() !== targetKey);
+  writeCachedReadyToShipSubcategories(updated);
+  broadcastRtsSubcategoriesUpdate(updated);
+
+  try {
+    await setDoc(
+      RTS_SUBCATS_DOC_REF(),
+      {
+        subcategories: updated,
+        updatedAt: new Date().toISOString()
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Could not remove Ready to Ship subcategory from Firestore:', err);
+  }
+  return updated;
+}
+
+export function subscribeToReadyToShipSubcategories(
+  callback: (subcategories: string[]) => void
+): () => void {
+  let active = true;
+  const cached = readCachedReadyToShipSubcategories();
+  callback(cached);
+
+  const handleLocalEvent = (e: Event) => {
+    if (!active) return;
+    const detail = (e as CustomEvent<string[]>).detail;
+    if (Array.isArray(detail)) {
+      callback(normalizeSubcategoryList(detail));
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(RTS_SUBCATS_EVENT, handleLocalEvent);
+  }
+
+  let unsubSnapshot: (() => void) | null = null;
+  try {
+    unsubSnapshot = onSnapshot(
+      RTS_SUBCATS_DOC_REF(),
+      (snap) => {
+        if (!active) return;
+        const fromCache = Boolean((snap as any)?.metadata?.fromCache);
+        if (!snap.exists()) {
+          if (!fromCache) {
+            const current = readCachedReadyToShipSubcategories();
+            callback(current);
+          }
+          return;
+        }
+        const cloudList = normalizeSubcategoryList(snap.data()?.subcategories || []);
+        writeCachedReadyToShipSubcategories(cloudList);
+        callback(cloudList);
+      },
+      (err) => {
+        console.warn('Ready to Ship subcategories listener error:', err);
+      }
+    );
+  } catch (err) {
+    console.warn('Could not attach Ready to Ship subcategories listener:', err);
+  }
+
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(RTS_SUBCATS_EVENT, handleLocalEvent);
+    }
+    if (unsubSnapshot) {
+      unsubSnapshot();
+      unsubSnapshot = null;
     }
   };
 }

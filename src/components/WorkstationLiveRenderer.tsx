@@ -20,6 +20,7 @@ export interface WorkstationSetupData {
   legStyle?: string;
   legColor?: string;
   legSize?: string;
+  includeMiddleLeg?: boolean;
   includeCncSheet?: boolean;
   cncSheet?: boolean;
   frontScreen?: string;
@@ -409,15 +410,23 @@ export const WorkstationLiveRenderer: React.FC<{ setup?: WorkstationSetupData | 
           </g>
         )}
 
-        {/* Exactly ONE Middle Leg (Recessed inside) for wide 1800mm+ / 2400mm tables */}
-        {((setup?.personQuantity || 1) > 1 || (setup?.dimensions && parseInt(setup.dimensions, 10) >= 1800)) && (
-          <g id="middleSupportLeg">
-            <line x1="270" y1="202" x2="270" y2="330" stroke={legColor} strokeWidth={legFrontWidth * 0.75} strokeLinecap="square" opacity="0.9" />
-            {isUShape && (
-              <line x1="270" y1="330" x2="285" y2="320" stroke={legColor} strokeWidth={is50x50 ? 6 : 4.5} opacity="0.8" />
-            )}
-          </g>
-        )}
+        {/* Exactly ONE Middle Leg (Recessed inside) for wide 1800mm+ / 2400mm tables (optional on 1800mm) */}
+        {(() => {
+          const widthMmParsed =
+            parseInt(String(setup?.widthPerPerson || setup?.dimensions || '1200').replace(/[^0-9]/g, ''), 10) || 1200;
+          const showMiddleLeg =
+            (setup?.personQuantity || 1) > 1 ||
+            (widthMmParsed >= 1800 && (widthMmParsed === 1800 ? setup?.includeMiddleLeg !== false : true));
+          if (!showMiddleLeg) return null;
+          return (
+            <g id="middleSupportLeg">
+              <line x1="270" y1="202" x2="270" y2="330" stroke={legColor} strokeWidth={legFrontWidth * 0.75} strokeLinecap="square" opacity="0.9" />
+              {isUShape && (
+                <line x1="270" y1="330" x2="285" y2="320" stroke={legColor} strokeWidth={is50x50 ? 6 : 4.5} opacity="0.8" />
+              )}
+            </g>
+          );
+        })()}
 
         {/* --- FRONT PRIVACY SCREENS (Mounted along back edge of tabletop) --- */}
         {setup?.frontScreen !== 'No Screen' && (

@@ -49,6 +49,7 @@ import {
   ChairFilterType,
   CHAIR_TYPE_OPTIONS,
   resolveProductChairType,
+  resolveProductSubCategory,
   ColorComboStop,
   POPULAR_COLOR_COMBOS,
   getVariantComboColors,
@@ -57,6 +58,10 @@ import {
   getVariantSwatchStyle
 } from '../lib/products';
 import { getVariantFile, compressImageFile, getProductImages, getProductFile } from '../lib/fileStorage';
+import {
+  subscribeToReadyToShipSubcategories,
+  addReadyToShipSubcategory
+} from '../lib/storefrontSettings';
 import { dedupeImagesVisual } from '../lib/imageHash';
 import vertexTableManSittingImg from '../assets/images/vertex_table_man_sitting_1797508851105.jpg';
 
@@ -133,7 +138,7 @@ export const CATALOG_CATEGORIES: Record<string, string[]> = {
   "Ready to Ship": [],
   "Workstation": ["Linear Workstation", "L-Shape Workstation", "Cluster Workstation", "Face to Face", "Wall Facing", "Cubicle"],
   "Office Studio": ["Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series"],
-  "Homes": ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks"],
+  "Homes": ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Domestic Almirah", "Desks"],
   "Educational & Institutional": ["School desks & chairs", "Library furniture", "Admin Furniture"],
   "Factories & Warehouses": ["Racks", "Lockers", "Customize"],
   "Catalogues": []
@@ -169,6 +174,15 @@ export function NewProductModal({
   const [tableType, setTableType] = useState<TableFilterType>('');
   const [tableStyles, setTableStyles] = useState<TableStyleOption[]>([]);
   const [chairType, setChairType] = useState<ChairFilterType>('');
+  const [rtsSubCategories, setRtsSubCategories] = useState<string[]>([]);
+  const [rtsSubCategory, setRtsSubCategory] = useState('');
+  const [isCreatingRtsSubCat, setIsCreatingRtsSubCat] = useState(false);
+  const [newRtsSubCatInput, setNewRtsSubCatInput] = useState('');
+
+  useEffect(() => {
+    const unsub = subscribeToReadyToShipSubcategories(setRtsSubCategories);
+    return () => unsub();
+  }, []);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [sizeMaterialPrices, setSizeMaterialPrices] = useState<ExecutiveTablePriceMatrix>({});
   const [deletedExecMaterials, setDeletedExecMaterials] = useState<string[]>([]);
@@ -854,6 +868,9 @@ export function NewProductModal({
       setTableType(resolveProductTableType(initialData));
       setTableStyles(resolveProductTableStyles(initialData));
       setChairType(resolveProductChairType(initialData));
+      setRtsSubCategory(resolveProductSubCategory(initialData));
+      setIsCreatingRtsSubCat(false);
+      setNewRtsSubCatInput('');
     } else if (isOpen) {
       setFormData({
         productName: '',
@@ -871,6 +888,9 @@ export function NewProductModal({
       setTableType('');
       setTableStyles([]);
       setChairType('');
+      setRtsSubCategory('');
+      setIsCreatingRtsSubCat(false);
+      setNewRtsSubCatInput('');
     }
   }, [isOpen, initialData, defaultCategory, mode]);
 
@@ -1106,9 +1126,20 @@ export function NewProductModal({
         : isSittingSeries
         ? []
         : variants.filter(v => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
-      const finalTableType = isSittingSeries ? '' : tableType;
-      const finalTableStyles = isSittingSeries ? [] : tableStyles;
+      const isFinalExecTable = isExecutiveTableCategory(finalCategory);
+      const finalTableType = isFinalExecTable ? tableType : '';
+      const finalTableStyles = isFinalExecTable ? tableStyles : [];
       const finalChairType = isSittingSeries ? chairType : '';
+      const isFinalReadyToShip = isCategoryMatch(finalCategory, 'Ready to Ship');
+      const finalRtsSubCategory = isFinalReadyToShip
+        ? (isCreatingRtsSubCat && newRtsSubCatInput.trim()
+            ? newRtsSubCatInput.trim().replace(/\s+/g, ' ')
+            : rtsSubCategory.trim().replace(/\s+/g, ' '))
+        : '';
+
+      if (isFinalReadyToShip && finalRtsSubCategory) {
+        await addReadyToShipSubcategory(finalRtsSubCategory);
+      }
 
       if (onAddProduct) {
         await onAddProduct({
@@ -1116,6 +1147,7 @@ export function NewProductModal({
           name: formData.productName.trim(),
           productName: formData.productName.trim(),
           category: finalCategory,
+          subCategory: finalRtsSubCategory,
           vendorName: selectedVendor?.name || '',
           productImageName: primaryImage ? `${formData.productName.toLowerCase().replace(/\s+/g, '_')}.jpg` : undefined,
           productImageData: primaryImage,
@@ -1140,6 +1172,7 @@ export function NewProductModal({
             specifications: cleanSpecs,
             productName: formData.productName.trim(),
             category: finalCategory,
+            subCategory: finalRtsSubCategory,
             isBestSeller,
             tableType: finalTableType,
             tableStyles: finalTableStyles,
@@ -1169,6 +1202,9 @@ export function NewProductModal({
       setTableType('');
       setTableStyles([]);
       setChairType('');
+      setRtsSubCategory('');
+      setIsCreatingRtsSubCat(false);
+      setNewRtsSubCatInput('');
       setProductImages([]);
       setVariants([]);
       setDeletedExecMaterials([]);
@@ -1710,7 +1746,7 @@ export function NewProductModal({
                     </div>
                   ) : (
                     <>
-                      <div className={`space-y-1.5 ${(CATALOG_CATEGORIES[selectedMainCategory]?.length || 0) > 0 ? 'md:col-span-1' : 'md:col-span-2'}`}>
+                      <div className={`space-y-1.5 ${(CATALOG_CATEGORIES[selectedMainCategory]?.length || 0) > 0 || isCategoryMatch(selectedMainCategory, 'Ready to Ship') ? 'md:col-span-1' : 'md:col-span-2'}`}>
                         <div className="flex items-center justify-between">
                           <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Main Category</label>
                           <button
@@ -1741,6 +1777,105 @@ export function NewProductModal({
                           ))}
                         </select>
                       </div>
+
+                      {isCategoryMatch(selectedMainCategory, 'Ready to Ship') && (
+                        <div className="space-y-1.5 md:col-span-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                              Subcategory (Filter Only)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsCreatingRtsSubCat((prev) => !prev);
+                                setNewRtsSubCatInput('');
+                              }}
+                              className="text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                            >
+                              {isCreatingRtsSubCat ? 'Select Saved' : '+ Create Category'}
+                            </button>
+                          </div>
+
+                          {isCreatingRtsSubCat ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={newRtsSubCatInput}
+                                onChange={(e) => setNewRtsSubCatInput(e.target.value)}
+                                onKeyDown={async (e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const trimmed = newRtsSubCatInput.trim().replace(/\s+/g, ' ');
+                                    if (!trimmed) return;
+                                    await addReadyToShipSubcategory(trimmed);
+                                    setRtsSubCategory(trimmed);
+                                    setNewRtsSubCatInput('');
+                                    setIsCreatingRtsSubCat(false);
+                                  }
+                                }}
+                                placeholder="e.g. Beds, Office Chairs, Sofas"
+                                className="flex-1 min-w-0 px-3 py-2.5 border border-indigo-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const trimmed = newRtsSubCatInput.trim().replace(/\s+/g, ' ');
+                                  if (!trimmed) return;
+                                  await addReadyToShipSubcategory(trimmed);
+                                  setRtsSubCategory(trimmed);
+                                  setNewRtsSubCatInput('');
+                                  setIsCreatingRtsSubCat(false);
+                                }}
+                                disabled={!newRtsSubCatInput.trim()}
+                                className="px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer shrink-0"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          ) : (
+                            <select
+                              value={rtsSubCategory}
+                              onChange={(e) => setRtsSubCategory(e.target.value)}
+                              className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium"
+                            >
+                              <option value="">None (No Subcategory)</option>
+                              {Array.from(
+                                new Set(
+                                  [...rtsSubCategories, rtsSubCategory]
+                                    .map((s) => s.trim())
+                                    .filter(Boolean)
+                                )
+                              ).map((sub) => (
+                                <option key={sub} value={sub}>
+                                  {sub}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {rtsSubCategories.length > 0 && !isCreatingRtsSubCat && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {rtsSubCategories.slice(0, 8).map((sub) => {
+                                const active = rtsSubCategory.toLowerCase() === sub.toLowerCase();
+                                return (
+                                  <button
+                                    key={sub}
+                                    type="button"
+                                    onClick={() => setRtsSubCategory(active ? '' : sub)}
+                                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                                    }`}
+                                  >
+                                    {sub}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {(CATALOG_CATEGORIES[selectedMainCategory]?.length || 0) > 0 && (
                         <div className="space-y-1.5 md:col-span-1">
@@ -1781,7 +1916,7 @@ export function NewProductModal({
 
                   {/* Best Seller Toggle & Category-Specific Type Selector */}
                   <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
+                    <div className={`space-y-1.5 ${!isSittingSeries && !isExecutiveTableCategory(formData.category) ? 'md:col-span-2' : ''}`}>
                       <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                         Best Seller Highlight
                       </label>
@@ -1843,7 +1978,7 @@ export function NewProductModal({
                           })}
                         </div>
                       </div>
-                    ) : (
+                    ) : isExecutiveTableCategory(formData.category) ? (
                       <>
                         <div className="space-y-1.5">
                           <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
@@ -1891,7 +2026,7 @@ export function NewProductModal({
                           </div>
                         </div>
                       </>
-                    )}
+                    ) : null}
                   </div>
 
                   {/* 2. PRODUCT SPECIFICATIONS (Field first, then Spec Value) */}

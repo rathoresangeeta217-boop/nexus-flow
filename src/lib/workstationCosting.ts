@@ -29,6 +29,7 @@ export interface WorkstationCostInput {
   understructureType?: 'metal-pipe' | 'wooden-legs'; // Alfa uses 'metal-pipe'; 'wooden-legs' matches PDF pages 1-14 preset
   metalPipeThickness: '40x40' | '50x50' | string;
   legStyle: string; // 'Straight legs' | 'U-shaped leg' | 'Angular leg'
+  includeMiddleLeg?: boolean; // Optional center support leg for 1800 mm single-bay width (default true)
   includeModesty: boolean;
   includeCncSheet: boolean;
   frontScreen: string; // 'Acrylic sheet' | 'Pin up board' | 'Wooden partition' | 'Magnetic glass' | 'Aluminum framing' | '6 mm lacquer glass' | 'No Screen'
@@ -256,7 +257,11 @@ export function calculateWorkstationCost(input: WorkstationCostInput): Workstati
   const grade: BoardGrade = input.boardGrade || 'STANDARD';
   const isCluster = input.workstationStructure === 'face-to-face';
   const bays = isCluster ? Math.ceil(N / 2) : N;
-  const legFrames = bays + 1;
+  const hasCenterMiddleLeg =
+    bays === 1 &&
+    W >= 1800 &&
+    (W === 1800 ? input.includeMiddleLeg !== false : true);
+  const legFrames = bays + 1 + (hasCenterMiddleLeg ? 1 : 0);
   const frameDepthMm = isCluster ? D * 2 : D;
 
   const boardRatePerSqft = getBoardRate(input.material, input.thicknessMm, grade);

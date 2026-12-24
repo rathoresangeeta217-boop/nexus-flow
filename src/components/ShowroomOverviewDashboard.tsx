@@ -20,11 +20,14 @@ import {
   Building2,
   Search,
   Download,
-  FileText
+  FileText,
+  Maximize2,
+  ExternalLink
 } from 'lucide-react';
 import type { Order } from '../lib/orders';
-import type { Product } from '../lib/products';
+import { isLikelyValidImageSrc, parsePriceNumber, type Product } from '../lib/products';
 import {
+  FootfallInterestedProduct,
   FootfallVisitOutcome,
   SHOWROOM_CATEGORIES,
   ShowroomBill,
@@ -101,6 +104,7 @@ interface ShowroomOverviewDashboardProps {
     customerCompany?: string;
     visitorCount?: number;
     interestedCategory?: string;
+    interestedProducts?: FootfallInterestedProduct[];
     outcome?: FootfallVisitOutcome;
     attendedBy?: string;
     notes?: string;
@@ -284,7 +288,88 @@ export function ShowroomOverviewDashboard({
   const [visitOutcome, setVisitOutcome] = useState<FootfallVisitOutcome>('walk_in');
   const [visitAttendedBy, setVisitAttendedBy] = useState(defaultAttendedBy);
   const [visitNotes, setVisitNotes] = useState('');
+  const [visitSelectedRtsProducts, setVisitSelectedRtsProducts] = useState<FootfallInterestedProduct[]>([]);
+  const [visitRtsSearch, setVisitRtsSearch] = useState('');
+  const [rtsPickerModalOpen, setRtsPickerModalOpen] = useState(false);
+  const [rtsPickerVisibleCount, setRtsPickerVisibleCount] = useState(60);
   const [togglingWeekStatus, setTogglingWeekStatus] = useState(false);
+
+  const readyToShipOptions = useMemo(() => {
+    const stockByProdId = new Map<string, ShowroomStockItem>();
+    for (const s of stockItems) {
+      if (s.productId) stockByProdId.set(s.productId, s);
+      if (s.docId) stockByProdId.set(s.docId, s);
+    }
+    const seen = new Set<string>();
+    const list: Array<FootfallInterestedProduct & { thumb: string; stockQty?: number }> = [];
+
+    for (const prod of readyToShipProducts) {
+      const pid = prod.docId || prod.id;
+      if (!pid || seen.has(pid)) continue;
+      seen.add(pid);
+      const name = String(prod.name || (prod as any).productName || '').trim();
+      if (!name) continue;
+      const linkedStock = stockByProdId.get(pid) || stockByProdId.get(`rts_${pid}`);
+      const sku = linkedStock?.sku || buildReadyToShipSku(pid);
+      const price =
+        (typeof linkedStock?.unitPrice === 'number' && linkedStock.unitPrice > 0 ? linkedStock.unitPrice : 0) ||
+        (typeof prod.salesRate === 'number' && prod.salesRate > 0 ? prod.salesRate : 0) ||
+        parsePriceNumber(prod.price) ||
+        parsePriceNumber(prod.details?.price) ||
+        parsePriceNumber(prod.details?.totalUnitPrice) ||
+        0;
+      const thumbCandidates = [
+        linkedStock?.imageData,
+        prod.thumbnailData,
+        prod.productImageData,
+        prod.details?.productImageData,
+        prod.images?.[0],
+        prod.details?.images?.[0]
+      ];
+      const thumb = thumbCandidates.find((c) => isLikelyValidImageSrc(c))?.trim() || '';
+      list.push({
+        productId: pid,
+        productName: name,
+        sku,
+        price,
+        thumb,
+        stockQty: typeof linkedStock?.quantity === 'number' ? linkedStock.quantity : undefined
+      });
+    }
+
+    return list.sort((a, b) => a.productName.localeCompare(b.productName));
+  }, [readyToShipProducts, stockItems]);
+
+  const filteredRtsOptions = useMemo(() => {
+    const q = visitRtsSearch.trim().toLowerCase();
+    if (!q) return readyToShipOptions;
+    return readyToShipOptions.filter(
+      (item) =>
+        item.productName.toLowerCase().includes(q) ||
+        (item.sku || '').toLowerCase().includes(q)
+    );
+  }, [readyToShipOptions, visitRtsSearch]);
+
+  const toggleVisitRtsProduct = (item: FootfallInterestedProduct) => {
+    setVisitSelectedRtsProducts((prev) => {
+      const exists = prev.some((p) => p.productId === item.productId);
+      if (exists) {
+        return prev.filter((p) => p.productId !== item.productId);
+      }
+      if (prev.length === 0 && visitCategory === 'Workstations') {
+        setVisitCategory('Ready to Ship');
+      }
+      return [
+        ...prev,
+        {
+          productId: item.productId,
+          productName: item.productName,
+          sku: item.sku,
+          price: item.price
+        }
+      ];
+    });
+  };
 
   useEffect(() => {
     if (externalOpenFootfallSignal > 0) {
@@ -821,6 +906,11 @@ export function ShowroomOverviewDashboard({
         (v.customerPhone || '').toLowerCase().includes(q) ||
         (v.customerCompany || '').toLowerCase().includes(q) ||
         (v.interestedCategory || '').toLowerCase().includes(q) ||
+        (v.interestedProducts || []).some(
+          (p) =>
+            (p.productName || '').toLowerCase().includes(q) ||
+            (p.sku || '').toLowerCase().includes(q)
+        ) ||
         (v.attendedBy || '').toLowerCase().includes(q) ||
         (v.notes || '').toLowerCase().includes(q)
       );
@@ -930,7 +1020,8 @@ export function ShowroomOverviewDashboard({
         customerPhone: visitPhone.trim(),
         customerCompany: visitCompany.trim(),
         visitorCount: Math.max(1, Number(visitCount) || 1),
-        interestedCategory: visitCategory || 'General Visit',
+        interestedCategory: visitCategory || (visitSelectedRtsProducts.length > 0 ? 'Ready to Ship' : 'General Visit'),
+        interestedProducts: visitSelectedRtsProducts,
         outcome: visitOutcome,
         attendedBy: visitAttendedBy.trim() || defaultAttendedBy,
         notes: visitNotes.trim()
@@ -941,6 +1032,8 @@ export function ShowroomOverviewDashboard({
       setVisitCount('1');
       setVisitOutcome('walk_in');
       setVisitNotes('');
+      setVisitSelectedRtsProducts([]);
+      setVisitRtsSearch('');
       setFootfallModalOpen(false);
     } finally {
       setSavingFootfall(false);
@@ -1722,8 +1815,48 @@ export function ShowroomOverviewDashboard({
                             <span className="text-slate-400">—</span>
                           )}
                         </td>
-                        <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
-                          {visit.interestedCategory || 'General Visit'}
+                        <td className="py-2.5 px-4 text-slate-700">
+                          <div className="whitespace-nowrap font-medium">
+                            {visit.interestedCategory || 'General Visit'}
+                          </div>
+                          {Array.isArray(visit.interestedProducts) && visit.interestedProducts.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1 max-w-[240px]">
+                              {visit.interestedProducts.map((prod, prodIdx) => {
+                                const targetToken = (prod.productId || prod.productName || '').trim();
+                                const productHref = targetToken
+                                  ? `/product/${encodeURIComponent(targetToken)}`
+                                  : undefined;
+                                const tooltip = [
+                                  `Open ${prod.productName}`,
+                                  prod.sku ? `SKU: ${prod.sku}` : '',
+                                  prod.price ? `₹${prod.price.toLocaleString('en-IN')}` : ''
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ');
+                                return productHref ? (
+                                  <a
+                                    key={`${prod.productId || prodIdx}_${prod.productName}`}
+                                    href={productHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={tooltip}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 hover:text-indigo-900 border border-indigo-200 hover:border-indigo-400 text-[10px] font-semibold max-w-full transition-colors cursor-pointer"
+                                  >
+                                    <span className="truncate max-w-[175px]">{prod.productName}</span>
+                                    <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                  </a>
+                                ) : (
+                                  <span
+                                    key={`${prod.productId || prodIdx}_${prod.productName}`}
+                                    title={tooltip}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold max-w-full"
+                                  >
+                                    <span className="truncate max-w-[180px]">{prod.productName}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-900 tabular-nums">
                           {visit.visitorCount || 1}
@@ -2116,7 +2249,11 @@ export function ShowroomOverviewDashboard({
       {/* Modal 1: Add Customer Footfall (Customer Visit + Quick Daily Count) */}
       {footfallModalOpen && (
         <div className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden max-h-[92vh] flex flex-col">
+          <div
+            className={`bg-white rounded-xl border border-slate-200 shadow-xl w-full overflow-hidden max-h-[92vh] flex flex-col transition-all ${
+              footfallModalTab === 'customer' ? 'max-w-2xl' : 'max-w-lg'
+            }`}
+          >
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-indigo-600" />
@@ -2272,6 +2409,136 @@ export function ShowroomOverviewDashboard({
                   </div>
                 </div>
 
+                {/* Ready to Ship Interested Product Picker */}
+                <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="text-xs font-semibold text-slate-800">
+                        Ready to Ship Product Interest (Optional)
+                      </label>
+                      <span className="ml-2 text-[11px] font-medium text-slate-500 tabular-nums">
+                        {visitSelectedRtsProducts.length > 0
+                          ? `${visitSelectedRtsProducts.length} selected`
+                          : `${readyToShipOptions.length} available`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRtsPickerVisibleCount(60);
+                        setRtsPickerModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md transition-colors cursor-pointer"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                      <span>Big Photo View ({readyToShipOptions.length})</span>
+                    </button>
+                  </div>
+
+                  {visitSelectedRtsProducts.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {visitSelectedRtsProducts.map((prod) => (
+                        <span
+                          key={prod.productId}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 text-white text-[11px] font-semibold"
+                        >
+                          <span className="truncate max-w-[240px]">{prod.productName}</span>
+                          <button
+                            type="button"
+                            onClick={() => toggleVisitRtsProduct(prod)}
+                            className="hover:text-indigo-200 cursor-pointer"
+                            aria-label={`Remove ${prod.productName}`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={visitRtsSearch}
+                      onChange={(e) => setVisitRtsSearch(e.target.value)}
+                      placeholder="Search Ready to Ship product by name or SKU..."
+                      className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  {readyToShipOptions.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 py-2 text-center">
+                      No Ready to Ship products found yet.
+                    </p>
+                  ) : filteredRtsOptions.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 py-2 text-center">
+                      No matching Ready to Ship product for &ldquo;{visitRtsSearch}&rdquo;.
+                    </p>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                      {filteredRtsOptions.slice(0, 60).map((item) => {
+                        const isSelected = visitSelectedRtsProducts.some(
+                          (p) => p.productId === item.productId
+                        );
+                        return (
+                          <button
+                            key={item.productId}
+                            type="button"
+                            onClick={() => toggleVisitRtsProduct(item)}
+                            className={`w-full px-3 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                              isSelected ? 'bg-indigo-50/90' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="w-12 h-12 rounded-md bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
+                              {item.thumb ? (
+                                <img
+                                  src={item.thumb}
+                                  alt={item.productName}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <PackagePlus className="w-4 h-4 text-slate-400" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug">
+                                {item.productName}
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex items-center gap-2 font-mono mt-0.5">
+                                {item.sku && <span>{item.sku}</span>}
+                                {item.price ? (
+                                  <span className="font-semibold text-slate-700">
+                                    ₹{item.price.toLocaleString('en-IN')}
+                                  </span>
+                                ) : null}
+                                {typeof item.stockQty === 'number' && (
+                                  <span
+                                    className={
+                                      item.stockQty > 0 ? 'text-emerald-600' : 'text-rose-600'
+                                    }
+                                  >
+                                    Qty: {item.stockQty}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div
+                              className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 ${
+                                isSelected
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {isSelected && <CheckCircle2 className="w-3.5 h-3.5" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2414,6 +2681,200 @@ export function ShowroomOverviewDashboard({
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Big Visual Ready to Ship Product Picker */}
+      {footfallModalOpen && rtsPickerModalOpen && (
+        <div className="fixed inset-0 z-[110] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl h-[88vh] flex flex-col overflow-hidden">
+            {/* Header */}
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0 bg-slate-50/70">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Select Ready to Ship Products
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  Showing {filteredRtsOptions.length} of {readyToShipOptions.length} Ready to Ship products ·{' '}
+                  <strong className="text-indigo-700">
+                    {visitSelectedRtsProducts.length} selected
+                  </strong>
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {visitSelectedRtsProducts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setVisitSelectedRtsProducts([])}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setRtsPickerModalOpen(false)}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                >
+                  Done ({visitSelectedRtsProducts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRtsPickerModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                  aria-label="Close product picker"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Search & Selected Chips Bar */}
+            <div className="px-5 py-3 border-b border-slate-200 space-y-2.5 shrink-0 bg-white">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={visitRtsSearch}
+                  onChange={(e) => {
+                    setVisitRtsSearch(e.target.value);
+                    setRtsPickerVisibleCount(60);
+                  }}
+                  placeholder="Search Ready to Ship products by name or SKU (e.g. bed, sofa, chair, table)..."
+                  className="w-full pl-9 pr-9 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500"
+                />
+                {visitRtsSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setVisitRtsSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {visitSelectedRtsProducts.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                  {visitSelectedRtsProducts.map((prod) => (
+                    <span
+                      key={prod.productId}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 text-white text-xs font-semibold"
+                    >
+                      <span className="truncate max-w-[260px]">{prod.productName}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleVisitRtsProduct(prod)}
+                        className="hover:text-indigo-200 cursor-pointer"
+                        aria-label={`Remove ${prod.productName}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Big Visual Photo Card Grid */}
+            <div className="flex-1 overflow-y-auto p-5 bg-slate-50/50">
+              {filteredRtsOptions.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center py-12">
+                  <PackagePlus className="w-8 h-8 text-slate-300 mb-2" />
+                  <p className="text-sm font-semibold text-slate-700">
+                    No matching Ready to Ship products
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Try searching a different keyword or SKU.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+                    {filteredRtsOptions.slice(0, rtsPickerVisibleCount).map((item) => {
+                      const isSelected = visitSelectedRtsProducts.some(
+                        (p) => p.productId === item.productId
+                      );
+                      return (
+                        <button
+                          key={item.productId}
+                          type="button"
+                          onClick={() => toggleVisitRtsProduct(item)}
+                          className={`group rounded-xl border text-left overflow-hidden flex flex-col bg-white transition-all cursor-pointer ${
+                            isSelected
+                              ? 'border-indigo-600 ring-2 ring-indigo-500/30 shadow-md'
+                              : 'border-slate-200 hover:border-indigo-300 hover:shadow-sm'
+                          }`}
+                        >
+                          <div className="aspect-square w-full bg-slate-100 relative overflow-hidden flex items-center justify-center">
+                            {item.thumb ? (
+                              <img
+                                src={item.thumb}
+                                alt={item.productName}
+                                loading="lazy"
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                            ) : (
+                              <PackagePlus className="w-8 h-8 text-slate-300" />
+                            )}
+                            <div
+                              className={`absolute top-2 right-2 w-6 h-6 rounded-full border flex items-center justify-center shadow-xs ${
+                                isSelected
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : 'bg-white/90 border-slate-300 text-transparent'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                            </div>
+                            {typeof item.stockQty === 'number' && (
+                              <span
+                                className={`absolute bottom-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold font-mono shadow-xs ${
+                                  item.stockQty > 0
+                                    ? 'bg-emerald-600/90 text-white'
+                                    : 'bg-rose-600/90 text-white'
+                                }`}
+                              >
+                                Qty: {item.stockQty}
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                            <div className="text-xs font-semibold text-slate-900 line-clamp-2 leading-snug">
+                              {item.productName}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                              <span className="text-[10px] font-mono text-slate-500 truncate">
+                                {item.sku}
+                              </span>
+                              {item.price ? (
+                                <span className="text-xs font-bold text-slate-900 tabular-nums shrink-0">
+                                  ₹{item.price.toLocaleString('en-IN')}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {filteredRtsOptions.length > rtsPickerVisibleCount && (
+                    <div className="mt-5 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setRtsPickerVisibleCount((c) => c + 60)}
+                        className="px-5 py-2 text-xs font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-lg shadow-2xs cursor-pointer"
+                      >
+                        Load More Products ({filteredRtsOptions.length - rtsPickerVisibleCount} remaining)
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

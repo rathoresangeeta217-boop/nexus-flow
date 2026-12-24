@@ -1398,8 +1398,8 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
           for (let k = 1; k < numPersons; k++) {
             intermediateXPositions.push(-halfW + k * stationWidth);
           }
-        } else if (widthM >= 1.8) {
-          intermediateXPositions.push(0); // Single center support leg for wide 1P desks
+        } else if (widthM >= 1.8 && (Math.round(widthM * 1000) !== 1800 || setup?.includeMiddleLeg !== false)) {
+          intermediateXPositions.push(0); // Single center support leg for wide 1P desks (optional on 1800mm)
         }
 
         // Front intermediate middle leg is recessed inside by 160mm (0.16m) for ergonomic knee clearance
@@ -2525,7 +2525,7 @@ export const Workstation3DViewer: React.FC<Workstation3DViewerProps> = ({
         for (let k = 1; k < cols; k++) {
           intermediateXPositions.push(-halfW + k * colW);
         }
-      } else if (widthM >= 1.8) {
+      } else if (widthM >= 1.8 && (Math.round(widthM * 1000) !== 1800 || setup?.includeMiddleLeg !== false)) {
         intermediateXPositions.push(0);
       }
 

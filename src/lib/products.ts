@@ -829,6 +829,7 @@ export interface ProductDetails {
   totalUnitPrice?: string;
   perUnitPrice?: string;
   category?: string;
+  subCategory?: string;
   isBestSeller?: boolean;
   tableType?: TableFilterType;
   tableStyles?: TableStyleOption[];
@@ -849,6 +850,7 @@ export interface Product {
   vendorName: string;
   details?: ProductDetails;
   category?: string;
+  subCategory?: string;
   isBestSeller?: boolean;
   tableType?: TableFilterType;
   tableStyles?: TableStyleOption[];
@@ -882,6 +884,11 @@ export const resolveProductChairType = (p?: Partial<Product> | null): ChairFilte
   if (raw === 'staff chair' || raw === 'staff') return 'Staff Chair';
   if (raw === 'visitor chair' || raw === 'visitor') return 'Visitor Chair';
   return '';
+};
+
+export const resolveProductSubCategory = (p?: Partial<Product> | null): string => {
+  const raw = String(p?.subCategory ?? (p?.details as any)?.subCategory ?? '').trim().replace(/\s+/g, ' ');
+  return raw.slice(0, 80);
 };
 
 export const matchesChairTypeFilter = (
@@ -1046,6 +1053,7 @@ const mapProductDocSnap = (docSnap: { id: string; data: () => any }): Product =>
     tableType: (data.tableType !== undefined ? data.tableType : (data.details?.tableType || '')) as TableFilterType,
     tableStyles: resolveProductTableStyles(data),
     chairType: resolveProductChairType(data),
+    subCategory: resolveProductSubCategory(data),
   } as Product;
 };
 
@@ -1747,6 +1755,14 @@ export const isCategoryMatch = (productCategory?: string, targetCategory?: strin
   const compactTarget = normTarget.replace(/[^a-z0-9]/g, '');
   const compactProduct = normProduct.replace(/[^a-z0-9]/g, '');
   if (compactTarget === 'readytoship' && compactProduct === 'readytoship') return true;
+
+  // Domestic Almirah flexible matching (Almirah / Almera)
+  if (
+    (normTarget.includes('domestic almirah') || normTarget.includes('domestic almera')) &&
+    (normProduct.includes('domestic almirah') || normProduct.includes('domestic almera'))
+  ) {
+    return true;
+  }
 
   return false;
 };

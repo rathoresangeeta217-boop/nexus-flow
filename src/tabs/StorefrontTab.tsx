@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, deleteProduct, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, resolveProductChairType, matchesChairTypeFilter, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, deleteProduct, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, resolveProductChairType, matchesChairTypeFilter, resolveProductSubCategory, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import {
   calculateWorkstationCost,
@@ -98,7 +98,7 @@ const resolveColorHexForLabel = (label: string, explicitHex?: string): string =>
   return '#94a3b8';
 };
 import { useAuth } from '../contexts/AuthContext';
-import { subscribeToStorefrontBanner, saveStorefrontBanner, removeStorefrontBanner } from '../lib/storefrontSettings';
+import { subscribeToStorefrontBanner, saveStorefrontBanner, removeStorefrontBanner, subscribeToReadyToShipSubcategories } from '../lib/storefrontSettings';
 import { getTableTopHex, getScreenHex, getLegHex } from '../components/WorkstationLiveRenderer';
 import { Workstation3DViewer } from '../components/Workstation3DViewer';
 import { WorkstationTechnicalInfographicModal } from '../components/WorkstationTechnicalInfographicModal';
@@ -266,6 +266,7 @@ export function StorefrontTab({
   const [selectedPriceRanges, setSelectedPriceRanges] = useState<string[]>([]);
   const [selectedSizeFilters, setSelectedSizeFilters] = useState<string[]>([]);
   const [bestSellerOnly, setBestSellerOnly] = useState(false);
+  const [rtsSubCategories, setRtsSubCategories] = useState<string[]>([]);
   const [copiedShareToast, setCopiedShareToast] = useState(false);
   const [pendingCloudSyncCount, setPendingCloudSyncCount] = useState(0);
   const [localSavedPhotoCount, setLocalSavedPhotoCount] = useState(0);
@@ -391,7 +392,11 @@ export function StorefrontTab({
   };
   useEffect(() => {
     const unsubBanner = subscribeToStorefrontBanner(setBannerUrl);
-    return () => unsubBanner();
+    const unsubRtsSubCats = subscribeToReadyToShipSubcategories(setRtsSubCategories);
+    return () => {
+      unsubBanner();
+      unsubRtsSubCats();
+    };
   }, []);
 
   const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -574,6 +579,7 @@ export function StorefrontTab({
           prev.price === fresh.price &&
           prev.tableType === fresh.tableType &&
           prev.chairType === fresh.chairType &&
+          prev.subCategory === fresh.subCategory &&
           JSON.stringify(prev.tableStyles || []) === JSON.stringify(fresh.tableStyles || []) &&
           JSON.stringify(prev.suppressedStandardVariants || []) === JSON.stringify(fresh.suppressedStandardVariants || []) &&
           JSON.stringify(prev.sizeMaterialPrices || {}) === JSON.stringify(fresh.sizeMaterialPrices || {}) &&
@@ -809,7 +815,7 @@ export function StorefrontTab({
     "Ready to Ship",
     ...catalogOnlyProducts.map(p => p.category || p.details?.category).filter(Boolean),
     "Office Studio", "Executive Table", "Conference Table", "Reception Table", "Workstations", "Storages", "Seating Series",
-    "Homes", "Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks",
+    "Homes", "Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Domestic Almirah", "Desks",
     "Educational & Institutional", "School desks & chairs", "Library furniture", "Admin Furniture",
     "Factories & Warehouses", "Racks", "Lockers", "Customize",
     "Catalogues"
@@ -987,6 +993,9 @@ export function StorefrontTab({
         }
         if (groupTitle === 'Type' && norm === 'visitor chair') {
           return matchesChairTypeFilter(p, 'Visitor Chair');
+        }
+        if (groupTitle === 'Subcategory') {
+          return resolveProductSubCategory(p).toLowerCase() === norm;
         }
         if (groupTitle === 'Style' && norm === 'l-shape') {
           return matchesTableStyleFilter(p, 'L-Shape');
@@ -1351,7 +1360,7 @@ export function StorefrontTab({
       );
 
       const setupKey = effectiveWsSetup 
-        ? `_${effectiveWsSetup.dimensions}_${effectiveWsSetup.material}_${effectiveWsSetup.thickness}_${effectiveWsSetup.tableTopColor}_${effectiveWsSetup.screenColor}_${effectiveWsSetup.middlePartition}_${effectiveWsSetup.legColor}_${effectiveWsSetup.legSize}_${effectiveWsSetup.legStyle}` 
+        ? `_${effectiveWsSetup.dimensions}_${effectiveWsSetup.material}_${effectiveWsSetup.thickness}_${effectiveWsSetup.tableTopColor}_${effectiveWsSetup.screenColor}_${effectiveWsSetup.middlePartition}_${effectiveWsSetup.legColor}_${effectiveWsSetup.legSize}_${effectiveWsSetup.legStyle}_${effectiveWsSetup.includeMiddleLeg !== false ? 'midleg' : 'nomidleg'}` 
         : (selectedOptionsSummary ? `_${selectedOptionsSummary}` : '');
 
       const cartItemId = `${product.docId || product.id}_${variant?.id || 'base'}${setupKey}`;
@@ -1437,7 +1446,7 @@ export function StorefrontTab({
                 },
                 {
                   name: 'Homes',
-                  subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks"]
+                  subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Domestic Almirah", "Desks"]
                 },
                 {
                   name: 'Educational & Institutional',
@@ -1620,7 +1629,7 @@ export function StorefrontTab({
             },
             {
               name: 'Homes',
-              subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks"]
+              subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Domestic Almirah", "Desks"]
             },
             {
               name: 'Educational & Institutional',
@@ -1771,7 +1780,7 @@ export function StorefrontTab({
               },
               {
                 name: 'Homes',
-                subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Desks"]
+                subItems: ["Sofa/couch", "Armchairs/recliners", "Coffee table", "TV unit/entertainment console", "Side/end tables", "Dining sets", "Beds", "Wardrobes", "Domestic Almirah", "Desks"]
               },
               {
                 name: 'Educational & Institutional',
@@ -2193,7 +2202,14 @@ export function StorefrontTab({
                   }
                   if (ws.tableTopColor) summaryParts.push(`Top Finish: ${ws.tableTopColor}`);
                   if (ws.metalPipeThickness || ws.legStyle) {
-                    summaryParts.push(`Legs: ${ws.metalPipeThickness || '50x50'} ${ws.legStyle || 'Straight legs'}${ws.legColor ? ` (${ws.legColor})` : ''}`);
+                    const widthParsed = parseMm(ws.widthPerPerson || ws.dimensions, 1200);
+                    const middleLegNote =
+                      widthParsed === 1800
+                        ? ws.includeMiddleLeg === false
+                          ? ' • Middle Leg: Excluded'
+                          : ' • Middle Leg: Included'
+                        : '';
+                    summaryParts.push(`Legs: ${ws.metalPipeThickness || '50x50'} ${ws.legStyle || 'Straight legs'}${ws.legColor ? ` (${ws.legColor})` : ''}${middleLegNote}`);
                   }
                   if (ws.frontScreen) {
                     summaryParts.push(
@@ -2720,6 +2736,11 @@ export function StorefrontTab({
                           {resolveProductChairType(selectedProduct) && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
                               {resolveProductChairType(selectedProduct)}
+                            </span>
+                          )}
+                          {resolveProductSubCategory(selectedProduct) && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              {resolveProductSubCategory(selectedProduct)}
                             </span>
                           )}
                           {resolveProductTableStyles(selectedProduct).map((st) => (
@@ -3903,6 +3924,28 @@ export function StorefrontTab({
                     const isSeatingFilterView =
                       selectedCategory.toLowerCase().includes('seating') ||
                       selectedCategory.toLowerCase().includes('sitting');
+                    const isReadyToShipFilterView = isCategoryMatch(selectedCategory, 'Ready to Ship');
+                    const effectiveRtsSubCats = (() => {
+                      if (!isReadyToShipFilterView) return [] as string[];
+                      const seen = new Set<string>();
+                      const merged: string[] = [];
+                      const addVal = (val: string) => {
+                        const clean = val.trim();
+                        if (!clean) return;
+                        const k = clean.toLowerCase();
+                        if (seen.has(k)) return;
+                        seen.add(k);
+                        merged.push(clean);
+                      };
+                      rtsSubCategories.forEach(addVal);
+                      displayProducts.forEach((prod) => {
+                        if (!prod || prod.customizedProjectId) return;
+                        const cat = prod.category || prod.details?.category;
+                        if (!isCategoryMatch(cat, 'Ready to Ship')) return;
+                        addVal(resolveProductSubCategory(prod));
+                      });
+                      return merged;
+                    })();
                     const categoryFilters: Record<string, {title: string, options: string[]}[]> = {
                       "Workstation's": [
                         { title: "Type", options: ["Face to face", "Wall facing", "Cubical"] }
@@ -3924,6 +3967,10 @@ export function StorefrontTab({
                       ? categoryFilters["Executive Table"]
                       : isSeatingFilterView
                       ? categoryFilters["Seating Series"]
+                      : isReadyToShipFilterView
+                      ? (effectiveRtsSubCats.length > 0
+                          ? [{ title: "Subcategory", options: effectiveRtsSubCats }]
+                          : undefined)
                       : categoryFilters[selectedCategory];
                     const sizeOptions = isExecFilterView
                       ? ['5 x 2 feet', '6 x 2.5 feet', '7 x 2.5 feet', '8 x 3 feet']
@@ -4170,6 +4217,7 @@ export function StorefrontTab({
                       const tableType = resolveProductTableType(product);
                       const tableStyles = resolveProductTableStyles(product);
                       const chairType = resolveProductChairType(product);
+                      const subCategoryLabel = resolveProductSubCategory(product);
                       const distinctSizes = Array.from(new Set(validVariants.map(v => v?.size).filter(Boolean)));
                       const colorSwatches = validVariants.filter(
                         v => v && (isColorComboVariant(v) || v.colorCode || v.color)
@@ -4215,6 +4263,7 @@ export function StorefrontTab({
                                       product.isBestSeller ? 'Best Seller' : null,
                                       tableType || null,
                                       chairType || null,
+                                      subCategoryLabel || null,
                                       ...tableStyles,
                                       distinctSizes.length > 0
                                         ? `${distinctSizes.length} ${distinctSizes.length === 1 ? 'Size' : 'Sizes'}`
@@ -5251,8 +5300,9 @@ function WorkstationSetup({
   // 6. Understructure metal pipe thickness: 40x40 or 50x50
   const [metalPipeThickness, setMetalPipeThickness] = useState<'40x40' | '50x50'>('50x50');
 
-  // 7. Leg Style: Straight legs, U-shaped leg, Angular leg
+  // 7. Leg Style: Straight legs, U-shaped leg, Angular leg + optional middle support leg on 1800 mm width
   const [legStyle, setLegStyle] = useState('Straight legs');
+  const [includeMiddleLeg, setIncludeMiddleLeg] = useState(true);
 
   // 8. Front Modesty Panel & Side CNC Sheet (independent controls)
   const [includeModesty, setIncludeModesty] = useState(true);
@@ -5332,6 +5382,7 @@ function WorkstationSetup({
     understructureType: 'metal-pipe',
     metalPipeThickness,
     legStyle,
+    includeMiddleLeg: wNum === 1800 ? includeMiddleLeg : true,
     includeModesty,
     includeCncSheet,
     frontScreen,
@@ -5371,6 +5422,7 @@ function WorkstationSetup({
         metalPipeThickness,
         legStyle,
         legSize: metalPipeThickness,
+        includeMiddleLeg: wNum === 1800 ? includeMiddleLeg : true,
         modesty: includeModesty ? 'Included' : 'None',
         includeCncSheet,
         cncSheet: includeCncSheet,
@@ -5409,6 +5461,7 @@ function WorkstationSetup({
     isLaminateApplicable,
     metalPipeThickness,
     legStyle,
+    includeMiddleLeg,
     includeModesty,
     includeCncSheet,
     frontScreen,
@@ -5545,6 +5598,45 @@ function WorkstationSetup({
               </select>
             </div>
           </div>
+
+          {wNum === 1800 && (
+            <div className="mb-3 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <span className="block text-xs font-extrabold text-slate-900">
+                  Middle Support Leg (1800 mm Width)
+                </span>
+                <span className="text-[11px] text-slate-600">
+                  {includeMiddleLeg
+                    ? 'Center support leg included for extra rigidity on 1800 mm span'
+                    : 'Center support leg excluded for an open under-desk span'}
+                </span>
+              </div>
+              <div className="inline-flex items-center p-0.5 bg-white border border-indigo-200 rounded-lg shrink-0 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setIncludeMiddleLeg(true)}
+                  className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    includeMiddleLeg
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Include Middle Leg
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncludeMiddleLeg(false)}
+                  className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    !includeMiddleLeg
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Exclude Middle Leg
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Quick presets & Seater count */}
           <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -6232,7 +6324,7 @@ function WorkstationSetup({
               <div>
                 <span className="text-slate-500 block text-[10px]">LEGS & UNDERSTRUCTURE</span>
                 <span className="font-semibold text-amber-300 truncate block">
-                  {metalPipeThickness} • {legStyle} {includeCncSheet ? '+ CNC' : ''} {!includeModesty ? '• No Front Modesty' : ''}
+                  {metalPipeThickness} • {legStyle} {wNum === 1800 ? (includeMiddleLeg ? '• Middle Leg' : '• No Middle Leg') : ''} {includeCncSheet ? '+ CNC' : ''} {!includeModesty ? '• No Front Modesty' : ''}
                 </span>
               </div>
               <div>
