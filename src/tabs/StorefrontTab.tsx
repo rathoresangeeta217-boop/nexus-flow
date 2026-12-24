@@ -14,7 +14,7 @@ import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, Trash2, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
+import { ShoppingCart, Search, Menu, SlidersHorizontal, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, Trash2, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getProductImages, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
@@ -252,6 +252,77 @@ export function StorefrontTab({
     };
   }, [openDesktopNav]);
   const [pictureToast, setPictureToast] = useState(false);
+  const [hoverZoom, setHoverZoom] = useState<{
+    active: boolean;
+    xPct: number;
+    yPct: number;
+    lensLeftPct: number;
+    lensTopPct: number;
+    src: string;
+  }>({ active: false, xPct: 50, yPct: 50, lensLeftPct: 33, lensTopPct: 33, src: '' });
+
+  useEffect(() => {
+    setHoverZoom((prev) => (prev.active ? { ...prev, active: false } : prev));
+  }, [selectedProduct?.docId, selectedProduct?.id, activeImageSrc, visualizerView]);
+
+  const handleProductPhotoMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (typeof window !== 'undefined' && window.matchMedia && !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      return;
+    }
+    const container = e.currentTarget;
+    const imgEl = container.querySelector('img') as HTMLImageElement | null;
+    const liveSrc = imgEl?.currentSrc || imgEl?.src || '';
+    if (!imgEl || !liveSrc || imgEl.naturalWidth === 0) {
+      if (hoverZoom.active) setHoverZoom((prev) => ({ ...prev, active: false }));
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    // Compute exact rendered image rect inside object-contain container so lens tracks pixels accurately
+    const natRatio = imgEl.naturalWidth / Math.max(1, imgEl.naturalHeight);
+    const boxRatio = rect.width / rect.height;
+    let renderW = rect.width;
+    let renderH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (natRatio > boxRatio) {
+      renderH = rect.width / natRatio;
+      offsetY = (rect.height - renderH) / 2;
+    } else {
+      renderW = rect.height * natRatio;
+      offsetX = (rect.width - renderW) / 2;
+    }
+
+    const relX = e.clientX - rect.left - offsetX;
+    const relY = e.clientY - rect.top - offsetY;
+    if (relX < 0 || relX > renderW || relY < 0 || relY > renderH) {
+      if (hoverZoom.active) setHoverZoom((prev) => ({ ...prev, active: false }));
+      return;
+    }
+
+    const xPct = Math.max(0, Math.min(100, (relX / renderW) * 100));
+    const yPct = Math.max(0, Math.min(100, (relY / renderH) * 100));
+
+    // Lens indicator position in container percentage (lens is 34% x 34%)
+    const rawLeft = ((e.clientX - rect.left) / rect.width) * 100 - 17;
+    const rawTop = ((e.clientY - rect.top) / rect.height) * 100 - 17;
+    const lensLeftPct = Math.max(0, Math.min(66, rawLeft));
+    const lensTopPct = Math.max(0, Math.min(66, rawTop));
+
+    setHoverZoom({
+      active: true,
+      xPct,
+      yPct,
+      lensLeftPct,
+      lensTopPct,
+      src: liveSrc,
+    });
+  };
+
+  const handleProductPhotoMouseLeave = () => {
+    setHoverZoom((prev) => (prev.active ? { ...prev, active: false } : prev));
+  };
   const [enhanceToast, setEnhanceToast] = useState<string | null>(null);
   const [isEnhancingPhoto, setIsEnhancingPhoto] = useState(false);
   const [isQualityModalOpen, setIsQualityModalOpen] = useState(false);
@@ -266,6 +337,7 @@ export function StorefrontTab({
   const [selectedPriceRanges, setSelectedPriceRanges] = useState<string[]>([]);
   const [selectedSizeFilters, setSelectedSizeFilters] = useState<string[]>([]);
   const [bestSellerOnly, setBestSellerOnly] = useState(false);
+  const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [rtsSubCategories, setRtsSubCategories] = useState<string[]>([]);
   const [copiedShareToast, setCopiedShareToast] = useState(false);
   const [pendingCloudSyncCount, setPendingCloudSyncCount] = useState(0);
@@ -2331,7 +2403,7 @@ export function StorefrontTab({
 
                 return (
                   <>
-                    <div className="w-full lg:w-[54%] flex gap-4 shrink-0 lg:sticky lg:top-20 lg:self-start z-20">
+                    <div className="w-full lg:w-[54%] flex flex-col-reverse md:flex-row gap-3 md:gap-4 shrink-0 lg:sticky lg:top-20 lg:self-start z-20">
                       {/* Left Vertical Thumbnails Sidebar */}
                       {(() => {
                         const angleImages: string[] = [];
@@ -2408,13 +2480,13 @@ export function StorefrontTab({
 
                         return (
                           <>
-                            <div className="w-16 lg:w-[72px] shrink-0 flex flex-col gap-3 max-h-[660px] overflow-y-auto custom-scrollbar pr-0.5">
+                            <div className="w-full md:w-16 lg:w-[72px] shrink-0 flex flex-row md:flex-col gap-2.5 md:gap-3 md:max-h-[660px] overflow-x-auto md:overflow-x-visible md:overflow-y-auto custom-scrollbar pb-1 md:pb-0 md:pr-0.5">
                               {/* 3D CAD Visualizer Thumbnail for Workstations */}
                               {isWorkstation && (
                                 <button
                                   type="button"
                                   onClick={() => setVisualizerView('3d')}
-                                  className={`aspect-square rounded-xl border-2 flex flex-col items-center justify-center p-1 cursor-pointer transition-colors ${
+                                  className={`w-16 h-16 md:w-full md:h-auto shrink-0 aspect-square rounded-xl border-2 flex flex-col items-center justify-center p-1 cursor-pointer transition-colors ${
                                     visualizerView === '3d' 
                                       ? 'border-slate-900 bg-slate-100' 
                                       : 'border-slate-200 hover:border-slate-400 bg-slate-50'
@@ -2433,7 +2505,7 @@ export function StorefrontTab({
                                     setActiveImageSrc(null);
                                     setVisualizerView('photo');
                                   }}
-                                  className={`aspect-square rounded-xl border-2 flex items-center justify-center p-1 cursor-pointer transition-colors overflow-hidden bg-white ${
+                                  className={`w-16 h-16 md:w-full md:h-auto shrink-0 aspect-square rounded-xl border-2 flex items-center justify-center p-1 cursor-pointer transition-colors overflow-hidden bg-white ${
                                     isPhotoMode && !activeImageSrc ? 'border-slate-900' : 'border-slate-200 hover:border-slate-400'
                                   }`}
                                   title="Product Photo"
@@ -2456,7 +2528,7 @@ export function StorefrontTab({
                                         setActiveImageSrc(src);
                                         setVisualizerView('photo');
                                       }}
-                                      className={`aspect-square rounded-xl flex items-center justify-center p-1.5 cursor-pointer transition-colors overflow-hidden bg-white ${
+                                      className={`w-16 h-16 md:w-full md:h-auto shrink-0 aspect-square rounded-xl flex items-center justify-center p-1.5 cursor-pointer transition-colors overflow-hidden bg-white ${
                                         isSelected 
                                           ? 'border-2 border-slate-900' 
                                           : 'border border-slate-200 hover:border-slate-400 opacity-85 hover:opacity-100'
@@ -2502,7 +2574,10 @@ export function StorefrontTab({
                               )}
 
                               {/* Bottom-right subtle image actions */}
-                              <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
+                              <div
+                                className="absolute bottom-3 right-3 z-20 flex items-center gap-2"
+                                onMouseEnter={handleProductPhotoMouseLeave}
+                              >
                                   {canManageStorefront && visualizerView === 'photo' && (
                                     <button
                                       type="button"
@@ -2577,24 +2652,58 @@ export function StorefrontTab({
                                 </div>
                               ) : (
                                 <div 
-                                  className="w-full h-full aspect-square flex items-center justify-center cursor-zoom-in relative"
+                                  className="w-full h-full aspect-square flex items-center justify-center cursor-crosshair relative overflow-hidden"
                                   onClick={() => setIsPhotoFullscreen(true)}
+                                  onMouseMove={handleProductPhotoMouseMove}
+                                  onMouseLeave={handleProductPhotoMouseLeave}
                                 >
-                                  {restoredSelectedHd && (!activeImageSrc || activeImageSrc === selectedProduct.productImageData || activeImageSrc === selectedProduct.thumbnailData || activeImageSrc === selectedProductCloudMedia?.primaryImage) ? (
-                                    <img src={restoredSelectedHd} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200" />
-                                  ) : activeImageSrc ? (
-                                    <img src={activeImageSrc} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200" />
-                                  ) : activeVariant?.imageData ? (
-                                    <img src={activeVariant.imageData} alt={activeVariant.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200" />
-                                  ) : (
-                                    <StorefrontProductImage 
-                                      variantId={activeVariant?.id} 
-                                      productId={selectedProduct.docId || selectedProduct.id}
-                                      docId={selectedProduct.docId}
-                                      customSrc={resolvedCurrentImageSrc}
-                                      productName={selectedProduct.name}
-                                      className="w-full h-full object-contain"
+                                  <div
+                                    className="w-full h-full flex items-center justify-center transition-transform duration-150 ease-out lg:!transform-none"
+                                    style={
+                                      hoverZoom.active && (typeof window === 'undefined' || window.innerWidth < 1024)
+                                        ? {
+                                            transform: 'scale(2.15)',
+                                            transformOrigin: `${hoverZoom.xPct}% ${hoverZoom.yPct}%`,
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    {restoredSelectedHd && (!activeImageSrc || activeImageSrc === selectedProduct.productImageData || activeImageSrc === selectedProduct.thumbnailData || activeImageSrc === selectedProductCloudMedia?.primaryImage) ? (
+                                      <img src={restoredSelectedHd} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200 select-none" draggable={false} />
+                                    ) : activeImageSrc ? (
+                                      <img src={activeImageSrc} alt={selectedProduct.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200 select-none" draggable={false} />
+                                    ) : activeVariant?.imageData ? (
+                                      <img src={activeVariant.imageData} alt={activeVariant.name} referrerPolicy="no-referrer" className="w-full h-full object-contain transition-opacity duration-200 select-none" draggable={false} />
+                                    ) : (
+                                      <StorefrontProductImage 
+                                        variantId={activeVariant?.id} 
+                                        productId={selectedProduct.docId || selectedProduct.id}
+                                        docId={selectedProduct.docId}
+                                        customSrc={resolvedCurrentImageSrc}
+                                        productName={selectedProduct.name}
+                                        className="w-full h-full object-contain select-none"
+                                      />
+                                    )}
+                                  </div>
+
+                                  {/* Amazon-style translucent hover lens box (desktop lg+) */}
+                                  {hoverZoom.active && hoverZoom.src && (
+                                    <div
+                                      aria-hidden="true"
+                                      className="hidden lg:block absolute w-[34%] h-[34%] pointer-events-none z-10 rounded-lg border-2 border-indigo-500/75 bg-indigo-500/12 shadow-[0_0_0_9999px_rgba(15,23,42,0.08)]"
+                                      style={{
+                                        left: `${hoverZoom.lensLeftPct}%`,
+                                        top: `${hoverZoom.lensTopPct}%`,
+                                      }}
                                     />
+                                  )}
+
+                                  {/* Subtle Amazon-style hover hint (desktop only, hides while zooming) */}
+                                  {!hoverZoom.active && (
+                                    <div className="hidden lg:flex items-center gap-1.5 absolute bottom-3 left-3 z-10 px-2.5 py-1 rounded-full bg-white/90 border border-slate-200/90 text-[11px] font-medium text-slate-500 pointer-events-none shadow-2xs">
+                                      <ZoomIn className="w-3 h-3 text-slate-400" />
+                                      <span>Hover to zoom</span>
+                                    </div>
                                   )}
 
                                   {canManageStorefront && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && !activeImageSrc && !activeVariant?.imageData && !resolvedCurrentImageSrc && (
@@ -2640,6 +2749,7 @@ export function StorefrontTab({
                                 <>
                                   <button
                                     type="button"
+                                    onMouseEnter={handleProductPhotoMouseLeave}
                                     onClick={e => { e.stopPropagation(); handlePrevImg(); }}
                                     className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-slate-900/90 hover:bg-black text-white shadow-md flex items-center justify-center transition-colors cursor-pointer"
                                     title="Previous Image"
@@ -2648,6 +2758,7 @@ export function StorefrontTab({
                                   </button>
                                   <button
                                     type="button"
+                                    onMouseEnter={handleProductPhotoMouseLeave}
                                     onClick={e => { e.stopPropagation(); handleNextImg(); }}
                                     className="absolute right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-slate-900/90 hover:bg-black text-white shadow-md flex items-center justify-center transition-colors cursor-pointer"
                                     title="Next Image"
@@ -2714,7 +2825,26 @@ export function StorefrontTab({
                     </div>
 
                     {/* Right: Clean Editorial D2C Purchase Column */}
-                    <div className="w-full lg:w-[46%] flex flex-col min-w-0">
+                    <div className="w-full lg:w-[46%] flex flex-col min-w-0 relative">
+                      {/* Amazon-style Magnified Zoom Preview Flyout (desktop lg+) */}
+                      {hoverZoom.active && hoverZoom.src && (
+                        <div
+                          aria-hidden="true"
+                          className="hidden lg:block absolute top-0 left-0 right-0 z-40 h-[560px] max-h-[80vh] rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden pointer-events-none"
+                        >
+                          <div
+                            className="w-full h-full bg-no-repeat bg-white"
+                            style={{
+                              backgroundImage: `url("${hoverZoom.src}")`,
+                              backgroundSize: '260%',
+                              backgroundPosition: `${hoverZoom.xPct}% ${hoverZoom.yPct}%`,
+                            }}
+                          />
+                          <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-slate-900/80 text-white text-[11px] font-semibold backdrop-blur-xs">
+                            2.6× Zoom
+                          </div>
+                        </div>
+                      )}
                       {/* Rating Line + Promo Badge */}
                       <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
                         <div className="flex items-center gap-1.5 text-xs sm:text-[13px] text-slate-600 flex-wrap">
@@ -3884,203 +4014,296 @@ export function StorefrontTab({
               )}
             </div>
 
-            <div className="flex flex-col lg:flex-row gap-8 items-start">
-              {/* Left Sidebar: Filters */}
-              {!searchQuery && selectedCategory !== 'All' && (
-                <aside className="w-full lg:w-64 shrink-0 bg-white p-5 rounded-xl border border-slate-200 shadow-sm sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto hidden md:block">
-                  <div className="flex items-center justify-between mb-5">
-                    <h3 className="font-bold text-base text-slate-900 uppercase tracking-wider">Filters</h3>
-                    {hasActiveSidebarFilters && (
+            <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start">
+              {/* Sidebar & Mobile Filters Drawer */}
+              {!searchQuery && selectedCategory !== 'All' && (() => {
+                const isExecFilterView = isExecutiveTableCategory(selectedCategory);
+                const isSeatingFilterView =
+                  selectedCategory.toLowerCase().includes('seating') ||
+                  selectedCategory.toLowerCase().includes('sitting');
+                const isReadyToShipFilterView = isCategoryMatch(selectedCategory, 'Ready to Ship');
+                const effectiveRtsSubCats = (() => {
+                  if (!isReadyToShipFilterView) return [] as string[];
+                  const seen = new Set<string>();
+                  const merged: string[] = [];
+                  const addVal = (val: string) => {
+                    const clean = val.trim();
+                    if (!clean) return;
+                    const k = clean.toLowerCase();
+                    if (seen.has(k)) return;
+                    seen.add(k);
+                    merged.push(clean);
+                  };
+                  rtsSubCategories.forEach(addVal);
+                  displayProducts.forEach((prod) => {
+                    if (!prod || prod.customizedProjectId) return;
+                    const cat = prod.category || prod.details?.category;
+                    if (!isCategoryMatch(cat, 'Ready to Ship')) return;
+                    addVal(resolveProductSubCategory(prod));
+                  });
+                  return merged;
+                })();
+                const categoryFilters: Record<string, {title: string, options: string[]}[]> = {
+                  "Workstation's": [
+                    { title: "Type", options: ["Face to face", "Wall facing", "Cubical"] }
+                  ],
+                  "Executive Table": [
+                    { title: "Type", options: ["MD Table", "Manager Table"] },
+                    { title: "Style", options: ["L-Shape", "Simple", "Metal Base"] }
+                  ],
+                  "Conference Table": [
+                    { title: "Type", options: ["Premium", "Luxery", "Eco"] },
+                    { title: "Style", options: ["Simple (Metal Structure)", "Simple (Wood structure)", "U Shape design", "Oval Design"] }
+                  ],
+                  "Seating Series": [
+                    { title: "Type", options: ["Executive Chair", "Staff Chair", "Visitor Chair"] }
+                  ]
+                };
+
+                const filters = isExecFilterView
+                  ? categoryFilters["Executive Table"]
+                  : isSeatingFilterView
+                  ? categoryFilters["Seating Series"]
+                  : isReadyToShipFilterView
+                  ? (effectiveRtsSubCats.length > 0
+                      ? [{ title: "Subcategory", options: effectiveRtsSubCats }]
+                      : undefined)
+                  : categoryFilters[selectedCategory];
+                const sizeOptions = isExecFilterView
+                  ? ['5 x 2 feet', '6 x 2.5 feet', '7 x 2.5 feet', '8 x 3 feet']
+                  : ['Small', 'Medium', 'Large'];
+
+                const activeFilterCount =
+                  Object.values(selectedFilterOptions).reduce((acc, arr) => acc + arr.length, 0) +
+                  selectedPriceRanges.length +
+                  selectedSizeFilters.length +
+                  (bestSellerOnly ? 1 : 0);
+
+                const renderFilterControls = () => (
+                  <>
+                    {/* Best Seller Filter */}
+                    <div className="mb-6">
+                      <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Featured</h4>
+                      <label className="flex items-center gap-3 cursor-pointer group">
+                        <input
+                          type="checkbox"
+                          checked={bestSellerOnly}
+                          onChange={() => setBestSellerOnly(prev => !prev)}
+                          className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
+                        />
+                        <span className={`text-sm transition-colors flex items-center gap-1.5 ${bestSellerOnly ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
+                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                          Best Seller
+                        </span>
+                      </label>
+                    </div>
+
+                    {filters && filters.map(filterGroup => (
+                      <div key={filterGroup.title} className="mb-6">
+                        <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">{filterGroup.title}</h4>
+                        <div className="space-y-2.5">
+                          {filterGroup.options.map(option => {
+                            const activeList = selectedFilterOptions[filterGroup.title] || [];
+                            const isStyleGroup = filterGroup.title === 'Style' && isExecFilterView;
+                            const isLShapeActive = activeList.includes('L-Shape');
+                            const isSimpleActive = activeList.includes('Simple');
+                            if (isStyleGroup && isLShapeActive && option === 'Simple') return null;
+                            if (isStyleGroup && isSimpleActive && option === 'L-Shape') return null;
+
+                            const isChecked = activeList.includes(option);
+                            return (
+                              <label key={option} className="flex items-center gap-3 cursor-pointer group">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    setSelectedFilterOptions((prev) => {
+                                      const curr = prev[filterGroup.title] || [];
+                                      let next = curr.includes(option)
+                                        ? curr.filter((x) => x !== option)
+                                        : [...curr, option];
+                                      if (isStyleGroup) {
+                                        if (option === 'L-Shape' && next.includes('L-Shape')) {
+                                          next = next.filter((x) => x !== 'Simple');
+                                        } else if (option === 'Simple' && next.includes('Simple')) {
+                                          next = next.filter((x) => x !== 'L-Shape');
+                                        }
+                                      }
+                                      return { ...prev, [filterGroup.title]: next };
+                                    });
+                                  }}
+                                  className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
+                                />
+                                <span className={`text-sm transition-colors ${isChecked ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
+                                  {option}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className="mb-6">
+                      <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Price</h4>
+                      <div className="space-y-2.5">
+                        {['Under ₹10,000', '₹10,000 - ₹20,000', '₹20,000 - ₹50,000', 'Over ₹50,000'].map(price => {
+                          const isChecked = selectedPriceRanges.includes(price);
+                          return (
+                            <label key={price} className="flex items-center gap-3 cursor-pointer group">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {
+                                  setSelectedPriceRanges((prev) =>
+                                    prev.includes(price) ? prev.filter((x) => x !== price) : [...prev, price]
+                                  );
+                                }}
+                                className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
+                              />
+                              <span className={`text-sm transition-colors ${isChecked ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
+                                {price}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="pb-1">
+                      <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Size</h4>
+                      <div className={isExecFilterView ? 'grid grid-cols-2 gap-2' : 'flex flex-wrap gap-2'}>
+                        {sizeOptions.map(size => {
+                          const isSelected = selectedSizeFilters.includes(size);
+                          return (
+                            <button
+                              key={size}
+                              type="button"
+                              onClick={() => {
+                                setSelectedSizeFilters((prev) =>
+                                  prev.includes(size) ? prev.filter((x) => x !== size) : [...prev, size]
+                                );
+                              }}
+                              className={`px-2.5 py-2 text-xs font-medium border rounded-md text-center whitespace-nowrap transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'border-amber-500 bg-amber-50 text-amber-700 font-semibold'
+                                  : 'border-slate-200 text-slate-700 hover:border-amber-500 hover:text-amber-600 hover:bg-amber-50'
+                              }`}
+                            >
+                              {size}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                );
+
+                return (
+                  <>
+                    {/* Mobile Filters Button (< md) — Subcategories show inside the Filters drawer */}
+                    <div className="w-full md:hidden flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={clearSidebarFilters}
-                        className="text-xs font-semibold text-amber-600 hover:text-amber-700 cursor-pointer"
+                        onClick={() => setIsMobileFiltersOpen(true)}
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold shadow-2xs transition-colors cursor-pointer ${
+                          activeFilterCount > 0
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+                        }`}
                       >
-                        Clear
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>Filters</span>
+                        {activeFilterCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black leading-none">
+                            {activeFilterCount}
+                          </span>
+                        )}
                       </button>
-                    )}
-                  </div>
+                      {hasActiveSidebarFilters && (
+                        <button
+                          type="button"
+                          onClick={clearSidebarFilters}
+                          className="text-xs font-semibold text-amber-600 hover:text-amber-700 px-2 py-1 cursor-pointer"
+                        >
+                          Clear filters
+                        </button>
+                      )}
+                    </div>
 
-                  {/* Best Seller Filter */}
-                  <div className="mb-6">
-                    <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Featured</h4>
-                    <label className="flex items-center gap-3 cursor-pointer group">
-                      <input
-                        type="checkbox"
-                        checked={bestSellerOnly}
-                        onChange={() => setBestSellerOnly(prev => !prev)}
-                        className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
-                      />
-                      <span className={`text-sm transition-colors flex items-center gap-1.5 ${bestSellerOnly ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
-                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
-                        Best Seller
-                      </span>
-                    </label>
-                  </div>
+                    {/* Desktop/Tablet Left Sidebar */}
+                    <aside className="w-full lg:w-64 shrink-0 bg-white p-5 rounded-xl border border-slate-200 shadow-sm sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto hidden md:block">
+                      <div className="flex items-center justify-between mb-5">
+                        <h3 className="font-bold text-base text-slate-900 uppercase tracking-wider">Filters</h3>
+                        {hasActiveSidebarFilters && (
+                          <button
+                            type="button"
+                            onClick={clearSidebarFilters}
+                            className="text-xs font-semibold text-amber-600 hover:text-amber-700 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      {renderFilterControls()}
+                    </aside>
 
-                  {/* Dynamic Category Filters */}
-                  {(() => {
-                    const isExecFilterView = isExecutiveTableCategory(selectedCategory);
-                    const isSeatingFilterView =
-                      selectedCategory.toLowerCase().includes('seating') ||
-                      selectedCategory.toLowerCase().includes('sitting');
-                    const isReadyToShipFilterView = isCategoryMatch(selectedCategory, 'Ready to Ship');
-                    const effectiveRtsSubCats = (() => {
-                      if (!isReadyToShipFilterView) return [] as string[];
-                      const seen = new Set<string>();
-                      const merged: string[] = [];
-                      const addVal = (val: string) => {
-                        const clean = val.trim();
-                        if (!clean) return;
-                        const k = clean.toLowerCase();
-                        if (seen.has(k)) return;
-                        seen.add(k);
-                        merged.push(clean);
-                      };
-                      rtsSubCategories.forEach(addVal);
-                      displayProducts.forEach((prod) => {
-                        if (!prod || prod.customizedProjectId) return;
-                        const cat = prod.category || prod.details?.category;
-                        if (!isCategoryMatch(cat, 'Ready to Ship')) return;
-                        addVal(resolveProductSubCategory(prod));
-                      });
-                      return merged;
-                    })();
-                    const categoryFilters: Record<string, {title: string, options: string[]}[]> = {
-                      "Workstation's": [
-                        { title: "Type", options: ["Face to face", "Wall facing", "Cubical"] }
-                      ],
-                      "Executive Table": [
-                        { title: "Type", options: ["MD Table", "Manager Table"] },
-                        { title: "Style", options: ["L-Shape", "Simple", "Metal Base"] }
-                      ],
-                      "Conference Table": [
-                        { title: "Type", options: ["Premium", "Luxery", "Eco"] },
-                        { title: "Style", options: ["Simple (Metal Structure)", "Simple (Wood structure)", "U Shape design", "Oval Design"] }
-                      ],
-                      "Seating Series": [
-                        { title: "Type", options: ["Executive Chair", "Staff Chair", "Visitor Chair"] }
-                      ]
-                    };
-
-                    const filters = isExecFilterView
-                      ? categoryFilters["Executive Table"]
-                      : isSeatingFilterView
-                      ? categoryFilters["Seating Series"]
-                      : isReadyToShipFilterView
-                      ? (effectiveRtsSubCats.length > 0
-                          ? [{ title: "Subcategory", options: effectiveRtsSubCats }]
-                          : undefined)
-                      : categoryFilters[selectedCategory];
-                    const sizeOptions = isExecFilterView
-                      ? ['5 x 2 feet', '6 x 2.5 feet', '7 x 2.5 feet', '8 x 3 feet']
-                      : ['Small', 'Medium', 'Large'];
-
-                    return (
-                      <>
-                        {filters && filters.map(filterGroup => (
-                          <div key={filterGroup.title} className="mb-6">
-                            <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">{filterGroup.title}</h4>
-                            <div className="space-y-2.5">
-                              {filterGroup.options.map(option => {
-                                const activeList = selectedFilterOptions[filterGroup.title] || [];
-                                const isStyleGroup = filterGroup.title === 'Style' && isExecFilterView;
-                                const isLShapeActive = activeList.includes('L-Shape');
-                                const isSimpleActive = activeList.includes('Simple');
-                                if (isStyleGroup && isLShapeActive && option === 'Simple') return null;
-                                if (isStyleGroup && isSimpleActive && option === 'L-Shape') return null;
-
-                                const isChecked = activeList.includes(option);
-                                return (
-                                  <label key={option} className="flex items-center gap-3 cursor-pointer group">
-                                    <input
-                                      type="checkbox"
-                                      checked={isChecked}
-                                      onChange={() => {
-                                        setSelectedFilterOptions((prev) => {
-                                          const curr = prev[filterGroup.title] || [];
-                                          let next = curr.includes(option)
-                                            ? curr.filter((x) => x !== option)
-                                            : [...curr, option];
-                                          if (isStyleGroup) {
-                                            if (option === 'L-Shape' && next.includes('L-Shape')) {
-                                              next = next.filter((x) => x !== 'Simple');
-                                            } else if (option === 'Simple' && next.includes('Simple')) {
-                                              next = next.filter((x) => x !== 'L-Shape');
-                                            }
-                                          }
-                                          return { ...prev, [filterGroup.title]: next };
-                                        });
-                                      }}
-                                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
-                                    />
-                                    <span className={`text-sm transition-colors ${isChecked ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
-                                      {option}
-                                    </span>
-                                  </label>
-                                );
-                              })}
+                    {/* Mobile Filters Slide-Over Drawer */}
+                    {isMobileFiltersOpen && (
+                      <div className="fixed inset-0 z-[120] md:hidden flex">
+                        <div
+                          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+                          onClick={() => setIsMobileFiltersOpen(false)}
+                        />
+                        <div className="relative z-10 w-[86%] max-w-xs h-full bg-white shadow-2xl flex flex-col overflow-hidden">
+                          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+                            <div className="flex items-center gap-2">
+                              <SlidersHorizontal className="w-4 h-4 text-slate-800" />
+                              <h3 className="font-bold text-sm text-slate-900 uppercase tracking-wider">Filters</h3>
+                              {activeFilterCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  {activeFilterCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {hasActiveSidebarFilters && (
+                                <button
+                                  type="button"
+                                  onClick={clearSidebarFilters}
+                                  className="text-xs font-semibold text-amber-600 hover:text-amber-700 cursor-pointer"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setIsMobileFiltersOpen(false)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                                aria-label="Close filters"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
                             </div>
                           </div>
-                        ))}
-                        
-                        <div className="mb-6">
-                          <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Price</h4>
-                          <div className="space-y-2.5">
-                            {['Under ₹10,000', '₹10,000 - ₹20,000', '₹20,000 - ₹50,000', 'Over ₹50,000'].map(price => {
-                              const isChecked = selectedPriceRanges.includes(price);
-                              return (
-                                <label key={price} className="flex items-center gap-3 cursor-pointer group">
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => {
-                                      setSelectedPriceRanges((prev) =>
-                                        prev.includes(price) ? prev.filter((x) => x !== price) : [...prev, price]
-                                      );
-                                    }}
-                                    className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 border-slate-300"
-                                  />
-                                  <span className={`text-sm transition-colors ${isChecked ? 'text-amber-600 font-semibold' : 'text-slate-600 group-hover:text-amber-600'}`}>
-                                    {price}
-                                  </span>
-                                </label>
-                              );
-                            })}
+                          <div className="flex-1 overflow-y-auto p-5">
+                            {renderFilterControls()}
+                          </div>
+                          <div className="p-4 border-t border-slate-200 bg-slate-50 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setIsMobileFiltersOpen(false)}
+                              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-black text-white text-sm font-bold cursor-pointer transition-colors"
+                            >
+                              Show {filteredProducts.length} {filteredProducts.length === 1 ? 'Product' : 'Products'}
+                            </button>
                           </div>
                         </div>
-                        
-                        <div className="pb-1">
-                          <h4 className="font-semibold text-slate-900 mb-3 text-xs uppercase tracking-wide">Size</h4>
-                          <div className={isExecFilterView ? 'grid grid-cols-2 gap-2' : 'flex flex-wrap gap-2'}>
-                            {sizeOptions.map(size => {
-                              const isSelected = selectedSizeFilters.includes(size);
-                              return (
-                                <button
-                                  key={size}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedSizeFilters((prev) =>
-                                      prev.includes(size) ? prev.filter((x) => x !== size) : [...prev, size]
-                                    );
-                                  }}
-                                  className={`px-2.5 py-2 text-xs font-medium border rounded-md text-center whitespace-nowrap transition-colors cursor-pointer ${
-                                    isSelected
-                                      ? 'border-amber-500 bg-amber-50 text-amber-700 font-semibold'
-                                      : 'border-slate-200 text-slate-700 hover:border-amber-500 hover:text-amber-600 hover:bg-amber-50'
-                                  }`}
-                                >
-                                  {size}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </>
-                    );
-                  })()}
-                </aside>
-              )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {/* Right Content: Products Grid */}
               <div className="flex-1 w-full">

@@ -60,7 +60,8 @@ import {
 import { getVariantFile, compressImageFile, getProductImages, getProductFile } from '../lib/fileStorage';
 import {
   subscribeToReadyToShipSubcategories,
-  addReadyToShipSubcategory
+  addReadyToShipSubcategory,
+  removeReadyToShipSubcategory
 } from '../lib/storefrontSettings';
 import { dedupeImagesVisual } from '../lib/imageHash';
 import vertexTableManSittingImg from '../assets/images/vertex_table_man_sitting_1797508851105.jpg';
@@ -1855,21 +1856,40 @@ export function NewProductModal({
 
                           {rtsSubCategories.length > 0 && !isCreatingRtsSubCat && (
                             <div className="flex flex-wrap gap-1 pt-0.5">
-                              {rtsSubCategories.slice(0, 8).map((sub) => {
+                              {rtsSubCategories.slice(0, 12).map((sub) => {
                                 const active = rtsSubCategory.toLowerCase() === sub.toLowerCase();
                                 return (
-                                  <button
+                                  <span
                                     key={sub}
-                                    type="button"
-                                    onClick={() => setRtsSubCategory(active ? '' : sub)}
-                                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                    className={`inline-flex items-center gap-1 rounded-md text-[11px] font-semibold border transition-colors ${
                                       active
                                         ? 'bg-indigo-600 text-white border-indigo-600'
                                         : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
                                     }`}
                                   >
-                                    {sub}
-                                  </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setRtsSubCategory(active ? '' : sub)}
+                                      className="pl-2 pr-1 py-0.5 cursor-pointer"
+                                    >
+                                      {sub}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async (e) => {
+                                        e.stopPropagation();
+                                        await removeReadyToShipSubcategory(sub);
+                                        if (active) setRtsSubCategory('');
+                                      }}
+                                      title={`Delete "${sub}" subcategory`}
+                                      aria-label={`Delete ${sub} subcategory`}
+                                      className={`pr-1.5 py-0.5 cursor-pointer ${
+                                        active ? 'text-indigo-200 hover:text-white' : 'text-slate-400 hover:text-rose-600'
+                                      }`}
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
                                 );
                               })}
                             </div>
