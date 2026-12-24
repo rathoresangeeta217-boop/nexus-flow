@@ -46,6 +46,9 @@ import {
   TABLE_STYLE_OPTIONS,
   resolveProductTableStyles,
   toggleExclusiveTableStyle,
+  ChairFilterType,
+  CHAIR_TYPE_OPTIONS,
+  resolveProductChairType,
   ColorComboStop,
   POPULAR_COLOR_COMBOS,
   getVariantComboColors,
@@ -165,6 +168,7 @@ export function NewProductModal({
   const [isBestSeller, setIsBestSeller] = useState(false);
   const [tableType, setTableType] = useState<TableFilterType>('');
   const [tableStyles, setTableStyles] = useState<TableStyleOption[]>([]);
+  const [chairType, setChairType] = useState<ChairFilterType>('');
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [sizeMaterialPrices, setSizeMaterialPrices] = useState<ExecutiveTablePriceMatrix>({});
   const [deletedExecMaterials, setDeletedExecMaterials] = useState<string[]>([]);
@@ -849,6 +853,7 @@ export function NewProductModal({
       setIsBestSeller(Boolean(initialData.isBestSeller !== undefined ? initialData.isBestSeller : initialData.details?.isBestSeller));
       setTableType(resolveProductTableType(initialData));
       setTableStyles(resolveProductTableStyles(initialData));
+      setChairType(resolveProductChairType(initialData));
     } else if (isOpen) {
       setFormData({
         productName: '',
@@ -865,6 +870,7 @@ export function NewProductModal({
       setIsBestSeller(false);
       setTableType('');
       setTableStyles([]);
+      setChairType('');
     }
   }, [isOpen, initialData, defaultCategory, mode]);
 
@@ -1102,6 +1108,7 @@ export function NewProductModal({
         : variants.filter(v => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
       const finalTableType = isSittingSeries ? '' : tableType;
       const finalTableStyles = isSittingSeries ? [] : tableStyles;
+      const finalChairType = isSittingSeries ? chairType : '';
 
       if (onAddProduct) {
         await onAddProduct({
@@ -1122,6 +1129,7 @@ export function NewProductModal({
           isBestSeller,
           tableType: finalTableType,
           tableStyles: finalTableStyles,
+          chairType: finalChairType,
           ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(filteredSizeMaterialPrices) > 0
             ? { sizeMaterialPrices: filteredSizeMaterialPrices }
             : {}),
@@ -1135,6 +1143,7 @@ export function NewProductModal({
             isBestSeller,
             tableType: finalTableType,
             tableStyles: finalTableStyles,
+            chairType: finalChairType,
             totalUnitPrice: formData.totalUnitPrice,
             perUnitPrice: formData.perUnitPrice,
             measuringMetric: formData.measuringMetric,
@@ -1159,6 +1168,7 @@ export function NewProductModal({
       setIsBestSeller(false);
       setTableType('');
       setTableStyles([]);
+      setChairType('');
       setProductImages([]);
       setVariants([]);
       setDeletedExecMaterials([]);
@@ -1769,9 +1779,9 @@ export function NewProductModal({
                     </div>
                   </div>
 
-                  {/* Best Seller Toggle & Table Type Selector */}
+                  {/* Best Seller Toggle & Category-Specific Type Selector */}
                   <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className={`space-y-1.5 ${isSittingSeries ? 'md:col-span-2' : ''}`}>
+                    <div className="space-y-1.5">
                       <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                         Best Seller Highlight
                       </label>
@@ -1796,7 +1806,44 @@ export function NewProductModal({
                       </button>
                     </div>
 
-                    {!isSittingSeries && (
+                    {isSittingSeries ? (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                          Chair Type (Seating Series)
+                        </label>
+                        <select
+                          value={chairType}
+                          onChange={(e) => setChairType(e.target.value as ChairFilterType)}
+                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white font-medium text-slate-800"
+                        >
+                          <option value="">Standard / Not Specified</option>
+                          {CHAIR_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {CHAIR_TYPE_OPTIONS.map((opt) => {
+                            const active = chairType === opt;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => setChairType(active ? '' : opt)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                                }`}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
                       <>
                         <div className="space-y-1.5">
                           <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, deleteProduct, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, resolveProductChairType, matchesChairTypeFilter, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import {
   calculateWorkstationCost,
@@ -14,7 +14,7 @@ import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
-import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
+import { ShoppingCart, Search, Menu, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, Trash2, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getProductImages, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
@@ -272,9 +272,30 @@ export function StorefrontTab({
   const [isRecoveringLocalPhotos, setIsRecoveringLocalPhotos] = useState(false);
   const [isRetryingCloudSync, setIsRetryingCloudSync] = useState(false);
   const [cloudSyncNotice, setCloudSyncNotice] = useState<string | null>(null);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
   const { user, profile, isAdminSession } = useAuth();
   const isStaffOrAdmin = profile?.role === 'admin' || profile?.role === 'super_admin' || profile?.role === 'sales_executive' || profile?.role === 'employee';
   const canManageStorefront = Boolean(user && profile?.isActive && isStaffOrAdmin && isAdminSession);
+
+  const handleDeleteStorefrontProduct = async (product: Product) => {
+    const targetDocId = product.docId;
+    if (!canManageStorefront || !targetDocId || targetDocId === 'alfa_workstation_default') return;
+    if (deletingProductId === targetDocId) return;
+    const label = (product.name || (product as any).productName || 'this product').trim();
+    if (!window.confirm(`Delete "${label}" permanently?`)) return;
+    setDeletingProductId(targetDocId);
+    try {
+      await deleteProduct(targetDocId, product.variants);
+      setProducts((prev) => prev.filter((p) => (p.docId || p.id) !== targetDocId));
+      setCart((prev) => prev.filter((item) => (item.product.docId || item.product.id) !== targetDocId));
+      setSelectedProduct((prev) => (prev && (prev.docId || prev.id) === targetDocId ? null : prev));
+    } catch (err) {
+      console.error('Failed to delete product:', err);
+      alert('Failed to delete product. Please try again.');
+    } finally {
+      setDeletingProductId((prev) => (prev === targetDocId ? null : prev));
+    }
+  };
 
   const captureWorkstationQuoteImage = async (): Promise<string | undefined> => {
     try {
@@ -552,6 +573,7 @@ export function StorefrontTab({
           prev.description === fresh.description &&
           prev.price === fresh.price &&
           prev.tableType === fresh.tableType &&
+          prev.chairType === fresh.chairType &&
           JSON.stringify(prev.tableStyles || []) === JSON.stringify(fresh.tableStyles || []) &&
           JSON.stringify(prev.suppressedStandardVariants || []) === JSON.stringify(fresh.suppressedStandardVariants || []) &&
           JSON.stringify(prev.sizeMaterialPrices || {}) === JSON.stringify(fresh.sizeMaterialPrices || {}) &&
@@ -956,6 +978,15 @@ export function StorefrontTab({
         }
         if (groupTitle === 'Type' && norm === 'manager table') {
           return matchesTableTypeFilter(p, 'Manager Table');
+        }
+        if (groupTitle === 'Type' && norm === 'executive chair') {
+          return matchesChairTypeFilter(p, 'Executive Chair');
+        }
+        if (groupTitle === 'Type' && norm === 'staff chair') {
+          return matchesChairTypeFilter(p, 'Staff Chair');
+        }
+        if (groupTitle === 'Type' && norm === 'visitor chair') {
+          return matchesChairTypeFilter(p, 'Visitor Chair');
         }
         if (groupTitle === 'Style' && norm === 'l-shape') {
           return matchesTableStyleFilter(p, 'L-Shape');
@@ -2686,6 +2717,11 @@ export function StorefrontTab({
                               {resolveProductTableType(selectedProduct)}
                             </span>
                           )}
+                          {resolveProductChairType(selectedProduct) && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              {resolveProductChairType(selectedProduct)}
+                            </span>
+                          )}
                           {resolveProductTableStyles(selectedProduct).map((st) => (
                             <span key={st} className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
                               {st}
@@ -2765,6 +2801,20 @@ export function StorefrontTab({
                               >
                                 <Edit className="w-3.5 h-3.5" />
                                 <span className="hidden sm:inline">Edit / Photos</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingProductId === selectedProduct.docId}
+                                onClick={() => handleDeleteStorefrontProduct(selectedProduct)}
+                                title="Delete this product permanently"
+                                className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingProductId === selectedProduct.docId ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                                <span className="hidden sm:inline">Delete</span>
                               </button>
                             </>
                           )}
@@ -3850,6 +3900,9 @@ export function StorefrontTab({
                   {/* Dynamic Category Filters */}
                   {(() => {
                     const isExecFilterView = isExecutiveTableCategory(selectedCategory);
+                    const isSeatingFilterView =
+                      selectedCategory.toLowerCase().includes('seating') ||
+                      selectedCategory.toLowerCase().includes('sitting');
                     const categoryFilters: Record<string, {title: string, options: string[]}[]> = {
                       "Workstation's": [
                         { title: "Type", options: ["Face to face", "Wall facing", "Cubical"] }
@@ -3861,11 +3914,16 @@ export function StorefrontTab({
                       "Conference Table": [
                         { title: "Type", options: ["Premium", "Luxery", "Eco"] },
                         { title: "Style", options: ["Simple (Metal Structure)", "Simple (Wood structure)", "U Shape design", "Oval Design"] }
+                      ],
+                      "Seating Series": [
+                        { title: "Type", options: ["Executive Chair", "Staff Chair", "Visitor Chair"] }
                       ]
                     };
 
                     const filters = isExecFilterView
                       ? categoryFilters["Executive Table"]
+                      : isSeatingFilterView
+                      ? categoryFilters["Seating Series"]
                       : categoryFilters[selectedCategory];
                     const sizeOptions = isExecFilterView
                       ? ['5 x 2 feet', '6 x 2.5 feet', '7 x 2.5 feet', '8 x 3 feet']
@@ -4111,6 +4169,7 @@ export function StorefrontTab({
 
                       const tableType = resolveProductTableType(product);
                       const tableStyles = resolveProductTableStyles(product);
+                      const chairType = resolveProductChairType(product);
                       const distinctSizes = Array.from(new Set(validVariants.map(v => v?.size).filter(Boolean)));
                       const colorSwatches = validVariants.filter(
                         v => v && (isColorComboVariant(v) || v.colorCode || v.color)
@@ -4155,6 +4214,7 @@ export function StorefrontTab({
                                     {[
                                       product.isBestSeller ? 'Best Seller' : null,
                                       tableType || null,
+                                      chairType || null,
                                       ...tableStyles,
                                       distinctSizes.length > 0
                                         ? `${distinctSizes.length} ${distinctSizes.length === 1 ? 'Size' : 'Sizes'}`
@@ -4198,6 +4258,25 @@ export function StorefrontTab({
                                   </div>
 
                                   <div className="flex items-center gap-1.5 shrink-0">
+                                    {canManageStorefront && product.docId && product.docId !== 'alfa_workstation_default' && (
+                                      <button
+                                        type="button"
+                                        disabled={deletingProductId === product.docId}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleDeleteStorefrontProduct(product);
+                                        }}
+                                        title={`Delete ${product.name || 'product'}`}
+                                        aria-label={`Delete ${product.name || 'product'}`}
+                                        className="p-1.5 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 transition-colors inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                                      >
+                                        {deletingProductId === product.docId ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={(e) => {

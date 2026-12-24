@@ -805,6 +805,12 @@ export interface ProductSpecification {
 export type TableFilterType = 'MD Table' | 'Manager Table' | '';
 export type TableStyleOption = 'L-Shape' | 'Simple' | 'Metal Base';
 export const TABLE_STYLE_OPTIONS: TableStyleOption[] = ['L-Shape', 'Simple', 'Metal Base'];
+export type ChairFilterType = 'Executive Chair' | 'Staff Chair' | 'Visitor Chair' | '';
+export const CHAIR_TYPE_OPTIONS: Array<Exclude<ChairFilterType, ''>> = [
+  'Executive Chair',
+  'Staff Chair',
+  'Visitor Chair',
+];
 
 export interface ProductDetails {
   productName?: string;
@@ -826,6 +832,7 @@ export interface ProductDetails {
   isBestSeller?: boolean;
   tableType?: TableFilterType;
   tableStyles?: TableStyleOption[];
+  chairType?: ChairFilterType;
 }
 
 export interface Product {
@@ -845,6 +852,7 @@ export interface Product {
   isBestSeller?: boolean;
   tableType?: TableFilterType;
   tableStyles?: TableStyleOption[];
+  chairType?: ChairFilterType;
   variants?: ProductVariant[];
   suppressedStandardVariants?: string[];
   hasVariants?: boolean;
@@ -866,6 +874,36 @@ export const resolveProductTableType = (p?: Partial<Product> | null): TableFilte
   if (raw === 'md table' || raw === 'md') return 'MD Table';
   if (raw === 'manager table' || raw === 'manager') return 'Manager Table';
   return '';
+};
+
+export const resolveProductChairType = (p?: Partial<Product> | null): ChairFilterType => {
+  const raw = String(p?.chairType ?? (p?.details as any)?.chairType ?? '').trim().toLowerCase();
+  if (raw === 'executive chair' || raw === 'executive') return 'Executive Chair';
+  if (raw === 'staff chair' || raw === 'staff') return 'Staff Chair';
+  if (raw === 'visitor chair' || raw === 'visitor') return 'Visitor Chair';
+  return '';
+};
+
+export const matchesChairTypeFilter = (
+  p: Partial<Product> | null | undefined,
+  targetType: Exclude<ChairFilterType, ''>
+): boolean => {
+  if (!p) return false;
+  const explicit = resolveProductChairType(p);
+  if (explicit) return explicit === targetType;
+
+  const pName = p.name || p.productName || '';
+  const pSpec = p.specification || '';
+  const specText = (p.specifications || []).map((s) => `${s?.label || ''} ${s?.value || ''}`).join(' ');
+  const fullText = `${pName} ${pSpec} ${p.description || ''} ${p.details?.details || ''} ${specText}`.toLowerCase();
+
+  if (targetType === 'Executive Chair') {
+    return fullText.includes('executive') || fullText.includes('boss') || fullText.includes('director') || fullText.includes('high back');
+  }
+  if (targetType === 'Staff Chair') {
+    return fullText.includes('staff') || fullText.includes('task') || fullText.includes('workstation chair') || fullText.includes('mesh chair');
+  }
+  return fullText.includes('visitor') || fullText.includes('guest') || fullText.includes('cantilever');
 };
 
 export const resolveProductTableStyles = (p?: Partial<Product> | null): TableStyleOption[] => {
@@ -1007,6 +1045,7 @@ const mapProductDocSnap = (docSnap: { id: string; data: () => any }): Product =>
     isBestSeller: Boolean(data.isBestSeller !== undefined ? data.isBestSeller : data.details?.isBestSeller),
     tableType: (data.tableType !== undefined ? data.tableType : (data.details?.tableType || '')) as TableFilterType,
     tableStyles: resolveProductTableStyles(data),
+    chairType: resolveProductChairType(data),
   } as Product;
 };
 
