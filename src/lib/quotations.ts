@@ -35,6 +35,8 @@ export interface SavedQuotationItem {
   optionalSpecs?: Record<string, string>;
   remarks?: string;
   imageSrc?: string;
+  hasCustomImage?: boolean;
+  imageRemoved?: boolean;
   unitPrice: number;
   quantity: number;
   discountPct: number;
@@ -148,6 +150,9 @@ export interface QuotationRevisionSnapshot {
   items: SavedQuotationItem[];
   subtotal: number;
   discountTotal: number;
+  transportationCharges?: number;
+  loadingUnloadingCharges?: number;
+  installationCharges?: number;
   gstRate: number;
   gstAmount: number;
   grandTotal: number;
@@ -173,6 +178,9 @@ export interface SavedQuotation {
   items: SavedQuotationItem[];
   subtotal: number;
   discountTotal: number;
+  transportationCharges?: number;
+  loadingUnloadingCharges?: number;
+  installationCharges?: number;
   gstRate: number;
   gstAmount: number;
   grandTotal: number;
@@ -244,6 +252,9 @@ export function snapshotQuotation(q: SavedQuotation): QuotationRevisionSnapshot 
     items: (q.items || []).map((it) => ({ ...it })),
     subtotal: Number(q.subtotal) || 0,
     discountTotal: Number(q.discountTotal) || 0,
+    ...(q.transportationCharges ? { transportationCharges: Number(q.transportationCharges) || 0 } : {}),
+    ...(q.loadingUnloadingCharges ? { loadingUnloadingCharges: Number(q.loadingUnloadingCharges) || 0 } : {}),
+    ...(q.installationCharges ? { installationCharges: Number(q.installationCharges) || 0 } : {}),
     gstRate: typeof q.gstRate === 'number' ? q.gstRate : 18,
     gstAmount: Number(q.gstAmount) || 0,
     grandTotal: Number(q.grandTotal) || 0,
@@ -266,6 +277,9 @@ type RevisionComparable = Pick<
   | 'gstNumber'
   | 'address'
   | 'items'
+  | 'transportationCharges'
+  | 'loadingUnloadingCharges'
+  | 'installationCharges'
   | 'gstRate'
   | 'grandTotal'
   | 'paymentTerms'
@@ -285,6 +299,9 @@ const revisionFingerprint = (q: RevisionComparable): string => {
     gstNumber: s(q.gstNumber),
     address: s(q.address),
     gstRate: n(q.gstRate),
+    transportationCharges: n(q.transportationCharges),
+    loadingUnloadingCharges: n(q.loadingUnloadingCharges),
+    installationCharges: n(q.installationCharges),
     grandTotal: n(q.grandTotal),
     paymentTerms: s(q.paymentTerms),
     notes: s(q.notes),
@@ -295,6 +312,11 @@ const revisionFingerprint = (q: RevisionComparable): string => {
       specs: s(it.defaultSpecs),
       optionalSpecs: it.optionalSpecs || {},
       remarks: s(it.remarks),
+      imageKey: it.imageRemoved
+        ? 'REMOVED'
+        : it.imageSrc
+          ? `${it.imageSrc.length}:${it.imageSrc.slice(0, 64)}:${it.imageSrc.slice(-32)}`
+          : '',
       unitPrice: n(it.unitPrice),
       quantity: n(it.quantity),
       discountPct: n(it.discountPct)

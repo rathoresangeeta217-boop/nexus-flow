@@ -251,11 +251,13 @@ export function QuotationsTab({
             (v) => v && v.id === it.variantId
           );
           return {
-            product: matchedProduct || { name: it.productName, category: it.category },
+            product: matchedProduct
+              ? { ...matchedProduct, name: it.productName, productName: it.productName }
+              : { name: it.productName, category: it.category },
             selectedVariant: matchedVariant,
             variantIds: it.variantIds,
             selectedOptionsSummary: (it.defaultSpecs || '').trim(),
-            ...(it.imageSrc ? { imageSrc: it.imageSrc } : {}),
+            ...(it.imageRemoved ? { skipImage: true } : it.imageSrc ? { imageSrc: it.imageSrc } : {}),
             unitPrice: it.unitPrice,
             quantity: it.quantity,
             discountPct: it.discountPct || 0,
@@ -264,6 +266,9 @@ export function QuotationsTab({
         }),
         subtotal: src.subtotal || 0,
         discountTotal: src.discountTotal || 0,
+        transportationCharges: src.transportationCharges || 0,
+        loadingUnloadingCharges: src.loadingUnloadingCharges || 0,
+        installationCharges: src.installationCharges || 0,
         gstRate: typeof src.gstRate === 'number' ? src.gstRate : 18,
         gstAmount: src.gstAmount || 0,
         grandTotal: src.grandTotal || 0,

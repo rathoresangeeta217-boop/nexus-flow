@@ -1215,6 +1215,7 @@ export interface QuotationData {
     variantIds?: string[];
     selectedOptionsSummary?: string;
     imageSrc?: string;
+    skipImage?: boolean;
     unitPrice: number;
     quantity: number;
     discountPct?: number;
@@ -1222,6 +1223,9 @@ export interface QuotationData {
   }>;
   subtotal: number;
   discountTotal: number;
+  transportationCharges?: number;
+  loadingUnloadingCharges?: number;
+  installationCharges?: number;
   gstRate: number;
   gstAmount: number;
   grandTotal: number;
@@ -1258,6 +1262,9 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   const images: Record<number, PreparedPdfImage> = {};
   for (let i = 0; i < quote.items.length; i++) {
     const item = quote.items[i];
+    if (item.skipImage) {
+      continue;
+    }
     if (item.imageSrc) {
       const prepared = await preparePdfCellImage(item.imageSrc);
       if (prepared) images[i] = prepared;
@@ -1987,15 +1994,39 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
 
   let finalY = (doc as any).lastAutoTable.finalY + 6;
   const subtotal = typeof quote.subtotal === 'number' ? quote.subtotal : 0;
+  const transportationCharges =
+    typeof quote.transportationCharges === 'number' && quote.transportationCharges > 0
+      ? quote.transportationCharges
+      : 0;
+  const loadingUnloadingCharges =
+    typeof quote.loadingUnloadingCharges === 'number' && quote.loadingUnloadingCharges > 0
+      ? quote.loadingUnloadingCharges
+      : 0;
+  const installationCharges =
+    typeof quote.installationCharges === 'number' && quote.installationCharges > 0
+      ? quote.installationCharges
+      : 0;
+  const extraChargesTotal = transportationCharges + loadingUnloadingCharges + installationCharges;
   const gstRate = typeof quote.gstRate === 'number' ? quote.gstRate : 18;
   const gstAmount =
-    typeof quote.gstAmount === 'number' ? quote.gstAmount : (subtotal * gstRate) / 100;
+    typeof quote.gstAmount === 'number'
+      ? quote.gstAmount
+      : ((subtotal + extraChargesTotal) * gstRate) / 100;
   const grandTotal =
-    typeof quote.grandTotal === 'number' ? quote.grandTotal : subtotal + gstAmount;
+    typeof quote.grandTotal === 'number'
+      ? quote.grandTotal
+      : subtotal + extraChargesTotal + gstAmount;
 
   const totalsBoxW = 80;
   const hasDiscount = (quote.discountTotal || 0) > 0;
-  const totalsBoxH = hasDiscount ? 36 : 30;
+  const summaryRowsAboveGrand =
+    2 +
+    (hasDiscount ? 1 : 0) +
+    (transportationCharges > 0 ? 1 : 0) +
+    (loadingUnloadingCharges > 0 ? 1 : 0) +
+    (installationCharges > 0 ? 1 : 0);
+  const totalsRowStep = 5.8;
+  const totalsBoxH = Math.max(30, Math.ceil(7 + (summaryRowsAboveGrand - 1) * totalsRowStep + 14.5));
 
   // Prepare E-Sign Verification Seal text before page-break check
   const signerDisplayName = (quote.signedByName || 'SRK Authorised Signatory').trim();
@@ -2021,7 +2052,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   doc.setFontSize(7.8);
   const defaultNotes =
     quote.notes ||
-    '1. Prices are valid until the specified expiry date.\n2. Standard GST applicable as quoted.\n3. Delivery timeframe: 10-15 business days from order confirmation & advance.\n4. Warranty: 1 Year Manufacturing Defect Warranty.';
+    '1. Prices are valid until the specified expiry date.\n2. Standard GST applicable as quoted.\n3. Delivery timeframe: 10-15 business days from order confirmation & advance.\n4. Warranty: 1 Year Manufacturing Defect Warranty.\n5. Images are for reference only.';
   const notesLines = doc.splitTextToSize(defaultNotes, 100);
   const leftBlockH = 3 + 4.5 + notesLines.length * 3.8 + 4 + 9;
   const rightBlockH = totalsBoxH + 4 + sealH;
@@ -2054,7 +2085,7 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
   );
 
   if (hasDiscount) {
-    ty += 6;
+    ty += totalsRowStep;
     doc.setTextColor(5, 150, 105);
     doc.text('Discount:', totalsBoxX + 4, ty);
     doc.text(
@@ -2065,7 +2096,43 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     );
   }
 
-  ty += 6;
+  if (transportationCharges > 0) {
+    ty += totalsRowStep;
+    setBlackText();
+    doc.text('Transportation Charges:', totalsBoxX + 4, ty);
+    doc.text(
+      `INR ${transportationCharges.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      totalsBoxX + totalsBoxW - 4,
+      ty,
+      { align: 'right' }
+    );
+  }
+
+  if (loadingUnloadingCharges > 0) {
+    ty += totalsRowStep;
+    setBlackText();
+    doc.text('Loading & Unloading:', totalsBoxX + 4, ty);
+    doc.text(
+      `INR ${loadingUnloadingCharges.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      totalsBoxX + totalsBoxW - 4,
+      ty,
+      { align: 'right' }
+    );
+  }
+
+  if (installationCharges > 0) {
+    ty += totalsRowStep;
+    setBlackText();
+    doc.text('Installation Charges:', totalsBoxX + 4, ty);
+    doc.text(
+      `INR ${installationCharges.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      totalsBoxX + totalsBoxW - 4,
+      ty,
+      { align: 'right' }
+    );
+  }
+
+  ty += totalsRowStep;
   setBlackText();
   doc.text(`GST (${gstRate}%):`, totalsBoxX + 4, ty);
   doc.text(
