@@ -847,11 +847,22 @@ export function StorefrontTab({
       };
       if (editingStorefrontProduct?.docId) {
         if (normalizedData.sizeMaterialPrices && isExecutiveTableCategory(normalizedData.category)) {
-          setLocalProductPriceMatrix(editingStorefrontProduct.docId, normalizedData.sizeMaterialPrices);
-          const low = computeLowestMatrixPrice(normalizedData.sizeMaterialPrices);
+          const hasSizes = Array.isArray(normalizedData.variants) && normalizedData.variants.some(
+            (v: any) => v && (v.variantType === 'size' || Boolean(v.size))
+          );
+          const low = hasSizes ? computeLowestMatrixPrice(normalizedData.sizeMaterialPrices) : 0;
+          setLocalProductPriceMatrix(
+            editingStorefrontProduct.docId,
+            low > 0 ? normalizedData.sizeMaterialPrices : {}
+          );
           if (low > 0) {
             normalizedData.price = String(low);
             normalizedData.salesRate = low;
+          } else {
+            const manualNum = parsePriceNumber(normalizedData.price);
+            if (manualNum > 0) {
+              normalizedData.salesRate = manualNum;
+            }
           }
         }
         await updateProductData(editingStorefrontProduct.docId, normalizedData);
@@ -1097,8 +1108,8 @@ export function StorefrontTab({
       const baseP =
         execMin > 0
           ? execMin
-          : p.salesRate ||
-            parsePriceNumber(p.price || p.details?.perUnitPrice || p.details?.totalUnitPrice) ||
+          : parsePriceNumber(p.price || p.details?.price || p.details?.perUnitPrice || p.details?.totalUnitPrice) ||
+            p.salesRate ||
             0;
       const priceMatched = selectedPriceRanges.some((range) => {
         if (range === 'Under ₹10,000') return baseP > 0 && baseP < 10000;
@@ -2152,8 +2163,8 @@ export function StorefrontTab({
                 const activeColorVar = colorVariants.find(v => v.id === selectedColorVariantId);
 
                 const baseProductPrice =
+                  parsePriceNumber(selectedProduct.price || selectedProduct.details?.price || selectedProduct.details?.perUnitPrice || selectedProduct.details?.totalUnitPrice) ||
                   selectedProduct.salesRate ||
-                  parsePriceNumber(selectedProduct.price || selectedProduct.details?.perUnitPrice || selectedProduct.details?.totalUnitPrice) ||
                   0;
 
                 const selectedCustomEntries = (() => {
@@ -4420,8 +4431,8 @@ export function StorefrontTab({
                       const hasVariants = validVariants.length > 0;
                       const isCardExecTable = isExecutiveTableCategory(product.category || product.details?.category);
                       const baseCardPrice =
+                        parsePriceNumber(product.price || product.details?.price || product.details?.perUnitPrice || product.details?.totalUnitPrice) ||
                         product.salesRate ||
-                        parsePriceNumber(product.price || product.details?.perUnitPrice || product.details?.totalUnitPrice) ||
                         (isCardExecTable ? 0 : 14500);
                       const totalVariantPrices = validVariants
                         .filter(v => resolveVariantPriceMode(v, baseCardPrice) === 'total')

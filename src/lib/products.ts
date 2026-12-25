@@ -387,9 +387,6 @@ export const getProductEffectivePriceMatrix = (
   if (product.sizeMaterialPrices && countPricedExecutiveCells(product.sizeMaterialPrices) > 0) {
     return cloneExecutivePriceMatrix(product.sizeMaterialPrices);
   }
-  if (isExecutiveTableCategory(product.category || product.details?.category)) {
-    return generateRandomExecutivePriceMatrix(targetId || product.name || 'exec-table');
-  }
   return createEmptyExecutivePriceMatrix();
 };
 
@@ -511,7 +508,11 @@ export const resolveExecutiveTableMatrixPrice = (
   if (!product || !isExecutiveTableCategory(product.category || product.details?.category)) {
     return 0;
   }
-  const sKey = normalizeExecutiveSizeKey(sizeLabel || EXECUTIVE_TABLE_STANDARD_SIZES[0]);
+  // Only apply Size × Material matrix pricing when the product actually has a selected size variant
+  if (!sizeLabel || !sizeLabel.trim()) {
+    return 0;
+  }
+  const sKey = normalizeExecutiveSizeKey(sizeLabel);
   const mKey = normalizeExecutiveMaterialKey(materialLabel || EXECUTIVE_TABLE_STANDARD_MATERIALS[0]);
 
   const effectiveMatrix = getProductEffectivePriceMatrix(product, localMap);
@@ -526,10 +527,14 @@ export const getExecutiveTableLowestMatrixPrice = (
   if (!product || !isExecutiveTableCategory(product.category || product.details?.category)) {
     return 0;
   }
-  const effectiveMatrix = getProductEffectivePriceMatrix(product, localMap);
   const sizeVariants = (product.variants || []).filter(
     (v) => v && (v.variantType === 'size' || Boolean(v.size))
   );
+  // If no sizes are defined on this table, use its manual Base / Starting Price instead of matrix prices
+  if (sizeVariants.length === 0) {
+    return 0;
+  }
+  const effectiveMatrix = getProductEffectivePriceMatrix(product, localMap);
   const suppressedMats = new Set(
     (product.suppressedStandardVariants || [])
       .filter((k) => typeof k === 'string' && k.startsWith('material:'))
@@ -723,53 +728,8 @@ export const ensureExecutiveTableStandardVariants = (
       return v;
     });
 
-  const existingColorKeys = new Set(
-    result
-      .filter((v) => v.variantType === 'color' || Boolean((v.color || v.colorCode) && !v.size && !v.sideStorage && !v.electricOption))
-      .map((v) => normalizeColorKey(v.color || v.name))
-      .filter(Boolean)
-  );
-
-  for (const col of EXECUTIVE_TABLE_STANDARD_COLORS) {
-    const key = normalizeColorKey(col.name);
-    if (!existingColorKeys.has(key) && !suppressedSet.has(`color:${key}`)) {
-      const slug = key.replace(/[^a-z0-9]+/g, '_');
-      result.push({
-        id: `exec_col_${prefix}_${slug}`,
-        variantType: 'color',
-        name: col.name,
-        color: col.name,
-        colorCode: col.colorCode,
-        price: '0',
-        priceMode: 'addon',
-      });
-      existingColorKeys.add(key);
-    }
-  }
-
-  const existingSizeKeys = new Set(
-    result
-      .filter((v) => v.variantType === 'size' || Boolean(v.size))
-      .map((v) => normalizeSizeKey(v.size || v.name))
-      .filter(Boolean)
-  );
-
-  for (const sizeLabel of EXECUTIVE_TABLE_STANDARD_SIZES) {
-    const key = normalizeSizeKey(sizeLabel);
-    if (!existingSizeKeys.has(key) && !suppressedSet.has(`size:${key}`)) {
-      const returnStorageSize = getExecutiveTableReturnStorageSize(sizeLabel) || undefined;
-      result.push({
-        id: `exec_sz_${prefix}_${key}`,
-        variantType: 'size',
-        name: sizeLabel,
-        size: sizeLabel,
-        ...(returnStorageSize ? { returnStorageSize } : {}),
-        price: '',
-        priceMode: 'total',
-      });
-      existingSizeKeys.add(key);
-    }
-  }
+  // Note: Executive Table colours and sizes are entered manually — do NOT auto-inject
+  // default colours (Frosty White/Gray/Teak) or default sizes (1500/1800/2100/2400).
 
   const existingMaterialKeys = new Set(
     result

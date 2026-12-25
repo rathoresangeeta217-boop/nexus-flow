@@ -784,13 +784,7 @@ export function NewProductModal({
         });
       }
     } else if (isOpen && !initialData) {
-      const draftKey = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      setVariants(
-        stripAutoExecMaterialVariants(
-          ensureExecutiveTableStandardVariants([], defaultCategory, draftKey),
-          defaultCategory
-        )
-      );
+      setVariants([]);
       setSizeMaterialPrices({});
       setDeletedExecMaterials([]);
       setProductImages([]);
@@ -800,20 +794,12 @@ export function NewProductModal({
     };
   }, [isOpen, initialData, defaultCategory]);
 
-  // If user switches to Executive Table category on a new product with no variants yet, pre-fill standard sizes & colours.
-  // If user switches AWAY from Executive Table (e.g. to Seating Series), strip any auto-generated exec_* variants!
+  // Keep Executive Table sizes & colours manual (do not auto-populate standard sizes/colours).
+  // If user switches AWAY from Executive Table (e.g. to Seating Series), strip any legacy auto-generated exec_* variants.
   useEffect(() => {
     if (!isOpen) return;
     if (isExecutiveTableCategory(formData.category)) {
-      const draftKey = initialData?.docId || initialData?.id || `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      setVariants(prev =>
-        prev.length === 0
-          ? stripAutoExecMaterialVariants(
-              ensureExecutiveTableStandardVariants([], formData.category, draftKey),
-              formData.category
-            )
-          : stripAutoExecMaterialVariants(prev, formData.category)
-      );
+      setVariants(prev => stripAutoExecMaterialVariants(prev, formData.category));
     } else {
       setVariants(prev => {
         const cleaned = prev.filter(v => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
@@ -1143,6 +1129,9 @@ export function NewProductModal({
       }
 
       if (onAddProduct) {
+        const parsedManualPrice = parsePriceNumber(formData.price);
+        const hasManualExecSizes = isExecutiveTableCategory(finalCategory) && activeSizeVariants.length > 0;
+        const hasPricedExecMatrix = hasManualExecSizes && countPricedExecutiveCells(filteredSizeMaterialPrices) > 0;
         await onAddProduct({
           ...formData,
           name: formData.productName.trim(),
@@ -1150,6 +1139,7 @@ export function NewProductModal({
           category: finalCategory,
           subCategory: finalRtsSubCategory,
           vendorName: selectedVendor?.name || '',
+          ...(parsedManualPrice > 0 ? { salesRate: parsedManualPrice } : {}),
           productImageName: primaryImage ? `${formData.productName.toLowerCase().replace(/\s+/g, '_')}.jpg` : undefined,
           productImageData: primaryImage,
           images: validImages,
@@ -1163,8 +1153,8 @@ export function NewProductModal({
           tableType: finalTableType,
           tableStyles: finalTableStyles,
           chairType: finalChairType,
-          ...(isExecutiveTableCategory(finalCategory) && countPricedExecutiveCells(filteredSizeMaterialPrices) > 0
-            ? { sizeMaterialPrices: filteredSizeMaterialPrices }
+          ...(isExecutiveTableCategory(finalCategory)
+            ? { sizeMaterialPrices: hasPricedExecMatrix ? filteredSizeMaterialPrices : {} }
             : {}),
           details: {
             details: typedDescription,
@@ -1174,6 +1164,7 @@ export function NewProductModal({
             productName: formData.productName.trim(),
             category: finalCategory,
             subCategory: finalRtsSubCategory,
+            price: formData.price,
             isBestSeller,
             tableType: finalTableType,
             tableStyles: finalTableStyles,
@@ -2872,8 +2863,16 @@ export function NewProductModal({
                                               .filter(Boolean)
                                           )
                                         );
-                                        const matrixSizes = activeSizeRows.length > 0 ? activeSizeRows : EXECUTIVE_TABLE_STANDARD_SIZES;
-                                        return matrixSizes.map(sizeLabel => {
+                                        if (activeSizeRows.length === 0) {
+                                          return (
+                                            <tr>
+                                              <td colSpan={activeExecMaterials.length + 1} className="py-4 px-3 text-center text-xs text-slate-400">
+                                                Add sizes manually above to enter Size × Material prices.
+                                              </td>
+                                            </tr>
+                                          );
+                                        }
+                                        return activeSizeRows.map(sizeLabel => {
                                           const sKey = normalizeExecutiveSizeKey(sizeLabel);
                                           const retSize = !tableStyles.includes('Simple') ? getExecutiveTableReturnStorageSize(sizeLabel) : null;
                                           return (
