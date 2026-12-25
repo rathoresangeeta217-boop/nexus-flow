@@ -29,6 +29,7 @@ import {
   loadProductMediaFromFirestore,
   isProductPendingCloudSync,
   isExecutiveTableCategory,
+  isConferenceTableCategory,
   ensureExecutiveTableStandardVariants,
   computeSuppressedExecutiveStandardVariants,
   EXECUTIVE_TABLE_STANDARD_SIZES,
@@ -1108,11 +1109,24 @@ export function NewProductModal({
         filteredSizeMaterialPrices = pruned;
       }
 
+      const isFinalConferenceTable = isConferenceTableCategory(finalCategory);
       const finalVariants = isExecutiveTableCategory(finalCategory)
         ? variants
         : isSittingSeries
         ? []
-        : variants.filter(v => !v?.id || !/^exec_(?:sz|col|mat|ret)_/i.test(v.id));
+        : variants
+            .filter(v => {
+              if (v?.id && /^exec_(?:sz|col|mat|ret)_/i.test(v.id)) return false;
+              if (isFinalConferenceTable && (v.variantType === 'side_storage' || Boolean(v.sideStorage))) return false;
+              return true;
+            })
+            .map(v => {
+              if (isFinalConferenceTable && v.returnStorageSize) {
+                const { returnStorageSize: _omit, ...rest } = v;
+                return rest;
+              }
+              return v;
+            });
       const isFinalExecTable = isExecutiveTableCategory(finalCategory);
       const finalTableType = isFinalExecTable ? tableType : '';
       const finalTableStyles = isFinalExecTable ? tableStyles : [];
@@ -2704,7 +2718,9 @@ export function NewProductModal({
                               value={v.size || v.name || ''}
                               onChange={(e) => {
                                 const nextSize = e.target.value;
-                                const autoReturn = getExecutiveTableReturnStorageSize(nextSize);
+                                const autoReturn = isExecutiveTableCategory(formData.category)
+                                  ? getExecutiveTableReturnStorageSize(nextSize)
+                                  : null;
                                 handleUpdateVariant(v.id, {
                                   size: nextSize,
                                   name: nextSize,
@@ -2714,7 +2730,7 @@ export function NewProductModal({
                               placeholder="Table Size (e.g. 1800 x 750 x 750)"
                               className="flex-1 min-w-[160px] px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                             />
-                            {!tableStyles.includes('Simple') && (
+                            {isExecutiveTableCategory(formData.category) && !tableStyles.includes('Simple') && (
                               <input
                                 type="text"
                                 value={v.returnStorageSize || getExecutiveTableReturnStorageSize(v.size || v.name) || ''}
@@ -2920,8 +2936,8 @@ export function NewProductModal({
                         })()}
                       </div>
 
-                      {/* 3. RETURN / SIDE STORAGE OPTION (Hidden when table style is Simple) */}
-                      {!tableStyles.includes('Simple') && (
+                      {/* 3. RETURN / SIDE STORAGE OPTION (Hidden when table style is Simple or Conference Table) */}
+                      {!tableStyles.includes('Simple') && !isConferenceTableCategory(formData.category) && (
                       <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <h5 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">

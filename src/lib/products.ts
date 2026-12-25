@@ -569,6 +569,12 @@ export const isExecutiveTableCategory = (category?: string): boolean => {
   return norm === 'executive table' || norm === 'executive tables' || norm.includes('executive table');
 };
 
+export const isConferenceTableCategory = (category?: string): boolean => {
+  if (!category) return false;
+  const norm = category.trim().toLowerCase().replace(/['’]/g, '');
+  return norm === 'conference table' || norm === 'conference tables' || norm.includes('conference table');
+};
+
 const normalizeSizeKey = (val?: string): string =>
   String(val || '')
     .toLowerCase()

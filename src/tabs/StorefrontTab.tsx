@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, deleteProduct, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, resolveProductChairType, matchesChairTypeFilter, resolveProductSubCategory, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
+import { subscribeToProducts, fetchProductById, Product, ProductLoadErrorKind, isCategoryMatch, saveProduct, updateProductData, deleteProduct, ProductVariant, deduplicateCategories, parsePriceNumber, resolveVariantPriceMode, loadProductMediaFromFirestore, LoadedProductMedia, isExecutiveTableCategory, isConferenceTableCategory, getExecutiveTableReturnStorageSize, ProductPriceMatrixMap, getLocalProductPriceMatrixMap, subscribeToProductPriceMatrixOverrides, setLocalProductPriceMatrix, computeLowestMatrixPrice, resolveExecutiveTableMatrixPrice, getExecutiveTableLowestMatrixPrice, getProductEffectivePriceMatrix, matchesTableTypeFilter, resolveProductTableType, resolveProductTableStyles, matchesTableStyleFilter, resolveProductChairType, matchesChairTypeFilter, resolveProductSubCategory, isColorComboVariant, getVariantComboColors, getVariantSwatchStyle, sortBestSellersFirst, subscribeToPendingCloudSyncCount, retryPendingCloudSync, isProductPendingCloudSync, getLocalSavedProductPhotoIds, recoverLocalSavedPhotosToQueue } from '../lib/products';
 import { downloadExecutiveTableCostSheetExcel } from '../lib/executiveCostSheet';
 import {
   calculateWorkstationCost,
@@ -1187,9 +1187,14 @@ export function StorefrontTab({
         null;
 
       const all = (selectedProduct.variants || []).filter(Boolean);
+      const isInitConferenceTable = isConferenceTableCategory(
+        selectedProduct.category || selectedProduct.details?.category
+      );
       if (all.length > 0) {
         const sizeVars = all.filter(v => v.variantType === 'size' || Boolean(v.size));
-        const sideStorageVars = all.filter(v => v.variantType === 'side_storage' || Boolean(v.sideStorage));
+        const sideStorageVars = isInitConferenceTable
+          ? []
+          : all.filter(v => v.variantType === 'side_storage' || Boolean(v.sideStorage));
         const electricVars = all.filter(v => v.variantType === 'electric' || Boolean(v.electricOption));
         const colorVars = all.filter(v => v.variantType === 'color' || Boolean((v.colorCode || v.color) && !v.sideStorage && !v.electricOption && v.variantType !== 'custom'));
         const customVars = all.filter(v => v.variantType === 'custom' || Boolean(v.groupName && v.variantType !== 'color' && v.variantType !== 'size' && v.variantType !== 'side_storage' && v.variantType !== 'electric'));
@@ -1358,8 +1363,9 @@ export function StorefrontTab({
     }
     if (Array.isArray(selectedProduct.variants)) {
       const isSimple = resolveProductTableStyles(selectedProduct).includes('Simple');
+      const isConf = isConferenceTableCategory(selectedProduct.category || selectedProduct.details?.category);
       selectedProduct.variants.forEach((v) => {
-        if (isSimple && (v.variantType === 'side_storage' || Boolean(v.sideStorage))) return;
+        if ((isSimple || isConf) && (v.variantType === 'side_storage' || Boolean(v.sideStorage))) return;
         const vImg = v.imageData || selectedProductCloudMedia?.variantImages?.[v.id];
         if (vImg && !rawCandidates.includes(vImg)) rawCandidates.push(vImg);
       });
@@ -2112,10 +2118,15 @@ export function StorefrontTab({
                 const isExecutiveTable = !isWorkstation && !selectedProduct.customizedProjectId && isExecutiveTableCategory(
                   selectedProduct.category || selectedProduct.details?.category
                 );
+                const isConferenceTable = !isWorkstation && !selectedProduct.customizedProjectId && isConferenceTableCategory(
+                  selectedProduct.category || selectedProduct.details?.category
+                );
                 const isPhotoMode = !isWorkstation || visualizerView === 'photo';
                 const allVariants = (selectedProduct.variants || []).filter(Boolean);
                 const allSizeVariants = allVariants.filter(v => v.variantType === 'size' || Boolean(v.size));
-                const sideStorageVariants = allVariants.filter(v => v.variantType === 'side_storage' || Boolean(v.sideStorage));
+                const sideStorageVariants = isConferenceTable
+                  ? []
+                  : allVariants.filter(v => v.variantType === 'side_storage' || Boolean(v.sideStorage));
                 const electricVariants = allVariants.filter(v => v.variantType === 'electric' || Boolean(v.electricOption));
                 const colorVariants = allVariants.filter(v => v.variantType === 'color' || Boolean((v.colorCode || v.color) && !v.sideStorage && !v.electricOption && v.variantType !== 'custom'));
                 const customVariants = allVariants.filter(v => v.variantType === 'custom' || Boolean(v.groupName && v.variantType !== 'color' && v.variantType !== 'size' && v.variantType !== 'side_storage' && v.variantType !== 'electric'));
@@ -2155,8 +2166,9 @@ export function StorefrontTab({
                 })();
 
                 const isSimpleTableStyle = matchesTableStyleFilter(selectedProduct, 'Simple');
+                const hideReturnStorage = isSimpleTableStyle || isConferenceTable;
                 const activeSizeVar = sizeVariants.find(v => v.id === selectedSizeVariantId) || sizeVariants[0];
-                const activeStorageVar = isSimpleTableStyle
+                const activeStorageVar = hideReturnStorage
                   ? undefined
                   : sideStorageVariants.find(v => v.id === selectedSideStorageVariantId);
                 const activeElectricVar = electricVariants.find(v => v.id === selectedElectricVariantId);
@@ -2269,7 +2281,7 @@ export function StorefrontTab({
                   currentPrice = resolvedBase + addonTotal;
                 }
 
-                const activeReturnStorageSize = !isSimpleTableStyle
+                const activeReturnStorageSize = !hideReturnStorage
                   ? activeSizeVar?.returnStorageSize ||
                     (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
                       ? getExecutiveTableReturnStorageSize(activeSizeVar?.size || activeSizeVar?.name)
@@ -3390,7 +3402,7 @@ export function StorefrontTab({
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 {sizeVariants.map(v => {
                                   const sizeLabel = v.size || v.name;
-                                  const returnSize = !isSimpleTableStyle
+                                  const returnSize = !hideReturnStorage
                                     ? v.returnStorageSize ||
                                       (isExecutiveTableCategory(selectedProduct.category || selectedProduct.details?.category)
                                         ? getExecutiveTableReturnStorageSize(sizeLabel)
@@ -3455,7 +3467,7 @@ export function StorefrontTab({
                           )}
 
                           {/* 2. Return / Side Storage Option */}
-                          {!isSimpleTableStyle && sideStorageVariants.length > 0 && (() => {
+                          {!hideReturnStorage && sideStorageVariants.length > 0 && (() => {
                             const getStorageImg = (v: ProductVariant) =>
                               v.imageData || selectedProductCloudMedia?.variantImages?.[v.id] || '';
                             const hasStorageImages = sideStorageVariants.some((v) => Boolean(getStorageImg(v)));
@@ -3614,7 +3626,7 @@ export function StorefrontTab({
                           })()}
 
                           {/* 2B. Side Unit (According to Seating Position) */}
-                          {!isSimpleTableStyle &&
+                          {!hideReturnStorage &&
                             Boolean(activeStorageVar) &&
                             (isSelectedExecutiveTable || matchesTableStyleFilter(selectedProduct, 'L-Shape')) && (
                               <div className="mb-5">
