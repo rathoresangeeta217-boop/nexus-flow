@@ -1,52 +1,36 @@
 import express from "express";
 import path from "path";
-import fs from "fs";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 import "dotenv/config";
-import { initializeApp as initializeAdminApp, getApps as getAdminApps } from "firebase-admin/app";
-import { getAuth as getAdminAuth } from "firebase-admin/auth";
-import firebaseAppletConfig from "./firebase-applet-config.json";
 import { createShowroomApiRouter } from "./src/server/showroomApi";
 import {
   fetchCatalogFromFirestoreRest,
   fetchProductMediaFromFirestoreRest,
   fetchBannerFromFirestoreRest,
+  filterPublicCatalogProducts,
   invalidateCatalogWarmCache,
   isValidFirestoreDocId,
   isAllowedCachedCollection,
   fetchCollectionFromFirestoreRest,
   invalidateCollectionWarmCache,
 } from "./api/_firestoreRest";
+import {
+  ADMIN_ROLES,
+  AI_ROLES,
+  STAFF_ROLES,
+  requireRole,
+  verifyOptionalRequestAuth,
+  verifyRequestAuth,
+} from "./api/_auth";
+import { allowedRolesForCachedCollection } from "./api/cached-collection/[name]";
+import adminUsersHandler from "./api/admin/users";
 import catalogueCoverHandler from "./api/catalogue-cover";
 import catalogueShareHandler from "./api/catalogue-share";
-
-const adminApp = getAdminApps().length
-  ? getAdminApps()[0]
-  : initializeAdminApp({ projectId: firebaseAppletConfig.projectId });
-const adminAuth = getAdminAuth(adminApp);
-
-async function verifyFirebaseBearerToken(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction
-) {
-  const authHeader = req.headers.authorization || "";
-  if (!authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "Authentication required." });
-  }
-  const token = authHeader.slice("Bearer ".length).trim();
-  if (!token) {
-    return res.status(401).json({ error: "Missing auth token." });
-  }
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    (req as any).firebaseUser = decoded;
-    return next();
-  } catch (err) {
-    console.warn("[server auth] Invalid Firebase ID token:", (err as any)?.message || err);
-    return res.status(401).json({ error: "Invalid or expired auth token." });
-  }
-}
+import publicQuoteRequestHandler from "./api/public/quote-request";
+import challanApprovalHandler from "./api/orders/challan-approval";
+import vendorQuoteHandler from "./api/vendor-quote";
+import cspReportHandler from "./api/csp-report";
+import { applySecurityHeaders } from "./api/_securityHeaders";
 
 // Lazy initialization of Gemini client (always reads latest env key if updated)
 let aiClient: GoogleGenAI | null = null;
@@ -216,19 +200,47 @@ async function startServer() {
   const PORT = 3000;
 
   app.use((req, res, next) => {
+    applySecurityHeaders(res);
     console.log("INCOMING REQUEST:", req.method, req.url);
     next();
   });
 
 
-  // Increase the payload limit for file uploads (base64)
-  app.use(express.json({ limit: '500mb' }));
-  app.use(express.urlencoded({ limit: '500mb', extended: true }));
+  // Safe payload limit (supports up to 15 MB PDF uploads & CSP report JSON types while preventing memory DoS)
+  app.use(
+    express.json({
+      limit: '20mb',
+      type: ['application/json', 'application/csp-report', 'application/reports+json'],
+    })
+  );
+  app.use(express.urlencoded({ limit: '20mb', extended: true }));
+
+  const requireAiStaff = requireRole(AI_ROLES);
+  const requireAdminStaff = requireRole(ADMIN_ROLES);
 
   // API routes FIRST
   app.use("/api/showroom", createShowroomApiRouter());
 
-  app.post("/api/parse-order", async (req, res) => {
+  // Super-admin user & custom-claims management
+  app.all("/api/admin/users", async (req, res) => {
+    await adminUsersHandler(req, res);
+  });
+
+  // Phase 2 secured workflow routes (validated public quote request, admin-only challan approval, signed vendor RFQ)
+  app.post("/api/public/quote-request", async (req, res) => {
+    await publicQuoteRequestHandler(req, res);
+  });
+  app.all("/api/orders/challan-approval", async (req, res) => {
+    await challanApprovalHandler(req, res);
+  });
+  app.all("/api/vendor-quote", async (req, res) => {
+    await vendorQuoteHandler(req, res);
+  });
+  app.post("/api/csp-report", async (req, res) => {
+    await cspReportHandler(req, res);
+  });
+
+  app.post("/api/parse-order", requireAiStaff, async (req, res) => {
     try {
       const { fileData, extractedText } = req.body || {};
       const cleanExtractedText = typeof extractedText === 'string' ? extractedText.trim() : '';
@@ -339,7 +351,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/parse-raw-material-invoice", async (req, res) => {
+  app.post("/api/parse-raw-material-invoice", requireAiStaff, async (req, res) => {
     try {
       const { fileData } = req.body;
       if (!fileData) {
@@ -431,7 +443,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/parse-product-page", async (req, res) => {
+  app.post("/api/parse-product-page", requireAiStaff, async (req, res) => {
     try {
       const { fileData } = req.body;
       if (!fileData) {
@@ -520,7 +532,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/identify-product", async (req, res) => {
+  app.post("/api/identify-product", requireAiStaff, async (req, res) => {
     try {
       const { imageData } = req.body;
       if (!imageData) {
@@ -588,7 +600,7 @@ async function startServer() {
   });
 
 
-  app.post("/api/generate-description", async (req, res) => {
+  app.post("/api/generate-description", requireAiStaff, async (req, res) => {
     try {
       const { productName } = req.body;
       if (!productName) {
@@ -614,12 +626,13 @@ async function startServer() {
     }
   });
 
-  app.post("/api/visual-match", async (req, res) => {
+  app.post("/api/visual-match", requireAiStaff, async (req, res) => {
     try {
-      const { imageData, catalog } = req.body;
-      if (!imageData) {
+      const { imageData, catalog } = req.body || {};
+      if (!imageData || typeof imageData !== 'string') {
         return res.status(400).json({ error: "Missing image data" });
       }
+      const safeCatalog = Array.isArray(catalog) ? catalog.slice(0, 150) : [];
 
       const match = imageData.match(/^data:([^;]+);base64,(.+)$/);
       if (!match) {
@@ -640,7 +653,7 @@ async function startServer() {
       parts.push({ type: 'text', text: "\n\nHere is the catalog of available items. Some items have text descriptions, and some have their own reference images attached:\n" });
       
       const catalogCleaned = [];
-      for (const item of catalog) {
+      for (const item of safeCatalog) {
         let itemDesc = `Item ID: ${item.id}\n`;
         if (item.name) itemDesc += `Name: ${item.name}\n`;
         if (item.specification) itemDesc += `Specification: ${item.specification}\n`;
@@ -699,7 +712,10 @@ async function startServer() {
   app.get("/api/catalog", async (req, res) => {
     try {
       const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
-      const force = rawForce === "1" || rawForce === "true";
+      const requestedForce = rawForce === "1" || rawForce === "true";
+      const staffUser = await verifyOptionalRequestAuth(req, STAFF_ROLES);
+      const isAdmin = Boolean(staffUser && ADMIN_ROLES.includes(staffUser.role));
+      const force = Boolean(requestedForce && isAdmin);
       const result = await fetchCatalogFromFirestoreRest(force);
       if (result.quotaExceeded && result.products.length === 0) {
         res.setHeader("Cache-Control", "no-store");
@@ -709,12 +725,15 @@ async function startServer() {
           products: [],
         });
       }
+      const responseProducts = staffUser
+        ? result.products
+        : filterPublicCatalogProducts(result.products);
       res.setHeader(
         "Cache-Control",
-        force ? "no-store" : "public, max-age=0, s-maxage=60, stale-while-revalidate=120"
+        force || staffUser ? "private, no-store" : "public, max-age=0, s-maxage=60, stale-while-revalidate=120"
       );
       return res.status(200).json({
-        products: result.products,
+        products: responseProducts,
         stale: result.stale,
         cachedAt: new Date().toISOString(),
       });
@@ -725,7 +744,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/catalog/invalidate", (req, res) => {
+  app.post("/api/catalog/invalidate", requireAdminStaff, (req, res) => {
     const productId = typeof req.body?.productId === "string" ? req.body.productId : undefined;
     invalidateCatalogWarmCache(productId);
     res.setHeader("Cache-Control", "no-store");
@@ -739,7 +758,9 @@ async function startServer() {
     }
     const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
     const rawVersion = Array.isArray(req.query?.v) ? req.query.v[0] : req.query?.v;
-    const force = rawForce === "1" || rawForce === "true";
+    const requestedForce = rawForce === "1" || rawForce === "true";
+    const adminUser = requestedForce ? await verifyOptionalRequestAuth(req, ADMIN_ROLES) : null;
+    const force = Boolean(requestedForce && adminUser);
     const hasVersion = typeof rawVersion === "string" && rawVersion.trim().length > 0;
     try {
       const result = await fetchProductMediaFromFirestoreRest(rawId, force);
@@ -817,15 +838,21 @@ async function startServer() {
     await catalogueShareHandler(req, res);
   });
 
-  // Authenticated shared server-side cache for heavy business collections (eliminates redundant per-browser Firestore reads)
-  app.get("/api/cached-collection/:name", verifyFirebaseBearerToken, async (req, res) => {
+  // Authenticated shared server-side cache for heavy business collections (enforces custom-claim RBAC + Admin SDK reads)
+  app.get("/api/cached-collection/:name", async (req, res) => {
     const { name } = req.params;
+    res.setHeader("Cache-Control", "private, no-store");
     if (!isAllowedCachedCollection(name)) {
       return res.status(400).json({ error: "Unsupported collection." });
     }
+    const authResult = await verifyRequestAuth(req, {
+      allowedRoles: allowedRolesForCachedCollection(name),
+    });
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
     const rawForce = Array.isArray(req.query?.force) ? req.query.force[0] : req.query?.force;
     const force = rawForce === "1" || rawForce === "true";
-    res.setHeader("Cache-Control", "private, no-store");
     try {
       const result = await fetchCollectionFromFirestoreRest(name, force);
       if (result.quotaExceeded && result.docs.length === 0) {
@@ -842,18 +869,24 @@ async function startServer() {
         cachedAt: new Date().toISOString(),
       });
     } catch (error: any) {
-      console.error(`[server /api/cached-collection/${name}] Error:`, error);
+      console.error(`[server /api/cached-collection/${name}] Error:`, error?.message || error);
       return res.status(502).json({ error: "Could not load collection right now.", docs: [] });
     }
   });
 
-  app.post("/api/cached-collection/:name/invalidate", verifyFirebaseBearerToken, (req, res) => {
+  app.post("/api/cached-collection/:name/invalidate", async (req, res) => {
     const { name } = req.params;
+    res.setHeader("Cache-Control", "private, no-store");
     if (!isAllowedCachedCollection(name)) {
       return res.status(400).json({ error: "Unsupported collection." });
     }
+    const authResult = await verifyRequestAuth(req, {
+      allowedRoles: allowedRolesForCachedCollection(name),
+    });
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
     invalidateCollectionWarmCache(name);
-    res.setHeader("Cache-Control", "private, no-store");
     return res.status(200).json({ ok: true });
   });
 
@@ -874,9 +907,9 @@ async function startServer() {
   }
 
 
-  app.use((err, req, res, next) => {
+  app.use((err: any, _req: any, res: any, _next: any) => {
     console.error("EXPRESS GLOBAL ERROR:", err);
-    res.status(err.status || 500).json({ error: "Server Error: " + err.message });
+    res.status(err?.status || 500).json({ error: "Internal server error." });
   });
 
   app.listen(PORT, "0.0.0.0", () => {

@@ -366,16 +366,20 @@ export function CollectionTab({
   onSelectProduct?: (product: Product) => void;
 }) {
   const { profile } = useAuth();
+  const isAuthorizedStaff = Boolean(
+    profile?.isActive &&
+    (profile.role === 'super_admin' ||
+      profile.role === 'admin' ||
+      profile.role === 'sales_executive')
+  );
   const canManageQuotations =
     canManageOverride !== undefined
-      ? canManageOverride
-      : profile?.role === 'super_admin' || profile?.role === 'admin';
+      ? canManageOverride && isAuthorizedStaff
+      : profile?.isActive && (profile.role === 'super_admin' || profile.role === 'admin');
   const canManageProjects =
     canManageOverride !== undefined
-      ? canManageOverride
-      : profile?.role === 'super_admin' ||
-        profile?.role === 'admin' ||
-        profile?.role === 'sales_executive';
+      ? canManageOverride && isAuthorizedStaff
+      : isAuthorizedStaff;
 
   const [quotations, setQuotations] = useState<SavedQuotation[]>([]);
   const [customProjects, setCustomProjects] = useState<CustomizedProject[]>([]);
@@ -412,6 +416,12 @@ export function CollectionTab({
   }, [canManageProjects]);
 
   useEffect(() => {
+    if (!isAuthorizedStaff) {
+      setCustomProjects([]);
+      setLegacyProjectProducts([]);
+      setVendors([]);
+      return;
+    }
     const unsubProjects = subscribeToCustomizedProjects(setCustomProjects);
     const unsubLegacyProducts = subscribeToCustomizedProjectProducts(setLegacyProjectProducts);
     const unsubProducts = subscribeToProducts(setCatalogProducts);
@@ -422,7 +432,7 @@ export function CollectionTab({
       unsubProducts();
       unsubVendors();
     };
-  }, [canManageProjects]);
+  }, [canManageProjects, isAuthorizedStaff]);
 
   const customizedQuotations = useMemo(
     () => quotations.filter((q) => isQuotationCustomized(q)),
@@ -629,6 +639,20 @@ export function CollectionTab({
       setPreviewProduct({ product: prod, project });
     }
   };
+
+  if (!isAuthorizedStaff) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center max-w-xl mx-auto my-8 shadow-xs">
+        <div className="w-12 h-12 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center mx-auto mb-3">
+          <Layers className="w-6 h-6" />
+        </div>
+        <h2 className="text-xl font-bold text-slate-900">Private Client Collection</h2>
+        <p className="text-sm text-slate-500 mt-2">
+          Customized client projects contain private customer details and are accessible only to authorized SRK Modular staff.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 fade-in">

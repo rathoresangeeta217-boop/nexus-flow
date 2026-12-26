@@ -17,11 +17,12 @@ import { subscribeToPurchases, savePurchase, deletePurchase, Purchase } from '..
 import { subscribeToProducts, saveProduct, Product } from '../lib/products';
 import { subscribeToVendors, saveVendor, deleteVendor, Vendor } from '../lib/vendors';
 import { getPublicUrl } from '../lib/utils';
-import { subscribeToQuotes, QuoteRequest, deleteQuoteRequest } from '../lib/quotes';
+import { subscribeToQuotes, QuoteRequest, deleteQuoteRequest, buildSignedVendorQuoteUrl } from '../lib/quotes';
 import { generatePOPDF } from '../lib/pdfHelper';
 import { Download, FolderKanban } from 'lucide-react';
 import { ProjectModal } from '../components/ProjectModal';
 import { subscribeToProjects, Project } from '../lib/projects';
+import { getFirebaseBearerHeaders } from '../lib/authHeaders';
 
 
 const ProductImage = ({ productId, productName, className }: { productId?: string, productName: string, className?: string }) => {
@@ -149,9 +150,14 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
             image: q.items ? q.items.find((i: any) => i.imageUrl)?.imageUrl : undefined // Pass the first item's image
           }));
       
+      const authHeaders = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
+      if (!authHeaders) {
+        throw new Error('Please sign in with an authorized staff account to use visual match.');
+      }
+
       const response = await fetch('/api/visual-match', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({ imageData: base64Data, catalog })
       });
       
@@ -1205,14 +1211,15 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
                             {true && (
                               <div className="flex gap-2">
                                 <button
-                                  onClick={() => {
-                                    const baseUrl = getPublicUrl();
-                                    const link = `${baseUrl}?quoteId=${quote.id}`;
+                                  onClick={async () => {
+                                    try {
+                                      const baseUrl = getPublicUrl();
+                                      const link = await buildSignedVendorQuoteUrl(quote.id, baseUrl);
 
-                                    const itemsList = quote.items && quote.items.length > 0 ? quote.items : [quote];
-                                    const productNames = itemsList.map((i: any) => i.productName).join(', ');
-                                    const subject = `Quote Request from SRK Modular: ${productNames}`;
-                                    const text = `Hi ${vendor?.contactPerson || vendor?.name},
+                                      const itemsList = quote.items && quote.items.length > 0 ? quote.items : [quote];
+                                      const productNames = itemsList.map((i: any) => i.productName).join(', ');
+                                      const subject = `Quote Request from SRK Modular: ${productNames}`;
+                                      const text = `Hi ${vendor?.contactPerson || vendor?.name},
 
 Please review our requirement for ${productNames} and provide a quote using this link:
 
@@ -1220,9 +1227,12 @@ ${link}
 
 Thank you,
 SRK Modular Purchasing`;
-                                    
-                                    const mailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(vendor?.email || '')}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
-                                    window.open(mailUrl, '_blank');
+
+                                      const mailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(vendor?.email || '')}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+                                      window.open(mailUrl, '_blank');
+                                    } catch (err: any) {
+                                      alert(err?.message || 'Could not generate signed vendor quote link.');
+                                    }
                                   }}
                                   className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50 px-2 py-1 rounded"
                                   title="Email Quote Link"
@@ -1249,7 +1259,7 @@ SRK Modular Purchasing`;
                                   Delete
                                 </button>
                                 <button
-                                  onClick={() => {
+                                  onClick={async () => {
                                     let phoneNum = vendor?.phone?.replace(/[^0-9]/g, '') || '';
                                     if (phoneNum.length >= 10) {
                                       phoneNum = '91' + phoneNum.slice(-10);
@@ -1259,18 +1269,22 @@ SRK Modular Purchasing`;
                                       return;
                                     }
 
-                                    const baseUrl = getPublicUrl();
-                                    const link = `${baseUrl}?quoteId=${quote.id}`;
+                                    try {
+                                      const baseUrl = getPublicUrl();
+                                      const link = await buildSignedVendorQuoteUrl(quote.id, baseUrl);
 
-                                    const itemsList = quote.items && quote.items.length > 0 ? quote.items : [quote];
-                                    const productNames = itemsList.map((i: any) => i.productName).join(', ');
-                                    const text = `Hi ${vendor?.contactPerson || vendor?.name},
+                                      const itemsList = quote.items && quote.items.length > 0 ? quote.items : [quote];
+                                      const productNames = itemsList.map((i: any) => i.productName).join(', ');
+                                      const text = `Hi ${vendor?.contactPerson || vendor?.name},
 
 Please review our requirement for ${productNames} and provide a quote using this link:
 ${link}`;
-                                    
-                                    const whatsappUrl = `https://web.whatsapp.com/send/?phone=${phoneNum}&text=${encodeURIComponent(text)}`;
-                                    window.open(whatsappUrl, 'whatsapp_web_tab');
+
+                                      const whatsappUrl = `https://web.whatsapp.com/send/?phone=${phoneNum}&text=${encodeURIComponent(text)}`;
+                                      window.open(whatsappUrl, 'whatsapp_web_tab');
+                                    } catch (err: any) {
+                                      alert(err?.message || 'Could not generate signed vendor quote link.');
+                                    }
                                   }}
                                   className="flex items-center gap-1.5 text-xs font-semibold text-[#25D366] hover:text-[#128C7E] bg-green-50 px-2 py-1 rounded"
                                   title="WhatsApp Quote Link"

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { getFirebaseBearerHeaders } from '../lib/authHeaders';
 import { 
   X, 
   Upload, 
@@ -240,9 +241,14 @@ export const ScanInvoiceModal: React.FC<ScanInvoiceModalProps> = ({
       setError(null);
       setScanStep('Uploading document & reading text...');
 
+      const authHeaders = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
+      if (!authHeaders) {
+        throw new Error('Please sign in with an authorized staff account to scan invoices.');
+      }
+
       const response = await fetch('/api/parse-raw-material-invoice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({ fileData: data })
       });
 

@@ -1,0 +1,42 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAdmin() {
+      return request.auth != null
+        && (!('isActive' in request.auth.token) || request.auth.token.isActive == true)
+        && request.auth.token.role is string
+        && request.auth.token.role in ['super_admin', 'admin'];
+    }
+
+    function isValidStorefrontImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // Public product images (thumbnails, gallery, variants, 360 views):
+    // Visitors can read; only active admins can upload JPEG/PNG/WebP <= 10 MB or delete.
+    match /products/{productId}/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidStorefrontImage();
+      allow delete: if isAdmin();
+    }
+
+    // Public storefront banner assets:
+    // Visitors can read; only active admins can upload JPEG/PNG/WebP <= 10 MB or delete.
+    match /storefront/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidStorefrontImage();
+      allow delete: if isAdmin();
+    }
+
+    // Default deny every other path in the bucket
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

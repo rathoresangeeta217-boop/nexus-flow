@@ -1,13 +1,37 @@
 import { callGeminiWithRetry, parseJsonOutput } from './_gemini';
+import { AI_ROLES, verifyRequestAuth } from './_auth';
+import { applyRateLimitHeaders, checkSharedRateLimit } from './_rateLimit';
+import { verifyAppCheckHeader } from './_appCheck';
 
 export default async function handler(req: any, res: any) {
+  res.setHeader('Cache-Control', 'private, no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  
+
+  const authResult = await verifyRequestAuth(req, { allowedRoles: AI_ROLES });
+  if (!authResult.ok) {
+    return res.status(authResult.status).json({ error: authResult.error });
+  }
+  const appCheck = await verifyAppCheckHeader(req, res, 'visual-match');
+  if (!appCheck.ok) {
+    return res.status(appCheck.httpStatus || 401).json({ error: appCheck.error });
+  }
+  const rl = await checkSharedRateLimit({
+    namespace: 'ai_endpoints',
+    identifier: authResult.user.uid,
+    maxRequests: 30,
+    windowMs: 15 * 60 * 1000,
+  });
+  applyRateLimitHeaders(res, rl, 30);
+  if (!rl.allowed) {
+    return res.status(429).json({ error: 'AI rate limit reached. Please wait a few minutes.' });
+  }
+
   try {
-    const { imageData, catalog } = req.body;
-    if (!imageData) {
+    const { imageData, catalog } = req.body || {};
+    if (!imageData || typeof imageData !== 'string') {
       return res.status(400).json({ error: "Missing image data" });
     }
+    const safeCatalog = Array.isArray(catalog) ? catalog.slice(0, 150) : [];
 
     const match = imageData.match(/^data:([^;]+);base64,(.+)$/);
     if (!match) {
@@ -28,7 +52,7 @@ export default async function handler(req: any, res: any) {
     
     parts.push({ type: 'text', text: "\n\nHere is the catalog of available items. Some items have text descriptions, and some have their own reference images attached:\n" });
     
-    for (const item of catalog) {
+    for (const item of safeCatalog) {
       let itemDesc = `Item ID: ${item.id}\n`;
       if (item.name) itemDesc += `Name: ${item.name}\n`;
       if (item.specification) itemDesc += `Specification: ${item.specification}\n`;

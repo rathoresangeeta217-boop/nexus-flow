@@ -1,6 +1,7 @@
 import { collection, addDoc, updateDoc, getDoc, getDocs, getDocsFromCache, orderBy, query, limit, serverTimestamp, doc, onSnapshot, deleteDoc, setDoc } from 'firebase/firestore';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
 import { db, auth } from './firebase';
+import { getFirebaseBearerHeaders } from './authHeaders';
 import { uploadImageToCloudStorage } from './cloudMedia';
 import { 
   saveProductFile, 
@@ -1749,8 +1750,90 @@ const removeUndefined = (obj: any): any => {
   return obj;
 };
 
+export interface ProductPrivateMeta {
+  productId: string;
+  vendorId?: string;
+  vendorName?: string;
+  costPrice?: number;
+  buyingPrice?: number;
+  purchasePrice?: number;
+  createdBy?: string;
+  updatedBy?: string;
+  updatedAt?: any;
+}
+
+const PRIVATE_PRODUCT_FIELDS = [
+  'vendorId',
+  'vendorName',
+  'costPrice',
+  'buyingPrice',
+  'purchasePrice',
+  'createdBy',
+  'updatedBy',
+] as const;
+
+function extractPrivateProductMeta(raw: Record<string, any>): Omit<ProductPrivateMeta, 'productId'> {
+  const details = raw?.details && typeof raw.details === 'object' ? raw.details : {};
+  const meta: Record<string, any> = {};
+  for (const key of PRIVATE_PRODUCT_FIELDS) {
+    const val = raw?.[key] !== undefined ? raw[key] : details?.[key];
+    if (val !== undefined && val !== '') {
+      meta[key] = val;
+    }
+  }
+  return meta;
+}
+
+function stripPrivateProductFields<T extends Record<string, any>>(obj: T): T {
+  const copy: Record<string, any> = { ...obj };
+  for (const key of PRIVATE_PRODUCT_FIELDS) {
+    delete copy[key];
+  }
+  if (copy.details && typeof copy.details === 'object') {
+    const cleanDetails: Record<string, any> = { ...copy.details };
+    for (const key of PRIVATE_PRODUCT_FIELDS) {
+      delete cleanDetails[key];
+    }
+    copy.details = cleanDetails;
+  }
+  return copy as T;
+}
+
+export const saveProductPrivateMeta = async (
+  productId: string,
+  meta: Omit<ProductPrivateMeta, 'productId'>
+): Promise<void> => {
+  if (!productId || !meta || Object.keys(meta).length === 0) return;
+  try {
+    await setDoc(
+      doc(db, 'product_private_meta', productId),
+      {
+        ...meta,
+        productId,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn(`[Products] Could not save product_private_meta/${productId}:`, err);
+  }
+};
+
+export const getProductPrivateMeta = async (
+  productId: string
+): Promise<ProductPrivateMeta | null> => {
+  if (!productId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'product_private_meta', productId));
+    return snap.exists() ? ({ productId, ...(snap.data() as any) } as ProductPrivateMeta) : null;
+  } catch {
+    return null;
+  }
+};
+
 export const saveProduct = async (productData: Partial<Product> & { productName?: string, productImageData?: string }) => {
   const finalData = removeUndefined(productData);
+  const privateMeta = extractPrivateProductMeta(finalData);
   const resolvedName = finalData.name || finalData.productName || 'Untitled Product';
   const resolvedCategory = finalData.category || finalData.details?.category || '';
   const resolvedDescription = finalData.description || finalData.details?.details || finalData.details?.description || '';
@@ -1790,16 +1873,17 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
   const spin360Frames = finalData.spin360Images || [];
   const primaryImage = finalData.productImageData;
 
-  // 3. Omit heavy Base64 images from Firestore doc payload to stay strictly under 1MB limit
+  // 3. Omit heavy Base64 images AND internal vendor/cost/staff metadata from public Firestore product docs
   const {
     productImageData,
     images,
     spin360Images,
     variants,
-    ...docPayload
+    ...rawDocPayload
   } = finalData;
+  const docPayload = stripPrivateProductFields(rawDocPayload);
 
-  const cleanDetails = { ...finalData.details };
+  const cleanDetails = stripPrivateProductFields({ ...(finalData.details || {}) });
   delete cleanDetails.productImageData;
   delete cleanDetails.images;
   const cleanSpecs: ProductSpecification[] = Array.isArray(finalData.specifications)
@@ -1921,6 +2005,10 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
     }
   }
 
+  if (Object.keys(privateMeta).length > 0) {
+    await saveProductPrivateMeta(docRef.id, privateMeta);
+  }
+
   return docRef.id;
 };
 
@@ -1930,6 +2018,11 @@ export const deleteProduct = async (docId: string, variants?: ProductVariant[]) 
     await Promise.allSettled(mediaSnap.docs.map(d => deleteDoc(d.ref)));
   } catch (err) {
     console.warn("Could not clean up product media subcollection:", err);
+  }
+  try {
+    await deleteDoc(doc(db, 'product_private_meta', docId));
+  } catch {
+    // Ignore if no private metadata doc existed
   }
   productMediaCache.delete(docId);
   await deleteDoc(doc(db, 'products', docId));
@@ -2099,13 +2192,21 @@ const markProductCloudSynced = async (docId: string): Promise<void> => {
 
 const notifyServerCatalogInvalidated = (productId?: string) => {
   if (typeof window === 'undefined') return;
-  fetch('/api/catalog/invalidate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(productId ? { productId } : {}),
-  }).catch(() => {});
-  // Also warm-refresh /api/catalog on serverless deployments where POST /invalidate isn't shared across instances
-  fetch('/api/catalog?force=1', { method: 'GET', cache: 'no-store' }).catch(() => {});
+  void (async () => {
+    const authHeaders = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
+    if (!authHeaders) return;
+    fetch('/api/catalog/invalidate', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify(productId ? { productId } : {}),
+    }).catch(() => {});
+    // Also warm-refresh /api/catalog on serverless deployments where POST /invalidate isn't shared across instances
+    fetch('/api/catalog?force=1', {
+      method: 'GET',
+      headers: { Authorization: authHeaders.Authorization },
+      cache: 'no-store',
+    }).catch(() => {});
+  })();
 };
 
 export const retryPendingCloudSync = async (
@@ -2754,13 +2855,15 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
     multiImages.length === 0 &&
     !primaryImage;
 
+  const privateMetaForUpdate = extractPrivateProductMeta(finalData);
   const {
     productImageData,
     images,
     spin360Images,
     variants,
-    ...updates
+    ...rawUpdates
   } = finalData;
+  const updates = stripPrivateProductFields(rawUpdates);
 
   if (resolvedName) {
     updates.name = resolvedName;
@@ -2798,7 +2901,7 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
       }));
   }
   if (updates.details) {
-    const cleanDetails = { ...updates.details };
+    const cleanDetails = stripPrivateProductFields({ ...updates.details });
     delete cleanDetails.productImageData;
     delete cleanDetails.images;
     updates.details = {
@@ -2922,7 +3025,10 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   const hitQuota = mediaSyncResult.quotaExceeded || docSyncResult.quotaExceeded;
   if (cloudOk) {
     await markProductCloudSynced(docId);
-    notifyServerCatalogInvalidated(docId);
+    if (Object.keys(privateMetaForUpdate).length > 0) {
+    await saveProductPrivateMeta(docId, privateMetaForUpdate);
+  }
+  notifyServerCatalogInvalidated(docId);
   } else {
     await queuePendingCloudSync({
       docId,

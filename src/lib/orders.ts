@@ -414,50 +414,18 @@ const normalizeSalespersonKey = (raw: string): string => {
 
 export const isAdminOrSuperAdmin = (
   profile?: OrderViewerProfile | null,
-  firebaseUser?: OrderViewerAuthUser | null
+  _firebaseUser?: OrderViewerAuthUser | null
 ): boolean => {
   const role = (profile?.role || '').toLowerCase().trim();
-  if (role === 'super_admin' || role === 'admin') return true;
-  if (role === 'sales_executive') return false;
-
-  const email = (profile?.email || firebaseUser?.email || '').toLowerCase().trim();
-  const name = (profile?.displayName || firebaseUser?.displayName || '').toLowerCase().trim();
-
-  if (!email && !name) return false;
-
-  return (
-    email === 'marketing.srkmodular@gmail.com' ||
-    email === 'rathoresangeeta217@gmail.com' ||
-    email === 'nidhi@srkmodular.com' ||
-    email.includes('bhawna') ||
-    email.includes('bmethi') ||
-    email.includes('anshuman') ||
-    email.includes('deepak') ||
-    email.includes('nidhi') ||
-    email.includes('mahesh') ||
-    name.includes('bhawna') ||
-    name.includes('anshuman') ||
-    name.includes('deepak') ||
-    name.includes('nidhi') ||
-    name.includes('mahesh')
-  );
+  return role === 'super_admin' || role === 'admin';
 };
 
 export const isSalesExecutiveUser = (
   profile?: OrderViewerProfile | null,
-  firebaseUser?: OrderViewerAuthUser | null
+  _firebaseUser?: OrderViewerAuthUser | null
 ): boolean => {
-  if (isAdminOrSuperAdmin(profile, firebaseUser)) return false;
   const role = (profile?.role || '').toLowerCase().trim();
-  if (role === 'sales_executive') return true;
-
-  const combined = `${profile?.email || ''} ${profile?.displayName || ''} ${firebaseUser?.email || ''} ${firebaseUser?.displayName || ''}`.toLowerCase();
-  return (
-    combined.includes('khushboo') ||
-    combined.includes('khushbu') ||
-    combined.includes('khuhboo') ||
-    combined.includes('abhilasha')
-  );
+  return role === 'sales_executive';
 };
 
 export const getCanonicalSalespersonName = (

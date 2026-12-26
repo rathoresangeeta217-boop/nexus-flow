@@ -9,7 +9,11 @@
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:security": "tsx tests/security/api-security.test.ts",
+    "test:rules": "firebase emulators:exec --only firestore,storage \"node tests/security/firestore-rules.emulator.test.mjs\"",
+    "backup:firestore": "tsx scripts/backup-firestore.ts",
+    "restore:test": "tsx scripts/restore-firestore.ts --test-restore"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

@@ -3,9 +3,9 @@ import { User, onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut }
 import { auth, googleProvider } from '../lib/firebase';
 import {
   UserProfile,
+  UserRole,
   getUserProfile,
-  createUserProfile,
-  resolveDefaultUserIdentity,
+  isValidUserRole,
   subscribeToUserProfile,
 } from '../lib/users';
 
@@ -13,6 +13,55 @@ const ADMIN_LOGIN_SESSION_KEY = 'srk_admin_login_session';
 
 const isAdminRoutePath = (pathname: string) =>
   /^\/adminlogin\/?$/i.test(pathname) || /^\/admin(\/|$)/i.test(pathname);
+
+/**
+ * Extracts authoritative staff role & active status strictly from
+ * server-signed Firebase Auth custom claims (NEVER from Firestore or email/name matching).
+ */
+async function readServerVerifiedClaims(
+  firebaseUser: User,
+  forceRefresh = false
+): Promise<{ role: UserRole; isActive: boolean; hasApprovedClaim: boolean }> {
+  try {
+    const tokenResult = await firebaseUser.getIdTokenResult(forceRefresh);
+    const rawRole = tokenResult?.claims?.role;
+    const rawActive = tokenResult?.claims?.isActive;
+    if (isValidUserRole(rawRole)) {
+      return {
+        role: rawRole,
+        isActive: rawActive !== false,
+        hasApprovedClaim: true,
+      };
+    }
+  } catch (err) {
+    console.warn('Could not read Firebase Auth custom claims:', err);
+  }
+  return {
+    role: 'viewer',
+    isActive: false,
+    hasApprovedClaim: false,
+  };
+}
+
+function buildClaimBoundProfile(
+  firebaseUser: User,
+  claims: { role: UserRole; isActive: boolean },
+  metadataDoc?: UserProfile | null
+): UserProfile {
+  return {
+    uid: firebaseUser.uid,
+    email: firebaseUser.email || metadataDoc?.email || '',
+    displayName:
+      metadataDoc?.displayName ||
+      firebaseUser.displayName ||
+      (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'User'),
+    role: claims.role,
+    isActive: claims.isActive,
+    ...(Array.isArray(metadataDoc?.allowedTabs) ? { allowedTabs: metadataDoc.allowedTabs } : {}),
+    ...(metadataDoc?.phoneNumber ? { phoneNumber: metadataDoc.phoneNumber } : {}),
+    ...(metadataDoc?.department ? { department: metadataDoc.department } : {}),
+  };
+}
 
 interface AuthContextType {
   user: User | null;
@@ -56,10 +105,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const refreshProfile = async () => {
-    if (user) {
-      const p = await getUserProfile(user.uid);
-      if (p) setProfile(p);
-    }
+    if (!user) return;
+    const [claims, docMeta] = await Promise.all([
+      readServerVerifiedClaims(user, true),
+      getUserProfile(user.uid).catch(() => null),
+    ]);
+    setProfile(buildClaimBoundProfile(user, claims, docMeta));
   };
 
   useEffect(() => {
@@ -69,7 +120,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     // Hard safety timer: Ensure loading NEVER stays true indefinitely even if Auth/Firestore stalls
     const safetyTimer = setTimeout(() => {
       if (active) setLoading(false);
-    }, 1500);
+    }, 2000);
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (!active) return;
@@ -90,68 +141,36 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           }
         }
 
-        // Immediately unblock UI with resolved identity profile while syncing Firestore in background
-        const {
-          defaultRole,
-          defaultName,
-          isKnownSuperAdmin,
-          isKnownAdmin,
-          isKnownSalesExec
-        } = resolveDefaultUserIdentity(currentUser.email, currentUser.displayName);
+        const verifiedClaims = await readServerVerifiedClaims(currentUser, false);
+        if (!active || gen !== authGeneration) return;
 
-        const optimisticProfile: UserProfile = {
-          uid: currentUser.uid,
-          email: currentUser.email || '',
-          displayName: currentUser.displayName || defaultName,
-          role: defaultRole,
-          isActive: true,
-        };
-        setProfile((prev) => (prev && prev.uid === currentUser.uid ? prev : optimisticProfile));
+        // Immediately set claim-verified profile (role & isActive strictly from token claims)
+        setProfile(buildClaimBoundProfile(currentUser, verifiedClaims, null));
         setLoading(false);
 
         try {
-          const fetchResult = await Promise.race([
-            getUserProfile(currentUser.uid).then((docProfile) => ({ timedOut: false as const, docProfile })),
-            new Promise<{ timedOut: true; docProfile: null }>((resolve) =>
-              setTimeout(() => resolve({ timedOut: true, docProfile: null }), 2500)
-            ),
+          const docProfile = await Promise.race([
+            getUserProfile(currentUser.uid).catch(() => null),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
           ]);
           if (!active || gen !== authGeneration) return;
-
-          if (fetchResult.docProfile) {
-            let p = fetchResult.docProfile;
-            if (isKnownSuperAdmin && p.role !== 'super_admin') {
-              p = { ...p, role: 'super_admin' };
-            } else if (isKnownAdmin && p.role !== 'admin' && p.role !== 'super_admin') {
-              p = { ...p, role: 'admin' };
-            } else if (
-              isKnownSalesExec &&
-              p.role !== 'sales_executive' &&
-              p.role !== 'admin' &&
-              p.role !== 'super_admin'
-            ) {
-              p = { ...p, role: 'sales_executive' };
-            }
-            setProfile(p);
-          } else if (!fetchResult.timedOut) {
-            // Only create profile doc if Firestore confirmed it doesn't exist (never on timeout)
-            createUserProfile(optimisticProfile).catch((createErr) => {
-              console.warn("Could not save user profile to firestore", createErr);
-            });
+          if (docProfile) {
+            setProfile(buildClaimBoundProfile(currentUser, verifiedClaims, docProfile));
           }
         } catch (err: any) {
-          console.warn("Error fetching/creating profile", err);
+          console.warn('Error fetching user profile metadata:', err);
         }
 
-        // Subscribe to live profile updates so tab access / role changes apply immediately
+        // Subscribe to non-privileged UI metadata updates (e.g. allowedTabs); role & isActive
+        // always remain bound strictly to server-verified custom claims.
         if (active && gen === authGeneration) {
           if (unsubscribeProfile) {
             unsubscribeProfile();
             unsubscribeProfile = null;
           }
-          unsubscribeProfile = subscribeToUserProfile(currentUser.uid, (liveProfile) => {
-            if (!active || gen !== authGeneration || !liveProfile) return;
-            setProfile(liveProfile);
+          unsubscribeProfile = subscribeToUserProfile(currentUser.uid, (liveDoc) => {
+            if (!active || gen !== authGeneration) return;
+            setProfile(buildClaimBoundProfile(currentUser, verifiedClaims, liveDoc));
           });
         }
       } else {

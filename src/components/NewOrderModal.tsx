@@ -3,6 +3,7 @@ import { X, FileText, Loader2, CheckCircle2, Upload, Paperclip, AlertCircle, Edi
 import React, { useState, useEffect, useRef } from 'react';
 import { convertPdfToImage, extractTextFromPdf, isPdfFile } from '../lib/pdfUtils';
 import { parseQuotationTextLocally } from '../lib/pdfQuotationParser';
+import { getFirebaseBearerHeaders } from '../lib/authHeaders';
 
 interface NewOrderModalProps {
   isOpen: boolean;
@@ -137,11 +138,14 @@ export function NewOrderModal({ isOpen, onClose, fileName, fileData, onAddOrder,
         requestPayload.fileData = payloadData;
       }
 
+      const authHeaders = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
+      if (!authHeaders) {
+        throw new Error('Please sign in with an authorized staff account to use AI order parsing.');
+      }
+
       const res = await fetch('/api/parse-order', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: authHeaders,
         body: JSON.stringify(requestPayload)
       });
 

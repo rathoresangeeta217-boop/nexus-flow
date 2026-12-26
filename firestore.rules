@@ -1,8 +1,269 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Authentication & Server-Verified Custom Claims Helpers
+    // Roles are NEVER read from Firestore documents — only from Firebase Auth
+    // ID token custom claims set via scripts/set-admin-claims.ts or /api/admin/users.
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function claimRole() {
+      return isSignedIn() && request.auth.token.role is string
+        ? request.auth.token.role
+        : '';
+    }
+
+    function isActiveStaff() {
+      return isSignedIn()
+        && (!('isActive' in request.auth.token) || request.auth.token.isActive == true)
+        && claimRole() in ['super_admin', 'admin', 'sales_executive', 'employee', 'viewer'];
+    }
+
+    function isSuperAdmin() {
+      return isActiveStaff() && claimRole() == 'super_admin';
+    }
+
+    function isAdmin() {
+      return isActiveStaff() && claimRole() in ['super_admin', 'admin'];
+    }
+
+    function isSales() {
+      return isActiveStaff() && claimRole() == 'sales_executive';
+    }
+
+    function isEmployee() {
+      return isActiveStaff() && claimRole() == 'employee';
+    }
+
+    // Public products must NOT belong to a private customized client project
+    function isPublicProductDoc(data) {
+      return !('customizedProjectId' in data)
+        || data.customizedProjectId == null
+        || data.customizedProjectId == '';
+    }
+
+    // Public `products` documents must never contain private vendor/cost fields
+    function hasNoPrivateProductFields(data) {
+      return !('vendorId' in data)
+        && !('vendorName' in data)
+        && !('costPrice' in data)
+        && !('buyingPrice' in data)
+        && !('purchasePrice' in data)
+        && (
+          !('details' in data)
+          || !(data.details is map)
+          || (
+            !('vendorId' in data.details)
+            && !('vendorName' in data.details)
+            && !('costPrice' in data.details)
+            && !('buyingPrice' in data.details)
+            && !('purchasePrice' in data.details)
+          )
+        );
+    }
+
+    // Sales executives may edit orders or request Pending challan approval,
+    // but cannot self-approve or reject a challan.
+    function salesCanUpdateOrder() {
+      return isSales() && (
+        !('details' in request.resource.data)
+        || !(request.resource.data.details is map)
+        || !('challanApprovalStatus' in request.resource.data.details)
+        || request.resource.data.details.challanApprovalStatus == 'Pending'
+        || (
+          'details' in resource.data
+          && resource.data.details is map
+          && 'challanApprovalStatus' in resource.data.details
+          && request.resource.data.details.challanApprovalStatus == resource.data.details.challanApprovalStatus
+        )
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Public Storefront Data (Read-Only for Visitors, Admin-Only Writes)
+    // -------------------------------------------------------------------------
+    match /products/{productId} {
+      allow read: if isActiveStaff() || isPublicProductDoc(resource.data);
+      allow create, update: if isAdmin() && hasNoPrivateProductFields(request.resource.data);
+      allow delete: if isAdmin();
+
+      match /media/{mediaId} {
+        allow read: if isActiveStaff()
+          || !exists(/databases/$(database)/documents/products/$(productId))
+          || isPublicProductDoc(get(/databases/$(database)/documents/products/$(productId)).data);
+        allow write: if isAdmin();
+      }
+    }
+
+    match /catalogues/{catalogueId} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && (!('name' in request.resource.data)
+            || (request.resource.data.name is string
+                && request.resource.data.name.size() > 0
+                && request.resource.data.name.size() <= 200));
+      allow delete: if isAdmin();
+
+      match /chunks/{chunkId} {
+        allow read: if true;
+        allow write: if isAdmin();
+      }
+    }
+
+    match /storefront_settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Admin-Only Private Product Metadata (Vendor & Cost Info)
+    // -------------------------------------------------------------------------
+    match /product_private_meta/{productId} {
+      allow read, write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Customized Client Projects (Contains Client PII — Staff Only!)
+    // -------------------------------------------------------------------------
+    match /customized_projects/{projectId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /customized_project_products/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. User Profiles (Super Admin Full Control; Own Non-Privileged Edits Only)
+    // -------------------------------------------------------------------------
+    match /users/{uid} {
+      allow read: if isSuperAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin()
+        || (
+          isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['displayName', 'phoneNumber', 'department', 'updatedAt'])
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Sales, Orders, Quotations & Payments
+    //    (Public quote requests go through POST /api/public/quote-request via Admin SDK)
+    // -------------------------------------------------------------------------
+    match /orders/{orderId} {
+      allow read: if isAdmin() || isSales() || isEmployee();
+      allow create: if isAdmin() || isSales();
+      allow update: if isAdmin() || salesCanUpdateOrder();
+      allow delete: if isAdmin();
+    }
+
+    match /quotations/{quotationId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Purchasing, Vendors & Vendor RFQs (Strictly Admin Only)
+    //    (External vendors submit via signed expiring tokens at /api/vendor-quote)
+    // -------------------------------------------------------------------------
+    match /quotes/{quoteId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /vendors/{vendorId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /vendor_payments/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /purchases/{purchaseId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /projects/{projectId} {
+      allow read, write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Inventory & Installation
+    // -------------------------------------------------------------------------
+    match /raw_materials/{docId} {
+      allow read: if isActiveStaff();
+      allow create, update: if isAdmin() || isSales() || isEmployee();
+      allow delete: if isAdmin();
+    }
+
+    match /inventory_history/{docId} {
+      allow read: if isActiveStaff();
+      allow create, update: if isAdmin() || isSales() || isEmployee();
+      allow delete: if isAdmin();
+    }
+
+    match /installers/{docId} {
+      allow read: if isActiveStaff();
+      allow create, update: if isAdmin() || isSales() || isEmployee();
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Showroom Operations
+    // -------------------------------------------------------------------------
+    match /showroom_stock/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_qr_units/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_scans/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_bills/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_footfall/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_footfall_visits/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    match /showroom_movements/{docId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Default Deny Everything Else
+    // -------------------------------------------------------------------------
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

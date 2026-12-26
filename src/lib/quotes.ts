@@ -1,6 +1,6 @@
 import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, onSnapshot, updateDoc, deleteDoc } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
-import { db, auth } from './firebase';
+import { db } from './firebase';
+import { getFirebaseBearerHeaders } from './authHeaders';
 
 export interface QuoteItem {
   id?: string;
@@ -77,4 +77,22 @@ export const updateQuoteStatus = async (docId: string, updates: Partial<QuoteReq
 
 export const deleteQuoteRequest = async (docId: string) => {
   await deleteDoc(doc(db, 'quotes', docId));
+};
+
+/**
+ * Generates an expiring HMAC-signed vendor quote URL via the authenticated server endpoint.
+ */
+export const buildSignedVendorQuoteUrl = async (quoteId: string, baseUrl: string): Promise<string> => {
+  const headers = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
+  const resp = await fetch('/api/vendor-quote?action=sign', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ quoteId }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data?.token) {
+    throw new Error(data?.error || 'Could not sign vendor quote link. Ensure VENDOR_QUOTE_SIGNING_SECRET is configured.');
+  }
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}quoteId=${encodeURIComponent(quoteId)}&token=${encodeURIComponent(data.token)}`;
 };

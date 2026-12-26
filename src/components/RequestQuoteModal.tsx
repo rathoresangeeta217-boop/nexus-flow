@@ -3,7 +3,7 @@ import { X, Send, MessageCircle, Copy, Mail } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
 import { Product } from '../lib/products';
 import { Vendor } from '../lib/vendors';
-import { saveQuoteRequest } from '../lib/quotes';
+import { saveQuoteRequest, buildSignedVendorQuoteUrl } from '../lib/quotes';
 import { getPublicUrl } from '../lib/utils';
 
 interface RequestQuoteModalProps {
@@ -170,7 +170,7 @@ export function RequestQuoteModal({ isOpen, onClose, products, vendors }: Reques
         });
         
         const baseUrl = getPublicUrl();
-        const link = `${baseUrl}?quoteId=${quoteId}`;
+        const link = await buildSignedVendorQuoteUrl(quoteId, baseUrl);
 
         quotes.push({ quoteId, vendorId, shortLink: link });
       }

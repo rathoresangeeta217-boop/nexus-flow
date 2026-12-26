@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { updateQuoteStatus } from '../lib/quotes';
-import { db } from '../lib/firebase';
-import { doc, getDoc } from 'firebase/firestore';
 import { Package, Send, Building2, CheckCircle2, Upload, X, Maximize2, Download } from 'lucide-react';
+import { getAppCheckHeader } from '../lib/firebase';
 
-export function VendorQuoteForm({ quoteId }: { quoteId: string }) {
+export function VendorQuoteForm({ quoteId, quoteToken = '' }: { quoteId: string; quoteToken?: string }) {
   const [quote, setQuote] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [itemResponses, setItemResponses] = useState<Record<number, { vendorPrice: string, vendorRemarks: string, imageFile: File | null, imagePreview: string | null }>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -15,37 +14,49 @@ export function VendorQuoteForm({ quoteId }: { quoteId: string }) {
 
   useEffect(() => {
     const fetchQuote = async () => {
+      if (!quoteToken) {
+        setLoadError('This vendor quote link is missing a valid security token or has expired.');
+        setLoading(false);
+        return;
+      }
       try {
-        const docRef = doc(db, 'quotes', quoteId);
-        const docSnap = await getDoc(docRef);
-        if (docSnap.exists()) {
-          const data = { id: docSnap.id, ...docSnap.data() } as any;
-          setQuote(data);
-          
-          const items = data.items && data.items.length > 0 ? data.items : [data];
-          const initialResponses: any = {};
-          items.forEach((item: any, i: number) => {
-            initialResponses[i] = { 
-              vendorPrice: item.vendorPrice || '', 
-              vendorRemarks: item.vendorRemarks || '', 
-              imageFile: null, 
-              imagePreview: item.vendorImageUrl || null 
-            };
-          });
-          setItemResponses(initialResponses);
+        const appCheckHeader = await getAppCheckHeader();
+        const resp = await fetch(
+          `/api/vendor-quote?quoteId=${encodeURIComponent(quoteId)}&token=${encodeURIComponent(quoteToken)}`,
+          { headers: appCheckHeader }
+        );
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json?.quote) {
+          setLoadError(json?.error || 'This vendor quote link is invalid or has expired.');
+          return;
+        }
+        const data = json.quote;
+        setQuote(data);
 
-          if (data.status === 'submitted') {
-            setSubmitted(true);
-          }
+        const items = data.items && data.items.length > 0 ? data.items : [data];
+        const initialResponses: any = {};
+        items.forEach((item: any, i: number) => {
+          initialResponses[i] = {
+            vendorPrice: item.vendorPrice || '',
+            vendorRemarks: item.vendorRemarks || '',
+            imageFile: null,
+            imagePreview: item.vendorImageUrl || null,
+          };
+        });
+        setItemResponses(initialResponses);
+
+        if (data.status === 'submitted') {
+          setSubmitted(true);
         }
       } catch (e) {
-        console.error("Error fetching quote:", e);
+        console.error('Error fetching quote:', e);
+        setLoadError('Unable to load this quote request right now.');
       } finally {
         setLoading(false);
       }
     };
     fetchQuote();
-  }, [quoteId]);
+  }, [quoteId, quoteToken]);
 
   const handleResponseChange = (index: number, field: string, value: any) => {
     setItemResponses(prev => ({
@@ -109,39 +120,41 @@ export function VendorQuoteForm({ quoteId }: { quoteId: string }) {
     setIsSubmitting(true);
     try {
       const items = quote.items && quote.items.length > 0 ? quote.items : [quote];
-      const updatedItems = [];
-      
+      const responses = [];
+
       for (let i = 0; i < items.length; i++) {
-        const item = items[i];
         const response = itemResponses[i];
-        
         let vendorImageUrl = '';
-        if (response.imageFile) {
+        if (response?.imageFile) {
           vendorImageUrl = await resizeImage(response.imageFile);
         }
 
-        updatedItems.push({
-          ...item,
-          vendorPrice: response.vendorPrice,
-          vendorRemarks: response.vendorRemarks,
-          ...(vendorImageUrl ? { vendorImageUrl } : {})
+        responses.push({
+          vendorPrice: response?.vendorPrice || '',
+          vendorRemarks: response?.vendorRemarks || '',
+          ...(vendorImageUrl ? { vendorImageUrl } : {}),
         });
       }
 
-      const updates: any = { status: 'submitted' };
-      if (quote.items && quote.items.length > 0) {
-        updates.items = updatedItems;
-      } else {
-        updates.vendorPrice = updatedItems[0].vendorPrice;
-        updates.vendorRemarks = updatedItems[0].vendorRemarks;
-        if (updatedItems[0].vendorImageUrl) updates.vendorImageUrl = updatedItems[0].vendorImageUrl;
+      const appCheckHeader = await getAppCheckHeader();
+      const resp = await fetch('/api/vendor-quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...appCheckHeader },
+        body: JSON.stringify({
+          quoteId,
+          token: quoteToken,
+          responses,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Failed to submit quote.');
       }
 
-      await updateQuoteStatus(quoteId, updates);
       setSubmitted(true);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      alert('Failed to submit quote. Please try again.');
+      alert(e?.message || 'Failed to submit quote. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -161,8 +174,10 @@ export function VendorQuoteForm({ quoteId }: { quoteId: string }) {
         <div className="w-16 h-16 bg-rose-100 text-rose-500 rounded-full flex items-center justify-center mb-4">
           <Package className="w-8 h-8" />
         </div>
-        <h2 className="text-xl font-bold text-slate-800">Quote Request Not Found</h2>
-        <p className="text-sm text-slate-500 mt-2 text-center">The link might be invalid or expired.</p>
+        <h2 className="text-xl font-bold text-slate-800">Quote Request Unavailable</h2>
+        <p className="text-sm text-slate-500 mt-2 text-center max-w-md">
+          {loadError || 'The link might be invalid or expired. Please ask SRK Modular purchasing for a fresh link.'}
+        </p>
       </div>
     );
   }
@@ -177,7 +192,7 @@ export function VendorQuoteForm({ quoteId }: { quoteId: string }) {
             <CheckCircle2 className="w-8 h-8" />
           </div>
           <h2 className="text-2xl font-bold text-slate-800 mb-2">Quote Submitted!</h2>
-          <p className="text-sm text-slate-500 mb-6">Thank you for submitting your quote to <strong>SRK Modular</strong>. The purchasing team will review it shortly.</p>
+          <p className="text-sm text-slate-500 mb-6">Thank you for submitting your quote to <strong>SRK Modular</strong>. This link is now locked to protect your submission.</p>
           <div className="bg-slate-50 p-4 rounded-lg text-left text-sm text-slate-700 space-y-4 max-h-48 overflow-y-auto custom-scrollbar">
             {items.map((item: any, i: number) => (
               <div key={i} className="space-y-1 pb-3 border-b border-slate-200 last:border-0 last:pb-0">
@@ -186,14 +201,9 @@ export function VendorQuoteForm({ quoteId }: { quoteId: string }) {
               </div>
             ))}
           </div>
-          <div className="mt-6 pt-4 border-t border-slate-100">
-            <button 
-              onClick={() => setSubmitted(false)}
-              className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg transition-colors flex items-center justify-center gap-2"
-            >
-              Edit Quote
-            </button>
-          </div>
+          <p className="mt-5 text-xs text-slate-400">
+            Need to revise a submitted quote? Contact SRK Modular purchasing directly.
+          </p>
         </div>
       </div>
     );

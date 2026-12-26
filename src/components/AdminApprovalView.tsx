@@ -1,56 +1,118 @@
 import { useState, useEffect } from 'react';
-import { getOrder, saveOrder, Order } from '../lib/orders';
-import { Package, Check, X, FileText, Loader2 } from 'lucide-react';
+import { Order } from '../lib/orders';
+import { useAuth } from '../contexts/AuthContext';
+import { AuthView } from './AuthView';
+import { getFirebaseBearerHeaders } from '../lib/authHeaders';
+import { Check, X, FileText, Loader2, ShieldAlert } from 'lucide-react';
 
 export function AdminApprovalView({ orderId }: { orderId: string }) {
+  const { user, profile, loading: authLoading } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [actioning, setActioning] = useState(false);
   const [error, setError] = useState('');
 
+  const isAuthorizedAdmin = Boolean(
+    user &&
+    profile?.isActive &&
+    (profile.role === 'super_admin' || profile.role === 'admin')
+  );
+
   useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthorizedAdmin) {
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
     const fetchOrder = async () => {
+      setLoading(true);
+      setError('');
       try {
-        const dbOrder = await getOrder(orderId);
-        if (dbOrder) {
-          setOrder(dbOrder);
+        const headers = await getFirebaseBearerHeaders();
+        const resp = await fetch(
+          `/api/orders/challan-approval?orderId=${encodeURIComponent(orderId)}`,
+          { headers }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (cancelled) return;
+        if (resp.ok && data?.order) {
+          setOrder(data.order as Order);
         } else {
-          setError('Order not found.');
+          setError(data?.error || 'Order not found.');
         }
-      } catch (err) {
-        setError('Error fetching order.');
+      } catch {
+        if (!cancelled) setError('Error fetching order.');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     fetchOrder();
-  }, [orderId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId, authLoading, isAuthorizedAdmin]);
 
   const handleAction = async (status: 'Approved' | 'Rejected') => {
-    if (!order) return;
+    if (!order || !isAuthorizedAdmin) return;
     setActioning(true);
     try {
-      const updatedOrder = {
+      const headers = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
+      const resp = await fetch('/api/orders/challan-approval', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ orderId: order.docId || order.id || orderId, status }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Failed to update status.');
+      }
+      setOrder({
         ...order,
         details: {
           ...order.details,
-          challanApprovalStatus: status
-        }
-      };
-      await saveOrder(updatedOrder);
-      setOrder(updatedOrder);
+          challanApprovalStatus: status,
+        },
+      });
       window.location.href = '/';
-    } catch (err) {
-      alert('Failed to update status.');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update status.');
     } finally {
       setActioning(false);
     }
   };
 
-  if (loading) {
+  if (authLoading || (isAuthorizedAdmin && loading)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthView onReturnToStorefront={() => { window.location.href = '/'; }} />;
+  }
+
+  if (!isAuthorizedAdmin) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+        <div className="bg-white p-8 rounded-2xl shadow-xl max-w-md w-full text-center">
+          <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-4">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-800 mb-2">Admin Approval Required</h2>
+          <p className="text-slate-600 text-sm">
+            Only active Admin or Super Admin accounts can view and approve delivery challans.
+          </p>
+          <button
+            onClick={() => { window.location.href = '/'; }}
+            className="mt-6 px-5 py-2.5 bg-slate-900 text-white rounded-xl text-sm font-semibold hover:bg-slate-800"
+          >
+            Return to Storefront
+          </button>
+        </div>
       </div>
     );
   }

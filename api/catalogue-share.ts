@@ -1,7 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { fetchCatalogueByIdFromFirestoreRest, isValidFirestoreDocId } from './_firestoreRest';
 
-const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const DATA_URL_IMAGE_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
 
 function getImageDimensions(buf: Buffer, mime: string): { width: number; height: number } | null {
@@ -30,30 +28,6 @@ function getImageDimensions(buf: Buffer, mime: string): { width: number; height:
     }
   } catch {}
   return null;
-}
-
-function getFirestoreBaseUrl(): string {
-  let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
-  let databaseId =
-    process.env.FIREBASE_DATABASE_ID ||
-    'ai-studio-nexusflowenterpr-71986131-a5cc-4eb8-8637-e19c6c912d2c';
-
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
-        projectId = parsed.projectId.trim();
-      }
-      if (typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
-        databaseId = parsed.firestoreDatabaseId.trim();
-      }
-    }
-  } catch {}
-
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(databaseId)}/documents`;
 }
 
 function escapeHtml(str: string): string {
@@ -114,29 +88,21 @@ export default async function handler(req: any, res: any) {
   const rawId = Array.isArray(req.query?.id) ? req.query.id[0] : req.query?.id;
   const origin = getRequestOrigin(req);
 
-  if (typeof rawId !== 'string' || !SAFE_DOC_ID_RE.test(rawId)) {
+  if (!isValidFirestoreDocId(rawId)) {
     return res.redirect(302, `${origin}/catalogues`);
   }
 
   try {
-    const baseUrl = getFirestoreBaseUrl();
-    const resp = await fetch(`${baseUrl}/catalogues/${encodeURIComponent(rawId)}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-
-    if (!resp.ok) {
+    const docData = await fetchCatalogueByIdFromFirestoreRest(rawId);
+    if (!docData) {
       return res.redirect(302, `${origin}/catalogues`);
     }
 
-    const rawDoc = (await resp.json()) as { fields?: Record<string, any> };
-    const fields = rawDoc?.fields || {};
-
-    const title = String(fields?.title?.stringValue || 'Product Catalogue').trim();
-    const category = String(fields?.category?.stringValue || 'General').trim();
-    const description = String(fields?.description?.stringValue || '').trim();
-    const rawDriveUrl = String(fields?.driveUrl?.stringValue || '').trim();
-    const coverData = String(fields?.coverImageData?.stringValue || '').trim();
+    const title = String(docData.title || 'Product Catalogue').trim();
+    const category = String(docData.category || 'General').trim();
+    const description = String(docData.description || '').trim();
+    const rawDriveUrl = String(docData.driveUrl || '').trim();
+    const coverData = String(docData.coverImageData || '').trim();
 
     const normalizedDrive = normalizeHttpUrl(rawDriveUrl);
     const driveFileId = extractDriveFileId(normalizedDrive);
@@ -187,9 +153,10 @@ export default async function handler(req: any, res: any) {
       ? `${category} · ${description}`
       : `${category} · SRK Modular Furniture Co. — Tap to view or download the catalogue.`;
 
+    const safeRedirectJson = JSON.stringify(primaryHref).replace(/</g, '\\u003c');
     const redirectScript = forcePreview
       ? ''
-      : `<script>window.location.replace(${JSON.stringify(primaryHref)});</script>`;
+      : `<script>window.location.replace(${safeRedirectJson});</script>`;
 
     const html = `<!doctype html>
 <html lang="en" prefix="og: https://ogp.me/ns#">

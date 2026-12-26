@@ -1,7 +1,30 @@
 import { callGeminiWithRetry } from './_gemini';
+import { AI_ROLES, verifyRequestAuth } from './_auth';
+import { applyRateLimitHeaders, checkSharedRateLimit } from './_rateLimit';
+import { verifyAppCheckHeader } from './_appCheck';
 
 export default async function handler(req: any, res: any) {
+  res.setHeader('Cache-Control', 'private, no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+
+  const authResult = await verifyRequestAuth(req, { allowedRoles: AI_ROLES });
+  if (!authResult.ok) {
+    return res.status(authResult.status).json({ error: authResult.error });
+  }
+  const appCheck = await verifyAppCheckHeader(req, res, 'identify-product');
+  if (!appCheck.ok) {
+    return res.status(appCheck.httpStatus || 401).json({ error: appCheck.error });
+  }
+  const rl = await checkSharedRateLimit({
+    namespace: 'ai_endpoints',
+    identifier: authResult.user.uid,
+    maxRequests: 30,
+    windowMs: 15 * 60 * 1000,
+  });
+  applyRateLimitHeaders(res, rl, 30);
+  if (!rl.allowed) {
+    return res.status(429).json({ error: 'AI rate limit reached. Please wait a few minutes.' });
+  }
   
   try {
     const { imageData } = req.body;

@@ -5,15 +5,12 @@ import {
   PortalTabName,
   PORTAL_TAB_DEFINITIONS,
   ALL_PORTAL_TABS,
-  getAllUsers,
-  updateUserProfile,
-  updateUserAllowedTabs,
-  deleteUserProfile,
   getDefaultTabsForRole,
   getEffectiveAllowedTabs,
   hasCustomTabPermissions,
   canAccessTab,
 } from '../lib/users';
+import { getFirebaseBearerHeaders } from '../lib/authHeaders';
 import { useAuth } from '../contexts/AuthContext';
 import {
   UserCheck,
@@ -69,13 +66,37 @@ export function UsersTab() {
   const [draftTabs, setDraftTabs] = useState<PortalTabName[]>([]);
   const [isSavingTabs, setIsSavingTabs] = useState(false);
 
+  const callAdminUsersApi = async (
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    body?: Record<string, any>
+  ) => {
+    const headers = await getFirebaseBearerHeaders(
+      body ? { 'Content-Type': 'application/json' } : {}
+    );
+    if (!headers) {
+      throw new Error('Please sign in with an approved super_admin account.');
+    }
+    const res = await fetch('/api/admin/users', {
+      method,
+      headers,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.error) {
+      throw new Error(data?.error || `Request failed (${res.status})`);
+    }
+    return data;
+  };
+
   const fetchUsers = async () => {
     try {
-      const allUsers = await getAllUsers();
+      const data = await callAdminUsersApi('GET');
+      const allUsers = Array.isArray(data.users) ? (data.users as UserProfile[]) : [];
       allUsers.sort((a, b) => (a.displayName || a.email || '').localeCompare(b.displayName || b.email || ''));
       setUsers(allUsers);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error fetching users', err);
+      setActionError(err?.message || 'Could not load users from server.');
     } finally {
       setLoading(false);
     }
@@ -96,20 +117,21 @@ export function UsersTab() {
   const handleToggleActive = async (uid: string, currentStatus: boolean | undefined) => {
     try {
       setActionError(null);
-      await updateUserProfile(uid, { isActive: !currentStatus });
+      await callAdminUsersApi('PATCH', { uid, isActive: !currentStatus });
       fetchUsers();
-    } catch (err) {
-      setActionError('Failed to update user status.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update user status.');
     }
   };
 
   const handleRoleChange = async (uid: string, newRole: UserRole) => {
     try {
       setActionError(null);
-      await updateUserProfile(uid, { role: newRole });
+      await callAdminUsersApi('PATCH', { uid, role: newRole });
       fetchUsers();
-    } catch (err) {
-      setActionError('Failed to update user role.');
+      showSuccess('Updated user role and Firebase Auth custom claim.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update user role.');
     }
   };
 
@@ -155,7 +177,7 @@ export function UsersTab() {
       const isSelf = editingTabsUser.uid === profile?.uid;
       const finalTabs: PortalTabName[] =
         isSelf && !draftTabs.includes('Users') ? [...draftTabs, 'Users'] : draftTabs;
-      await updateUserAllowedTabs(editingTabsUser.uid, finalTabs);
+      await callAdminUsersApi('PATCH', { uid: editingTabsUser.uid, allowedTabs: finalTabs });
       setUsers((prev) =>
         prev.map((u) => (u.uid === editingTabsUser.uid ? { ...u, allowedTabs: ALL_PORTAL_TABS.filter((t) => finalTabs.includes(t)) } : u))
       );
@@ -178,7 +200,7 @@ export function UsersTab() {
     setIsSavingTabs(true);
     setActionError(null);
     try {
-      await updateUserAllowedTabs(editingTabsUser.uid, null);
+      await callAdminUsersApi('PATCH', { uid: editingTabsUser.uid, allowedTabs: null });
       setUsers((prev) =>
         prev.map((u) => {
           if (u.uid !== editingTabsUser.uid) return u;
@@ -206,7 +228,7 @@ export function UsersTab() {
     setIsDeletingUser(true);
     setActionError(null);
     try {
-      await deleteUserProfile(userPendingDelete.uid);
+      await callAdminUsersApi('DELETE', { uid: userPendingDelete.uid });
       setUsers((prev) => prev.filter((u) => u.uid !== userPendingDelete.uid));
       setUserPendingDelete(null);
     } catch (err: any) {
@@ -232,9 +254,30 @@ export function UsersTab() {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(
-      'In-app user creation is temporarily disabled while migrating to server-verified Admin SDK authentication (Phase 1). Please add or manage accounts in Firebase Console → Authentication.'
-    );
+    setError('');
+    setIsSubmitting(true);
+    try {
+      await callAdminUsersApi('POST', {
+        name,
+        email,
+        password,
+        role,
+        ...(useCustomNewUserTabs ? { allowedTabs: newUserTabs } : {}),
+      });
+      setIsAddModalOpen(false);
+      setName('');
+      setEmail('');
+      setPassword('');
+      setRole('admin');
+      setUseCustomNewUserTabs(false);
+      setNewUserTabs(getDefaultTabsForRole('admin'));
+      fetchUsers();
+      showSuccess('User created with server-verified custom claims.');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create user.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (!canAccessTab(profile, 'Users')) {

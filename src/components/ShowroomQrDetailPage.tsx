@@ -117,11 +117,13 @@ export function ShowroomQrDetailPage({
   const [actionBusy, setActionBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const canManage =
-    !user ||
-    profile?.role === 'super_admin' ||
-    profile?.role === 'admin' ||
-    profile?.role === 'sales_executive';
+  const canManage = Boolean(
+    user &&
+      profile?.isActive &&
+      (profile.role === 'super_admin' ||
+        profile.role === 'admin' ||
+        profile.role === 'sales_executive')
+  );
 
   useEffect(() => {
     if (profile?.displayName || profile?.email) {

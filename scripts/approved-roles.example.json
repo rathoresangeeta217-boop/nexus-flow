@@ -1,0 +1,19 @@
+{
+  "approvedUsers": [
+    {
+      "email": "example-super-admin@srkmodular.com",
+      "role": "super_admin",
+      "isActive": true
+    },
+    {
+      "email": "example-admin@srkmodular.com",
+      "role": "admin",
+      "isActive": true
+    },
+    {
+      "email": "example-sales@srkmodular.com",
+      "role": "sales_executive",
+      "isActive": true
+    }
+  ]
+}

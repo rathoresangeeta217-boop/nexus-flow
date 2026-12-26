@@ -50,6 +50,7 @@ import {
 import { generateQuotationPDF, QuotationData } from '../lib/pdfHelper';
 import { getProductFile, getVariantFile, compressImageFile, compressDataUrl } from '../lib/fileStorage';
 import { useAuth } from '../contexts/AuthContext';
+import { getAppCheckHeader } from '../lib/firebase';
 import {
   QUOTATION_CATEGORIES,
   QuotationCategory,
@@ -374,6 +375,13 @@ export function CreateQuotationModal({
   onSaved
 }: CreateQuotationModalProps) {
   const { user, profile } = useAuth();
+  const isStaffQuotationUser = Boolean(
+    user &&
+    profile?.isActive &&
+    (profile.role === 'super_admin' ||
+      profile.role === 'admin' ||
+      profile.role === 'sales_executive')
+  );
   const signer = resolveSignerInfo(profile, user);
   // Buyer Details (Required: buyerName, mobileNumber; Optional: companyName, email, gstNumber, address)
   const [buyerName, setBuyerName] = useState('');
@@ -417,14 +425,19 @@ export function CreateQuotationModal({
   useEffect(() => {
     if (!isOpen) return;
     const unsubProducts = subscribeToProducts(setLiveProducts);
-    const unsubProjects = subscribeToCustomizedProjects(setCustomProjects);
-    const unsubLegacy = subscribeToCustomizedProjectProducts(setLegacyCustomProducts);
+    // Customized projects hold client PII (names & phone numbers) — only load for authenticated staff.
+    const unsubProjects = isStaffQuotationUser ? subscribeToCustomizedProjects(setCustomProjects) : () => {};
+    const unsubLegacy = isStaffQuotationUser ? subscribeToCustomizedProjectProducts(setLegacyCustomProducts) : () => {};
+    if (!isStaffQuotationUser) {
+      setCustomProjects([]);
+      setLegacyCustomProducts([]);
+    }
     return () => {
       unsubProducts();
       unsubProjects();
       unsubLegacy();
     };
-  }, [isOpen]);
+  }, [isOpen, isStaffQuotationUser]);
 
   const effectiveProducts = useMemo(() => {
     const byId = new Map<string, Product>();
@@ -1461,6 +1474,40 @@ export function CreateQuotationModal({
         revisionDate: session ? session.revisionDate : getQuotationRevisionDate(editingQuotation),
         isNewRevision: Boolean(session)
       };
+    }
+
+    // Public storefront visitors submit quote requests through the validated, rate-limited server endpoint
+    // so Firestore `quotations` remains strictly staff-only and prices are re-verified server-side.
+    if (!isStaffQuotationUser) {
+      const appCheckHeader = await getAppCheckHeader();
+      const resp = await fetch('/api/public/quote-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...appCheckHeader },
+        body: JSON.stringify({
+          buyerName: buyerName.trim(),
+          mobileNumber: mobileNumber.trim(),
+          companyName: companyName.trim(),
+          email: email.trim(),
+          gstNumber: gstNumber.trim().toUpperCase(),
+          address: address.trim(),
+          notes: notes.trim(),
+          items: list.map((it) => ({
+            productId: it.productId,
+            productName: it.productName,
+            category: it.category,
+            quantity: it.quantity,
+            variantId: it.selectedVariant?.id,
+            selectedOptionsSummary: it.selectedOptionsSummary,
+            remarks: it.remarks,
+          })),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.id) {
+        throw new Error(json?.error || 'Could not submit quote request. Please try again.');
+      }
+      createdDocIdRef.current = json.id;
+      return { id: json.id, revisionNo: 1, isNewRevision: false };
     }
 
     // New quotation: saving again from the same modal updates it instead of creating a duplicate.

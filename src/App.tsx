@@ -325,6 +325,7 @@ export default function App() {
   }, [currentPath, user, profile, loading, markAdminLoginSession]);
 
   const [quoteId, setQuoteId] = useState<string | null>(null);
+  const [quoteToken, setQuoteToken] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [approvalOrderId, setApprovalOrderId] = useState<string | null>(null);
   const [scannedQrCode, setScannedQrCode] = useState<string | null>(null);
@@ -354,10 +355,12 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const qId = params.get('quoteId');
+    const qToken = params.get('token');
     const aId = params.get('approveChallan');
     const qrParam = params.get('qr');
     if (qId) {
       setQuoteId(qId);
+      setQuoteToken(qToken || '');
     }
     if (aId) {
       setApprovalOrderId(aId);
@@ -406,7 +409,7 @@ export default function App() {
   }
 
   if (quoteId) {
-    return <VendorQuoteForm quoteId={quoteId} />;
+    return <VendorQuoteForm quoteId={quoteId} quoteToken={quoteToken} />;
   }
 
   const isAuthenticatedAdmin = Boolean(user && profile && profile.isActive);

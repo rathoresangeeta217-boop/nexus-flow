@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { requireRole, SHOWROOM_ROLES, verifyOptionalRequestAuth } from '../../api/_auth';
 
 export interface ShowroomStoreData {
   stock: Record<string, any>[];
@@ -167,21 +168,18 @@ function persistStore(store: ShowroomStoreData): void {
 
 export function createShowroomApiRouter() {
   const router = express.Router();
+  const requireShowroomStaff = requireRole(SHOWROOM_ROLES);
 
-  // Full showroom state (fast, zero Firestore quota)
-  router.get('/state', (_req, res) => {
-    const store = ensureStoreLoaded();
-    res.json(store);
-  });
-
-  // Public QR code lookup for phone camera scans (/?qr=...)
-  router.get('/qr-lookup', (req, res) => {
+  // Public QR code lookup for phone camera scans (/?qr=...):
+  // Unauthenticated visitors only receive non-sensitive display details (no costPrice, bills, or staff audit logs).
+  router.get('/qr-lookup', async (req, res) => {
     const rawCode = typeof req.query.code === 'string' ? req.query.code : '';
     const code = extractQrCode(rawCode);
     if (!code) {
       return res.json({ unit: null, stockItem: null, unitScans: [] });
     }
 
+    const staffUser = await verifyOptionalRequestAuth(req, SHOWROOM_ROLES);
     const store = ensureStoreLoaded();
     let unit =
       store.qrUnits.find((u) => String(u.qrCode || '').toUpperCase() === code) || null;
@@ -209,12 +207,59 @@ export function createShowroomApiRouter() {
         store.stock.find((s) => String(s.sku || '').toUpperCase() === lookupSku) || null;
     }
 
+    if (!staffUser) {
+      const publicUnit = unit
+        ? {
+            id: unit.id,
+            docId: unit.docId,
+            qrCode: unit.qrCode,
+            unitNumber: unit.unitNumber,
+            stockDocId: unit.stockDocId,
+            productId: unit.productId,
+            productSku: unit.productSku,
+            productName: unit.productName,
+            category: unit.category,
+            floorZone: unit.floorZone,
+            unitPrice: unit.unitPrice,
+            imageData: unit.imageData,
+            status: unit.status,
+          }
+        : null;
+      const publicStockItem = stockItem
+        ? {
+            id: stockItem.id,
+            docId: stockItem.docId,
+            sku: stockItem.sku,
+            productId: stockItem.productId,
+            productName: stockItem.productName,
+            category: stockItem.category,
+            floorZone: stockItem.floorZone,
+            dimensions: stockItem.dimensions,
+            finishColor: stockItem.finishColor,
+            unitPrice: stockItem.unitPrice,
+            imageData: stockItem.imageData,
+            status: stockItem.status,
+          }
+        : null;
+      return res.json({ unit: publicUnit, stockItem: publicStockItem, unitScans: [] });
+    }
+
     const scanCode = unit?.qrCode || code;
     const unitScans = store.scans
       .filter((s) => String(s.code || '').toUpperCase() === String(scanCode).toUpperCase())
       .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
     res.json({ unit, stockItem, unitScans });
+  });
+
+  // All remaining showroom routes (full state, stock, QR mutations, scans, bills, footfall, movements)
+  // require an authenticated staff account with a verified showroom custom claim.
+  router.use(requireShowroomStaff);
+
+  // Full showroom state (fast, zero Firestore quota)
+  router.get('/state', (_req, res) => {
+    const store = ensureStoreLoaded();
+    res.json(store);
   });
 
   // Create showroom stock item
