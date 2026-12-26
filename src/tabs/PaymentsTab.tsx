@@ -478,10 +478,13 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
   const totalPayables = aggregatedProjects.reduce((sum, po) => sum + po.totalAmount, 0);
 
   const confirmDeleteProjectVendor = async () => {
-    if (deletePassword !== '9785') {
+    const canDelete = Boolean(profile?.isActive && (profile.role === 'super_admin' || profile.role === 'admin'));
+    if (!canDelete || deletePassword.trim().toUpperCase() !== 'DELETE') {
       // Create a temporary notification element since alert is blocked
       const msg = document.createElement('div');
-      msg.textContent = 'Incorrect password.';
+      msg.textContent = !canDelete
+        ? 'Only administrators can delete vendor payment records.'
+        : 'Please type DELETE to confirm.';
       msg.style.position = 'fixed';
       msg.style.top = '20px';
       msg.style.right = '20px';
@@ -1273,13 +1276,13 @@ export function PaymentsTab({ searchQuery = '' }: { searchQuery?: string }) {
                 Are you sure you want to delete all purchases and payment records for <strong>{vendorToDelete.projectName} - {vendorToDelete.vendorName}</strong>? This action cannot be undone.
               </p>
               <div className="mb-4">
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Enter Password to Confirm (9785)</label>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Type DELETE to Confirm</label>
                 <input
-                  type="password"
+                  type="text"
                   value={deletePassword}
                   onChange={(e) => setDeletePassword(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500"
-                  placeholder="Enter password"
+                  placeholder="Type DELETE"
                 />
               </div>
               <div className="flex justify-end gap-3">

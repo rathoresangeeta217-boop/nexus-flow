@@ -1223,6 +1223,9 @@ export interface QuotationData {
   }>;
   subtotal: number;
   discountTotal: number;
+  overallDiscountType?: 'amount' | 'percent';
+  overallDiscountValue?: number;
+  overallDiscountAmount?: number;
   transportationCharges?: number;
   loadingUnloadingCharges?: number;
   installationCharges?: number;
@@ -2007,21 +2010,33 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
       ? quote.installationCharges
       : 0;
   const extraChargesTotal = transportationCharges + loadingUnloadingCharges + installationCharges;
+  const overallDiscountAmount =
+    typeof quote.overallDiscountAmount === 'number' && quote.overallDiscountAmount > 0
+      ? quote.overallDiscountAmount
+      : 0;
+  const overallDiscountType = quote.overallDiscountType === 'percent' ? 'percent' : 'amount';
+  const overallDiscountValue =
+    typeof quote.overallDiscountValue === 'number' && quote.overallDiscountValue > 0
+      ? quote.overallDiscountValue
+      : 0;
   const gstRate = typeof quote.gstRate === 'number' ? quote.gstRate : 18;
+  const taxableTotal = Math.max(0, subtotal + extraChargesTotal - overallDiscountAmount);
   const gstAmount =
     typeof quote.gstAmount === 'number'
       ? quote.gstAmount
-      : ((subtotal + extraChargesTotal) * gstRate) / 100;
+      : (taxableTotal * gstRate) / 100;
   const grandTotal =
     typeof quote.grandTotal === 'number'
       ? quote.grandTotal
-      : subtotal + extraChargesTotal + gstAmount;
+      : taxableTotal + gstAmount;
 
   const totalsBoxW = 80;
-  const hasDiscount = (quote.discountTotal || 0) > 0;
+  const hasItemDiscount = (quote.discountTotal || 0) > 0;
+  const hasOverallDiscount = overallDiscountAmount > 0;
   const summaryRowsAboveGrand =
     2 +
-    (hasDiscount ? 1 : 0) +
+    (hasItemDiscount ? 1 : 0) +
+    (hasOverallDiscount ? 1 : 0) +
     (transportationCharges > 0 ? 1 : 0) +
     (loadingUnloadingCharges > 0 ? 1 : 0) +
     (installationCharges > 0 ? 1 : 0);
@@ -2084,10 +2099,10 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     { align: 'right' }
   );
 
-  if (hasDiscount) {
+  if (hasItemDiscount) {
     ty += totalsRowStep;
     doc.setTextColor(5, 150, 105);
-    doc.text('Discount:', totalsBoxX + 4, ty);
+    doc.text(hasOverallDiscount ? 'Item Discount:' : 'Discount:', totalsBoxX + 4, ty);
     doc.text(
       `-INR ${quote.discountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       totalsBoxX + totalsBoxW - 4,
@@ -2126,6 +2141,24 @@ export const generateQuotationPDF = async (quote: QuotationData) => {
     doc.text('Installation Charges:', totalsBoxX + 4, ty);
     doc.text(
       `INR ${installationCharges.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      totalsBoxX + totalsBoxW - 4,
+      ty,
+      { align: 'right' }
+    );
+  }
+
+  if (hasOverallDiscount) {
+    ty += totalsRowStep;
+    doc.setTextColor(5, 150, 105);
+    const overallDiscLabel =
+      overallDiscountType === 'percent' && overallDiscountValue > 0
+        ? `Discount (${overallDiscountValue}%):`
+        : hasItemDiscount
+          ? 'Additional Discount:'
+          : 'Discount:';
+    doc.text(overallDiscLabel, totalsBoxX + 4, ty);
+    doc.text(
+      `-INR ${overallDiscountAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       totalsBoxX + totalsBoxW - 4,
       ty,
       { align: 'right' }

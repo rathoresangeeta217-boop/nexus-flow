@@ -9,6 +9,7 @@ import { VendorPaymentModal, AggregatedPO } from './VendorPaymentModal';
 import { getAllVendorPayments, VendorPaymentRecord } from '../lib/vendorPayments';
 import { getAllVendors, Vendor } from '../lib/vendors';
 import { Badge } from './Badge';
+import { useAuth } from '../contexts/AuthContext';
 
 interface ProjectVendorSummaryModalProps {
   isOpen: boolean;
@@ -17,6 +18,7 @@ interface ProjectVendorSummaryModalProps {
 }
 
 export function ProjectVendorSummaryModal({ isOpen, onClose, projectVendor }: ProjectVendorSummaryModalProps) {
+  const { profile } = useAuth();
   const [payments, setPayments] = useState<VendorPaymentRecord[]>([]);
   const [selectedPO, setSelectedPO] = useState<AggregatedPO | null>(null);
   const [isPOModalOpen, setIsPOModalOpen] = useState(false);
@@ -49,9 +51,12 @@ export function ProjectVendorSummaryModal({ isOpen, onClose, projectVendor }: Pr
   };
 
   const confirmDeletePO = async () => {
-    if (deletePassword !== '9785') {
+    const canDelete = Boolean(profile?.isActive && (profile.role === 'super_admin' || profile.role === 'admin'));
+    if (!canDelete || deletePassword.trim().toUpperCase() !== 'DELETE') {
       const msg = document.createElement('div');
-      msg.textContent = 'Incorrect password.';
+      msg.textContent = !canDelete
+        ? 'Only administrators can delete PO records.'
+        : 'Please type DELETE to confirm.';
       msg.style.position = 'fixed';
       msg.style.top = '20px';
       msg.style.right = '20px';
@@ -349,13 +354,13 @@ export function ProjectVendorSummaryModal({ isOpen, onClose, projectVendor }: Pr
                 Are you sure you want to delete all purchases and payment records for PO: <strong>{poToDelete.poNumber}</strong>? This action cannot be undone.
               </p>
               <div className="mb-4">
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Enter Password to Confirm (9785)</label>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Type DELETE to Confirm</label>
                 <input
-                  type="password"
+                  type="text"
                   value={deletePassword}
                   onChange={(e) => setDeletePassword(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500"
-                  placeholder="Enter password"
+                  placeholder="Type DELETE"
                 />
               </div>
               <div className="flex justify-end gap-3">

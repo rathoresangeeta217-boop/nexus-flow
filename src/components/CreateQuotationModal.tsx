@@ -399,6 +399,8 @@ export function CreateQuotationModal({
   const [transportationCharges, setTransportationCharges] = useState<number>(0);
   const [loadingUnloadingCharges, setLoadingUnloadingCharges] = useState<number>(0);
   const [installationCharges, setInstallationCharges] = useState<number>(0);
+  const [overallDiscountType, setOverallDiscountType] = useState<'amount' | 'percent'>('amount');
+  const [overallDiscountValue, setOverallDiscountValue] = useState<number>(0);
   const [status, setStatus] = useState<QuotationStatus>('sent');
   const [isCustomized, setIsCustomized] = useState<boolean>(false);
   const [notes, setNotes] = useState(DEFAULT_QUOTATION_NOTES);
@@ -658,6 +660,10 @@ export function CreateQuotationModal({
       setTransportationCharges(Number(editingQuotation.transportationCharges) || 0);
       setLoadingUnloadingCharges(Number(editingQuotation.loadingUnloadingCharges) || 0);
       setInstallationCharges(Number(editingQuotation.installationCharges) || 0);
+      setOverallDiscountType(editingQuotation.overallDiscountType === 'percent' ? 'percent' : 'amount');
+      setOverallDiscountValue(
+        Number(editingQuotation.overallDiscountValue ?? editingQuotation.overallDiscountAmount) || 0
+      );
       setStatus(editingQuotation.status || 'sent');
       setIsCustomized(Boolean(editingQuotation.isCustomized) || editingQuotation.status === 'customized');
       setPaymentTerms(editingQuotation.paymentTerms || '50% Advance, 50% Before Dispatch');
@@ -725,6 +731,10 @@ export function CreateQuotationModal({
       setTransportationCharges(Number(duplicatingQuotation.transportationCharges) || 0);
       setLoadingUnloadingCharges(Number(duplicatingQuotation.loadingUnloadingCharges) || 0);
       setInstallationCharges(Number(duplicatingQuotation.installationCharges) || 0);
+      setOverallDiscountType(duplicatingQuotation.overallDiscountType === 'percent' ? 'percent' : 'amount');
+      setOverallDiscountValue(
+        Number(duplicatingQuotation.overallDiscountValue ?? duplicatingQuotation.overallDiscountAmount) || 0
+      );
       const dupCustomized =
         Boolean(duplicatingQuotation.isCustomized) || duplicatingQuotation.status === 'customized';
       setStatus(dupCustomized ? 'customized' : 'sent');
@@ -787,6 +797,8 @@ export function CreateQuotationModal({
     setTransportationCharges(0);
     setLoadingUnloadingCharges(0);
     setInstallationCharges(0);
+    setOverallDiscountType('amount');
+    setOverallDiscountValue(0);
     setStatus(defaultCustomized ? 'customized' : 'sent');
     setIsCustomized(Boolean(defaultCustomized));
     setPaymentTerms('50% Advance, 50% Before Dispatch');
@@ -1297,12 +1309,21 @@ export function CreateQuotationModal({
     const transportAmt = Math.max(0, Number(transportationCharges) || 0);
     const loadingAmt = Math.max(0, Number(loadingUnloadingCharges) || 0);
     const installAmt = Math.max(0, Number(installationCharges) || 0);
-    const taxableTotal = subtotal + transportAmt + loadingAmt + installAmt;
+    const preDiscountTotal = subtotal + transportAmt + loadingAmt + installAmt;
+    const rawOverallDiscVal = Math.max(0, Number(overallDiscountValue) || 0);
+    const overallDiscountAmount =
+      overallDiscountType === 'percent'
+        ? Math.min(preDiscountTotal, preDiscountTotal * (Math.min(100, rawOverallDiscVal) / 100))
+        : Math.min(preDiscountTotal, rawOverallDiscVal);
+    const taxableTotal = Math.max(0, preDiscountTotal - overallDiscountAmount);
     const gstAmount = taxableTotal * (gstRate / 100);
     const grandTotal = taxableTotal + gstAmount;
     return {
       subtotal,
       discountTotal,
+      overallDiscountType,
+      overallDiscountValue: overallDiscountType === 'percent' ? Math.min(100, rawOverallDiscVal) : rawOverallDiscVal,
+      overallDiscountAmount,
       transportationCharges: transportAmt,
       loadingUnloadingCharges: loadingAmt,
       installationCharges: installAmt,
@@ -1386,6 +1407,9 @@ export function CreateQuotationModal({
       items: savedItems,
       subtotal: totals.subtotal,
       discountTotal: totals.discountTotal,
+      overallDiscountType: totals.overallDiscountType,
+      overallDiscountValue: totals.overallDiscountValue,
+      overallDiscountAmount: totals.overallDiscountAmount,
       ...(totals.transportationCharges > 0 ? { transportationCharges: totals.transportationCharges } : { transportationCharges: 0 }),
       ...(totals.loadingUnloadingCharges > 0 ? { loadingUnloadingCharges: totals.loadingUnloadingCharges } : { loadingUnloadingCharges: 0 }),
       ...(totals.installationCharges > 0 ? { installationCharges: totals.installationCharges } : { installationCharges: 0 }),
@@ -1530,6 +1554,9 @@ export function CreateQuotationModal({
         })),
         subtotal: listTotals.subtotal,
         discountTotal: listTotals.discountTotal,
+        overallDiscountType: listTotals.overallDiscountType,
+        overallDiscountValue: listTotals.overallDiscountValue,
+        overallDiscountAmount: listTotals.overallDiscountAmount,
         transportationCharges: listTotals.transportationCharges,
         loadingUnloadingCharges: listTotals.loadingUnloadingCharges,
         installationCharges: listTotals.installationCharges,
@@ -3091,17 +3118,17 @@ export function CreateQuotationModal({
 
           {/* 4. Additional Charges, Terms & Totals Summary */}
           <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
-            {/* Optional Additional Charges */}
+            {/* Optional Additional Charges & Overall Discount */}
             <div className="pb-4 border-b border-slate-100">
               <div className="flex items-center justify-between gap-2 mb-2.5">
                 <label className="block text-xs font-bold text-slate-800">
-                  Additional Charges (Optional)
+                  Additional Charges &amp; Total Discount (Optional)
                 </label>
                 <span className="text-[11px] text-slate-400">
                   Leave 0 to hide from quotation PDF
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     Transportation Charges (₹)
@@ -3139,6 +3166,52 @@ export function CreateQuotationModal({
                     onChange={(e) => setInstallationCharges(Math.max(0, parseFloat(e.target.value) || 0))}
                     placeholder="0"
                     className="w-full p-2 bg-slate-50 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg text-xs font-mono tabular-nums text-slate-900 outline-none"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-[11px] font-semibold text-emerald-700">
+                      Discount on Total ({overallDiscountType === 'percent' ? '%' : '₹'})
+                    </label>
+                    <div className="inline-flex rounded-md border border-slate-200 overflow-hidden bg-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setOverallDiscountType('amount')}
+                        className={`px-1.5 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                          overallDiscountType === 'amount'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ₹
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOverallDiscountType('percent');
+                          if (overallDiscountValue > 100) setOverallDiscountValue(100);
+                        }}
+                        className={`px-1.5 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                          overallDiscountType === 'percent'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        %
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={overallDiscountType === 'percent' ? 100 : undefined}
+                    value={overallDiscountValue || ''}
+                    onChange={(e) => {
+                      const raw = Math.max(0, parseFloat(e.target.value) || 0);
+                      setOverallDiscountValue(overallDiscountType === 'percent' ? Math.min(100, raw) : raw);
+                    }}
+                    placeholder="0"
+                    className="w-full p-2 bg-emerald-50/50 focus:bg-white border border-emerald-200 focus:border-emerald-500 rounded-lg text-xs font-mono tabular-nums text-slate-900 outline-none"
                   />
                 </div>
               </div>
@@ -3192,7 +3265,7 @@ export function CreateQuotationModal({
                   </div>
                   {totals.discountTotal > 0 && (
                     <div className="flex justify-between text-emerald-400">
-                      <span>Discount:</span>
+                      <span>{totals.overallDiscountAmount > 0 ? 'Item Discount:' : 'Discount:'}</span>
                       <span className="font-mono">
                         -₹
                         {totals.discountTotal.toLocaleString('en-IN', {
@@ -3232,6 +3305,24 @@ export function CreateQuotationModal({
                       <span className="font-mono">
                         ₹
                         {totals.installationCharges.toLocaleString('en-IN', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2
+                        })}
+                      </span>
+                    </div>
+                  )}
+                  {totals.overallDiscountAmount > 0 && (
+                    <div className="flex justify-between text-emerald-400">
+                      <span>
+                        {totals.overallDiscountType === 'percent' && totals.overallDiscountValue > 0
+                          ? `Discount (${totals.overallDiscountValue}%):`
+                          : totals.discountTotal > 0
+                            ? 'Additional Discount:'
+                            : 'Discount:'}
+                      </span>
+                      <span className="font-mono">
+                        -₹
+                        {totals.overallDiscountAmount.toLocaleString('en-IN', {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2
                         })}

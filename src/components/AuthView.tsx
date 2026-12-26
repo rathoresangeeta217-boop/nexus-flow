@@ -46,7 +46,7 @@ export function AuthView({ onReturnToStorefront }: { onReturnToStorefront?: () =
       if (err.code === 'auth/operation-not-allowed') {
         setAuthError('Email/Password sign-in is not enabled in Firebase Console. Try "Continue with Google" below.');
       } else if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
-        setAuthError('Invalid email or password. You can also sign in with Google or click "Developer: Seed System Accounts" below.');
+        setAuthError('Invalid email or password. Please check your credentials or sign in with Google.');
       } else if (err.code === 'auth/too-many-requests') {
         setAuthError('Too many failed attempts. Please wait a minute or sign in with Google.');
       } else if (err.code === 'auth/network-request-failed') {
@@ -183,28 +183,6 @@ export function AuthView({ onReturnToStorefront }: { onReturnToStorefront?: () =
             className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
           >
             ← Return to Public Storefront Showroom
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              setAuthError('Seeding users... please wait.');
-              try {
-                const res = await fetch('/api/seed-users', { method: 'POST' });
-                const data = await res.json();
-                if (data.results && data.results.some((r: any) => r.status === 'error' && r.error === 'OPERATION_NOT_ALLOWED')) {
-                  setAuthError('Failed: You must enable "Email/Password" in Firebase Auth Console first, or use "Continue with Google" above.');
-                } else if (data.success) {
-                  setAuthError('Users seeded successfully! You can now log in.');
-                } else {
-                  setAuthError(data.error || 'Unknown error occurred.');
-                }
-              } catch (e: any) {
-                setAuthError(e.message);
-              }
-            }}
-            className="text-xs text-slate-400 hover:text-indigo-600 underline cursor-pointer"
-          >
-            Developer: Seed System Accounts
           </button>
         </div>
       </div>

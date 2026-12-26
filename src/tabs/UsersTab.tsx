@@ -232,45 +232,9 @@ export function UsersTab() {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setIsSubmitting(true);
-    try {
-      const res = await fetch('/api/create-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password, role }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to create user');
-      }
-
-      if (useCustomNewUserTabs) {
-        let createdUid: string | undefined = data.uid || data.user?.uid;
-        if (!createdUid) {
-          const refreshed = await getAllUsers();
-          const matched = refreshed.find((u) => (u.email || '').toLowerCase() === email.trim().toLowerCase());
-          createdUid = matched?.uid;
-        }
-        if (createdUid) {
-          await updateUserAllowedTabs(createdUid, newUserTabs);
-        }
-      }
-
-      setIsAddModalOpen(false);
-      setName('');
-      setEmail('');
-      setPassword('');
-      setRole('admin');
-      setUseCustomNewUserTabs(false);
-      setNewUserTabs(getDefaultTabsForRole('admin'));
-      fetchUsers();
-      showSuccess('User created successfully.');
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setIsSubmitting(false);
-    }
+    setError(
+      'In-app user creation is temporarily disabled while migrating to server-verified Admin SDK authentication (Phase 1). Please add or manage accounts in Firebase Console → Authentication.'
+    );
   };
 
   if (!canAccessTab(profile, 'Users')) {

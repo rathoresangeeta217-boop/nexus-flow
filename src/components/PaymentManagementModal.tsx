@@ -5,6 +5,7 @@ import { Order, saveOrder } from '../lib/orders';
 import * as XLSX from 'xlsx';
 import { PaymentRecord, PaymentPhase, getPaymentForOrder, savePaymentRecord, calculatePhaseGstAdjustment, calculateOrderTotalAmount, getKnownCustomerForOrderId } from '../lib/payments';
 import { generatePaymentReminderPDF } from '../lib/pdfHelper';
+import { useAuth } from '../contexts/AuthContext';
 
 interface PaymentManagementModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ interface PaymentManagementModalProps {
 }
 
 export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManagementModalProps) {
+  const { profile } = useAuth();
   const [record, setRecord] = useState<Partial<PaymentRecord>>({ phases: [] });
   const [isLoading, setIsLoading] = useState(false);
   const [isEditingAmount, setIsEditingAmount] = useState(false);
@@ -45,13 +47,15 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
 
   
   const handleAuthSubmit = () => {
-    let validPasswords = ['Anshu9785', 'Abhi6462', 'Kushi7608'];
-    
-    if (order?.customer?.toLowerCase().includes('khushboo')) {
-      validPasswords.push('use to login', 'USE TO LOGIN', 'usetologin');
+    const allowedRoles = new Set(['super_admin', 'admin', 'sales_executive']);
+    const isAuthorizedUser = Boolean(profile?.isActive && allowedRoles.has(profile.role));
+
+    if (!isAuthorizedUser) {
+      alert('You are not authorized to edit payment details.');
+      return;
     }
 
-    if (validPasswords.includes(authPassword)) {
+    if (authPassword.trim().toUpperCase() === 'CONFIRM') {
       if (authAction?.type === 'editRates') {
         if (!isEditingAmount) {
           setOriginalRatesForDiff({
@@ -74,7 +78,7 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
       setAuthAction(null);
       setAuthPassword('');
     } else {
-      alert('Incorrect password! You are not authorized.');
+      alert('Please type CONFIRM to proceed.');
     }
   };
 
@@ -1069,24 +1073,24 @@ export function PaymentManagementModal({ isOpen, onClose, order }: PaymentManage
             className="bg-white rounded-xl shadow-xl w-full max-w-sm overflow-hidden"
           >
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50">
-              <h3 className="font-bold text-slate-800">Employee Authorization</h3>
+              <h3 className="font-bold text-slate-800">Confirm Payment Edit</h3>
               <button onClick={() => { setAuthAction(null); setAuthPassword(''); }} className="text-slate-400 hover:bg-slate-200 p-1.5 rounded-full transition-colors">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-5 space-y-4">
               <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1">Enter your password</label>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">Type CONFIRM to unlock payment editing</label>
                 <input 
-                  type="password" 
+                  type="text" 
                   value={authPassword}
                   onChange={e => setAuthPassword(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && handleAuthSubmit()}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
-                  placeholder="Password"
+                  placeholder="Type CONFIRM"
                   autoFocus
                 />
-                <p className="text-xs text-slate-500 mt-2">Only authorized employees can edit payment details.</p>
+                <p className="text-xs text-slate-500 mt-2">Only signed-in authorized staff can edit payment details.</p>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button onClick={() => { setAuthAction(null); setAuthPassword(''); }} className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg">

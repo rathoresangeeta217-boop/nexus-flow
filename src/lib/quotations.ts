@@ -150,6 +150,9 @@ export interface QuotationRevisionSnapshot {
   items: SavedQuotationItem[];
   subtotal: number;
   discountTotal: number;
+  overallDiscountType?: 'amount' | 'percent';
+  overallDiscountValue?: number;
+  overallDiscountAmount?: number;
   transportationCharges?: number;
   loadingUnloadingCharges?: number;
   installationCharges?: number;
@@ -178,6 +181,9 @@ export interface SavedQuotation {
   items: SavedQuotationItem[];
   subtotal: number;
   discountTotal: number;
+  overallDiscountType?: 'amount' | 'percent';
+  overallDiscountValue?: number;
+  overallDiscountAmount?: number;
   transportationCharges?: number;
   loadingUnloadingCharges?: number;
   installationCharges?: number;
@@ -252,6 +258,13 @@ export function snapshotQuotation(q: SavedQuotation): QuotationRevisionSnapshot 
     items: (q.items || []).map((it) => ({ ...it })),
     subtotal: Number(q.subtotal) || 0,
     discountTotal: Number(q.discountTotal) || 0,
+    ...(q.overallDiscountAmount
+      ? {
+          overallDiscountType: q.overallDiscountType || 'amount',
+          overallDiscountValue: Number(q.overallDiscountValue) || 0,
+          overallDiscountAmount: Number(q.overallDiscountAmount) || 0
+        }
+      : {}),
     ...(q.transportationCharges ? { transportationCharges: Number(q.transportationCharges) || 0 } : {}),
     ...(q.loadingUnloadingCharges ? { loadingUnloadingCharges: Number(q.loadingUnloadingCharges) || 0 } : {}),
     ...(q.installationCharges ? { installationCharges: Number(q.installationCharges) || 0 } : {}),
@@ -277,6 +290,9 @@ type RevisionComparable = Pick<
   | 'gstNumber'
   | 'address'
   | 'items'
+  | 'overallDiscountType'
+  | 'overallDiscountValue'
+  | 'overallDiscountAmount'
   | 'transportationCharges'
   | 'loadingUnloadingCharges'
   | 'installationCharges'
@@ -299,6 +315,9 @@ const revisionFingerprint = (q: RevisionComparable): string => {
     gstNumber: s(q.gstNumber),
     address: s(q.address),
     gstRate: n(q.gstRate),
+    overallDiscountType: q.overallDiscountType || 'amount',
+    overallDiscountValue: n(q.overallDiscountValue),
+    overallDiscountAmount: n(q.overallDiscountAmount),
     transportationCharges: n(q.transportationCharges),
     loadingUnloadingCharges: n(q.loadingUnloadingCharges),
     installationCharges: n(q.installationCharges),
