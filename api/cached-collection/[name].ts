@@ -3,8 +3,8 @@ import {
   invalidateCollectionWarmCache,
   isAllowedCachedCollection,
   type CachedCollectionName,
-} from '../_firestoreRest';
-import { verifyRequestAuth, type AppRole } from '../_auth';
+} from '../_firestoreRest.js';
+import { verifyRequestAuth, type AppRole } from '../_auth.js';
 
 export function allowedRolesForCachedCollection(name: CachedCollectionName): readonly AppRole[] {
   switch (name) {

@@ -1,8 +1,8 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminFirestore } from './_firebaseAdmin';
-import { isValidFirestoreDocId } from './_firestoreRest';
-import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit';
-import { verifyAppCheckHeader } from './_appCheck';
+import { getAdminFirestore } from './_firebaseAdmin.js';
+import { isValidFirestoreDocId } from './_firestoreRest.js';
+import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit.js';
+import { verifyAppCheckHeader } from './_appCheck.js';
 
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_MAX_REQUESTS = 8;

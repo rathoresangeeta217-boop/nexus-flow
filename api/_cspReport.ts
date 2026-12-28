@@ -4,7 +4,7 @@
  * is active, logs a sanitized summary, and returns 204 No Content.
  */
 
-import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit';
+import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit.js';
 
 function safeField(val: unknown, maxLen = 240): string {
   if (typeof val !== 'string') return '';

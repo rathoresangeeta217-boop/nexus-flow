@@ -1,5 +1,5 @@
 import type { DecodedIdToken } from 'firebase-admin/auth';
-import { AdminSdkNotConfiguredError, getAdminAuth } from './_firebaseAdmin';
+import { AdminSdkNotConfiguredError, getAdminAuth } from './_firebaseAdmin.js';
 
 export const VALID_ROLES = [
   'super_admin',

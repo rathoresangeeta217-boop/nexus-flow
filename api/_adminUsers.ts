@@ -1,11 +1,11 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminAuth, getAdminFirestore } from './_firebaseAdmin';
+import { getAdminAuth, getAdminFirestore } from './_firebaseAdmin.js';
 import {
   isValidAppRole,
   SUPER_ADMIN_ROLES,
   verifyRequestAuth,
   type AppRole,
-} from './_auth';
+} from './_auth.js';
 
 const VALID_PORTAL_TABS = new Set([
   'Orders',

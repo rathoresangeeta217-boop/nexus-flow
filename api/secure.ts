@@ -1,8 +1,8 @@
-import adminUsersHandler from './_adminUsers';
-import challanApprovalHandler from './_challanApproval';
-import quoteRequestHandler from './_quoteRequest';
-import vendorQuoteHandler from './_vendorQuote';
-import cspReportHandler from './_cspReport';
+import adminUsersHandler from './_adminUsers.js';
+import challanApprovalHandler from './_challanApproval.js';
+import quoteRequestHandler from './_quoteRequest.js';
+import vendorQuoteHandler from './_vendorQuote.js';
+import cspReportHandler from './_cspReport.js';
 
 export default async function handler(req: any, res: any) {
   const route = String(req?.query?.route || '').trim().toLowerCase();

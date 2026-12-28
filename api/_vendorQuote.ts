@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminFirestore } from './_firebaseAdmin';
-import { ADMIN_ROLES, verifyRequestAuth } from './_auth';
-import { isValidFirestoreDocId } from './_firestoreRest';
-import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit';
-import { verifyAppCheckHeader } from './_appCheck';
+import { getAdminFirestore } from './_firebaseAdmin.js';
+import { ADMIN_ROLES, verifyRequestAuth } from './_auth.js';
+import { isValidFirestoreDocId } from './_firestoreRest.js';
+import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit.js';
+import { verifyAppCheckHeader } from './_appCheck.js';
 
 const DEFAULT_TOKEN_TTL_DAYS = 14;
 const ALLOWED_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;

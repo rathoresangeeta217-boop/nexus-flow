@@ -10,7 +10,7 @@
  * in Firebase Console -> App Check and setting VITE_FIREBASE_APPCHECK_RECAPTCHA_SITE_KEY.
  */
 
-import { getAdminAppCheck, isAdminSdkConfigured } from './_firebaseAdmin';
+import { getAdminAppCheck, isAdminSdkConfigured } from './_firebaseAdmin.js';
 
 export type AppCheckMode = 'off' | 'monitor' | 'enforce';
 

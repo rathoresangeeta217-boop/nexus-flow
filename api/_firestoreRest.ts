@@ -2,7 +2,7 @@ import {
   getAdminFirestore,
   isAdminSdkConfigured,
   loadFirebaseProjectIdentifiers,
-} from './_firebaseAdmin';
+} from './_firebaseAdmin.js';
 
 const { projectId: FIRESTORE_PROJECT_ID, databaseId: FIRESTORE_DATABASE_ID } =
   loadFirebaseProjectIdentifiers();

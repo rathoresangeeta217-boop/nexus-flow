@@ -1,9 +1,9 @@
 import {
   invalidateCollectionWarmCache,
   isAllowedCachedCollection,
-} from '../../_firestoreRest';
-import { verifyRequestAuth } from '../../_auth';
-import { allowedRolesForCachedCollection } from '../[name]';
+} from '../../_firestoreRest.js';
+import { verifyRequestAuth } from '../../_auth.js';
+import { allowedRolesForCachedCollection } from '../[name].js';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'private, no-store');

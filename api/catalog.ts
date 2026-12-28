@@ -1,5 +1,5 @@
-import { fetchCatalogFromFirestoreRest, filterPublicCatalogProducts } from './_firestoreRest';
-import { ADMIN_ROLES, STAFF_ROLES, verifyOptionalRequestAuth } from './_auth';
+import { fetchCatalogFromFirestoreRest, filterPublicCatalogProducts } from './_firestoreRest.js';
+import { ADMIN_ROLES, STAFF_ROLES, verifyOptionalRequestAuth } from './_auth.js';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') {

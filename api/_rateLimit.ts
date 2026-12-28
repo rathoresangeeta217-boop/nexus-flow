@@ -9,7 +9,7 @@
 
 import crypto from 'node:crypto';
 import { Timestamp } from 'firebase-admin/firestore';
-import { getAdminFirestore, isAdminSdkConfigured } from './_firebaseAdmin';
+import { getAdminFirestore, isAdminSdkConfigured } from './_firebaseAdmin.js';
 
 export interface RateLimitOptions {
   namespace: string;

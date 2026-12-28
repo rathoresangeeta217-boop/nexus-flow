@@ -1,7 +1,7 @@
-import { callGeminiWithRetry, parseJsonOutput } from './_gemini';
-import { AI_ROLES, verifyRequestAuth } from './_auth';
-import { applyRateLimitHeaders, checkSharedRateLimit } from './_rateLimit';
-import { verifyAppCheckHeader } from './_appCheck';
+import { callGeminiWithRetry, parseJsonOutput } from './_gemini.js';
+import { AI_ROLES, verifyRequestAuth } from './_auth.js';
+import { applyRateLimitHeaders, checkSharedRateLimit } from './_rateLimit.js';
+import { verifyAppCheckHeader } from './_appCheck.js';
 
 export const config = {
   api: {

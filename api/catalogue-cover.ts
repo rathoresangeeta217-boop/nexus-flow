@@ -1,4 +1,4 @@
-import { fetchCatalogueByIdFromFirestoreRest, isValidFirestoreDocId } from './_firestoreRest';
+import { fetchCatalogueByIdFromFirestoreRest, isValidFirestoreDocId } from './_firestoreRest.js';
 
 const DATA_URL_IMAGE_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
 
