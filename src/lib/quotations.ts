@@ -758,16 +758,32 @@ async function fetchQuotationsCached(force = false): Promise<SavedQuotation[]> {
 export const saveQuotation = async (
   quotationData: Omit<SavedQuotation, 'id' | 'docId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> => {
-  try {
-    const cleanPayload = sanitizeForFirestore({
-      ...quotationData,
-      createdBy: quotationData.createdBy || auth.currentUser?.email || 'staff'
-    });
-    const docRef = await addDoc(getQuotationsCollection(), {
+  const cleanPayload = sanitizeForFirestore({
+    ...quotationData,
+    createdBy: quotationData.createdBy || auth.currentUser?.email || 'staff'
+  });
+
+  const attemptWrite = async () =>
+    addDoc(getQuotationsCollection(), {
       ...cleanPayload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+
+  try {
+    let docRef;
+    try {
+      docRef = await attemptWrite();
+    } catch (firstErr: any) {
+      const code = String(firstErr?.code || firstErr?.message || '').toLowerCase();
+      if (auth.currentUser && code.includes('permission')) {
+        // Self-heal stale ID tokens that were minted before custom role claims were applied
+        await auth.currentUser.getIdToken(true);
+        docRef = await attemptWrite();
+      } else {
+        throw firstErr;
+      }
+    }
     const created = {
       ...cleanPayload,
       id: docRef.id,
@@ -788,12 +804,26 @@ export const updateQuotation = async (
   updates: Partial<Omit<SavedQuotation, 'id' | 'docId' | 'createdAt'>>
 ): Promise<void> => {
   const docPath = `${QUOTATIONS_PATH}/${docId}`;
-  try {
-    const cleanUpdates = sanitizeForFirestore(updates);
-    await updateDoc(doc(db, QUOTATIONS_PATH, docId), {
+  const cleanUpdates = sanitizeForFirestore(updates);
+
+  const attemptUpdate = async () =>
+    updateDoc(doc(db, QUOTATIONS_PATH, docId), {
       ...cleanUpdates,
       updatedAt: serverTimestamp()
     });
+
+  try {
+    try {
+      await attemptUpdate();
+    } catch (firstErr: any) {
+      const code = String(firstErr?.code || firstErr?.message || '').toLowerCase();
+      if (auth.currentUser && code.includes('permission')) {
+        await auth.currentUser.getIdToken(true);
+        await attemptUpdate();
+      } else {
+        throw firstErr;
+      }
+    }
     if (quotationsCache) {
       notifyQuotationListeners(
         quotationsCache.map((q) =>

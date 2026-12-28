@@ -377,7 +377,8 @@ export function CreateQuotationModal({
   const { user, profile } = useAuth();
   const isStaffQuotationUser = Boolean(
     user &&
-    profile?.isActive &&
+    profile &&
+    profile.isActive !== false &&
     (profile.role === 'super_admin' ||
       profile.role === 'admin' ||
       profile.role === 'sales_executive')
@@ -1548,9 +1549,19 @@ export function CreateQuotationModal({
       setTimeout(() => {
         onClose();
       }, 700);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving quotation:', err);
-      setErrorMessage('Failed to save quotation to database. Please try again.');
+      const rawMsg = typeof err?.message === 'string' ? err.message : '';
+      let readable = 'Failed to save quotation to database. Please try again.';
+      if (rawMsg && !rawMsg.startsWith('{')) {
+        readable = rawMsg;
+      } else if (rawMsg.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(rawMsg);
+          if (parsed?.error) readable = `Failed to save quotation: ${parsed.error}`;
+        } catch {}
+      }
+      setErrorMessage(readable);
     } finally {
       setIsSaving(false);
     }
@@ -1621,9 +1632,19 @@ export function CreateQuotationModal({
           : `Quotation saved, e-signed by ${signer.name} & PDF downloaded!`
       );
       if (savedId && onSaved) onSaved(savedId);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving or generating PDF:', err);
-      setErrorMessage('Failed to save or generate PDF. Please try again.');
+      const rawMsg = typeof err?.message === 'string' ? err.message : '';
+      let readable = 'Failed to save or generate PDF. Please try again.';
+      if (rawMsg && !rawMsg.startsWith('{')) {
+        readable = rawMsg;
+      } else if (rawMsg.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(rawMsg);
+          if (parsed?.error) readable = `Failed to save quotation: ${parsed.error}`;
+        } catch {}
+      }
+      setErrorMessage(readable);
     } finally {
       setIsGeneratingPdf(false);
     }
