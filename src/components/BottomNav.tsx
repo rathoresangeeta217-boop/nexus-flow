@@ -9,6 +9,7 @@ import {
   Truck,
   Wrench,
   CreditCard,
+  Wallet,
   BarChart3,
   Users,
   Menu,
@@ -35,6 +36,7 @@ const TAB_META: Record<PortalTabName, { icon: any; label: string }> = {
   Dispatched: { icon: Truck, label: 'Dispatched' },
   Installation: { icon: Wrench, label: 'Install' },
   Payments: { icon: CreditCard, label: 'Payments' },
+  Expenses: { icon: Wallet, label: 'Expenses' },
   Analytics: { icon: BarChart3, label: 'Analytics' },
   Users: { icon: Users, label: 'Users' },
 };
@@ -45,6 +47,7 @@ const QUICK_ACCESS_PRIORITY: PortalTabName[] = [
   'Production',
   'Dispatched',
   'Payments',
+  'Expenses',
   'Installation',
   'Inventory',
   'Showroom',

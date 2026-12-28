@@ -36,6 +36,7 @@ export const PORTAL_TAB_DEFINITIONS: PortalTabDefinition[] = [
   { name: 'Dispatched', label: 'Dispatched', section: 'Operations', description: 'Challans & dispatch' },
   { name: 'Installation', label: 'Installation', section: 'Operations', description: 'Site installation tracking' },
   { name: 'Payments', label: 'Payments', section: 'Operations', description: 'Collections & payment ledger' },
+  { name: 'Expenses', label: 'Expenses', section: 'Operations', description: 'Daily office income & expenses ledger' },
   { name: 'Analytics', label: 'Analytics', section: 'Analytics', description: 'Reports & revenue insights' },
   { name: 'Users', label: 'Users', section: 'Analytics', description: 'User roles & tab permissions' },
 ];
@@ -73,6 +74,7 @@ export const getDefaultTabsForRole = (role?: UserRole): PortalTabName[] => {
         'Dispatched',
         'Installation',
         'Payments',
+        'Expenses',
       ];
     case 'sales_executive':
       return ['Orders', 'Inventory', 'Showroom', 'Dispatched', 'Installation', 'Payments'];

@@ -67,6 +67,7 @@ const ProductionTab = lazyTab(() => import('./tabs/ProductionTab').then((m) => m
 const DispatchedTab = lazyTab(() => import('./tabs/DispatchedTab').then((m) => m.DispatchedTab));
 const InstallationTab = lazyTab(() => import('./tabs/InstallationTab').then((m) => m.InstallationTab));
 const PaymentsTab = lazyTab(() => import('./tabs/PaymentsTab').then((m) => m.PaymentsTab));
+const ExpensesTab = lazyTab(() => import('./tabs/ExpensesTab').then((m) => m.ExpensesTab));
 const AnalyticsTab = lazyTab(() => import('./tabs/AnalyticsTab').then((m) => m.AnalyticsTab));
 const InventoryTab = lazyTab(() => import('./tabs/InventoryTab').then((m) => m.InventoryTab));
 const UsersTab = lazyTab(() => import('./tabs/UsersTab').then((m) => m.UsersTab));
@@ -159,6 +160,7 @@ const CachedTabPane = React.memo(function CachedTabPane({
           {tab === 'Installation' && canAccessTab(profile, 'Installation') && <InstallationTab searchQuery={searchQuery} />}
           {tab === 'Dispatched' && canAccessTab(profile, 'Dispatched') && <DispatchedTab searchQuery={searchQuery} />}
           {tab === 'Payments' && canAccessTab(profile, 'Payments') && <PaymentsTab searchQuery={searchQuery} />}
+          {tab === 'Expenses' && canAccessTab(profile, 'Expenses') && <ExpensesTab searchQuery={searchQuery} />}
           {tab === 'Analytics' && canAccessTab(profile, 'Analytics') && <AnalyticsTab />}
           {(tab as string) === 'Users' && canAccessTab(profile, 'Users') && <UsersTab />}
         </Suspense>

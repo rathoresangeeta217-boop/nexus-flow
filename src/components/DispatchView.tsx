@@ -8,7 +8,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, X, Save, Package, CheckSquare, Image as ImageIcon, Plus, Trash2, Edit2, FileText, Check, Truck, User, MapPin, Phone, Wrench, Send, ClipboardList, ShieldAlert, AlertTriangle, Download, Loader2, CheckCircle2, Clock, RotateCcw } from 'lucide-react';
+import { ArrowLeft, X, Save, Package, CheckSquare, Image as ImageIcon, Plus, Trash2, Edit2, FileText, Check, Truck, User, MapPin, Phone, Wrench, Send, ClipboardList, ShieldAlert, AlertTriangle, Download, Loader2, CheckCircle2, Clock, RotateCcw, Calendar, History } from 'lucide-react';
 import { Order, OrderProduct, saveOrder, resetOrderToPendingDispatch, getProductScheduledQty, DeliveryChallanRecord } from '../lib/orders';
 import { Product, subscribeToProducts } from '../lib/products';
 import { getProductFile } from '../lib/fileStorage';
@@ -23,20 +23,198 @@ interface DispatchViewProps {
   order: Order;
   onBack: () => void;
   isInstallationView?: boolean;
+  onStageChanged?: (stage: 'pending' | 'scheduled' | 'history', message?: string) => void;
 }
 
-export function DispatchView({ order, onBack, isInstallationView = false }: DispatchViewProps) {
+export function DispatchView({ order, onBack, isInstallationView = false, onStageChanged }: DispatchViewProps) {
   const { profile } = useAuth();
   const isSuperAdmin = profile?.role === 'super_admin';
   const canResetOrder = !profile || profile.role !== 'sales_executive';
   const [showResetDispatchConfirm, setShowResetDispatchConfirm] = useState(false);
   const [isResettingDispatch, setIsResettingDispatch] = useState(false);
 
+  // Local challan history state so newly generated / reset / edited challan dates show immediately
+  const [challanHistory, setChallanHistory] = useState<DeliveryChallanRecord[]>(
+    order.details?.deliveryChallans || []
+  );
+  const [archivedChallans, setArchivedChallans] = useState<DeliveryChallanRecord[]>(
+    order.details?.archivedChallans || []
+  );
+  const [firstChallanDateOverride, setFirstChallanDateOverride] = useState<string>(
+    order.details?.firstChallanDate || ''
+  );
+  const [challanDownloadedForBatch, setChallanDownloadedForBatch] = useState<boolean>(
+    Boolean(order.details?.challanDownloadedForCurrentBatch)
+  );
+  const [isEditingFirstChallanDate, setIsEditingFirstChallanDate] = useState(false);
+  const [firstChallanDateDraft, setFirstChallanDateDraft] = useState('');
+  const [isSavingFirstChallanDate, setIsSavingFirstChallanDate] = useState(false);
+
+  useEffect(() => {
+    setChallanHistory(order.details?.deliveryChallans || []);
+    setArchivedChallans(order.details?.archivedChallans || []);
+    setFirstChallanDateOverride(order.details?.firstChallanDate || '');
+    setChallanDownloadedForBatch(Boolean(order.details?.challanDownloadedForCurrentBatch));
+  }, [
+    order.id,
+    order.docId,
+    order.details?.deliveryChallans,
+    order.details?.archivedChallans,
+    order.details?.firstChallanDate,
+    order.details?.challanDownloadedForCurrentBatch,
+  ]);
+
+  // 3-Stage Dispatch workflow state (Pending -> Scheduled -> History)
+  const isScheduledStage = ['Scheduled Dispatched', 'Shipped', 'Out for Delivery'].includes(order.status);
+  const isHistoryStage = [
+    'Dispatched',
+    'Installation Pending',
+    'Installation In Progress',
+    'Installation Complete',
+    'Installation Scheduled',
+    'Delivered',
+    'Completed',
+  ].includes(order.status);
+  const isPendingStage = !isScheduledStage && !isHistoryStage;
+  const hasChallanForCurrentBatch = challanDownloadedForBatch || challanHistory.length > 0;
+
+  const parseTimestampValue = (val: any): Date | null => {
+    if (!val) return null;
+    if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+    if (typeof val === 'object') {
+      if (typeof val.toDate === 'function') {
+        const d = val.toDate();
+        return isNaN(d.getTime()) ? null : d;
+      }
+      if (typeof val.seconds === 'number') {
+        const d = new Date(val.seconds * 1000);
+        return isNaN(d.getTime()) ? null : d;
+      }
+      if (typeof val._seconds === 'number') {
+        const d = new Date(val._seconds * 1000);
+        return isNaN(d.getTime()) ? null : d;
+      }
+    }
+    const parsed = new Date(val);
+    return isNaN(parsed.getTime()) ? null : parsed;
+  };
+
+  const formatChallanDateTime = (val: any): string => {
+    const d = parseTimestampValue(val);
+    if (!d) return '';
+    return d.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  };
+
+  const formatDateInputValue = (val: any): string => {
+    const d = parseTimestampValue(val);
+    if (!d) return '';
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  // Compute canonical First Challan Date (persisted firstChallanDate -> earliest challan -> legacy dispatch date)
+  const firstChallanInfo = useMemo(() => {
+    const combined = [...archivedChallans, ...challanHistory]
+      .filter((c) => Boolean(c.createdAt))
+      .sort((a, b) => {
+        const da = parseTimestampValue(a.createdAt)?.getTime() ?? Infinity;
+        const db = parseTimestampValue(b.createdAt)?.getTime() ?? Infinity;
+        return da - db;
+      });
+
+    if (firstChallanDateOverride) {
+      const d = parseTimestampValue(firstChallanDateOverride);
+      if (d) {
+        return {
+          date: d,
+          iso: d.toISOString(),
+          source: combined.length > 0 ? 'Challan #1' : 'Recorded First Challan',
+          isLegacyFallback: false,
+        };
+      }
+    }
+
+    if (combined.length > 0) {
+      const d = parseTimestampValue(combined[0].createdAt);
+      if (d) {
+        return {
+          date: d,
+          iso: d.toISOString(),
+          source: combined[0].challanNumber || 'Challan #1',
+          isLegacyFallback: false,
+        };
+      }
+    }
+
+    const isAlreadyDispatchedStatus = [
+      'Dispatched',
+      'Scheduled Dispatched',
+      'Out for Delivery',
+      'Delivered',
+      'Completed',
+      'Installation Pending',
+      'Installation Completed',
+    ].includes(order.status);
+
+    if (isAlreadyDispatchedStatus) {
+      const legacyRaw =
+        order.details?.challanApprovedAt ||
+        order.details?.deliveryDate ||
+        order.updatedAt;
+      const d = parseTimestampValue(legacyRaw);
+      if (d) {
+        return {
+          date: d,
+          iso: d.toISOString(),
+          source: 'Recorded Dispatch Date',
+          isLegacyFallback: true,
+        };
+      }
+    }
+
+    return null;
+  }, [firstChallanDateOverride, archivedChallans, challanHistory, order.status, order.details?.challanApprovedAt, order.details?.deliveryDate, order.updatedAt]);
+
+  const handleSaveFirstChallanDate = async () => {
+    if (!firstChallanDateDraft) return;
+    setIsSavingFirstChallanDate(true);
+    try {
+      const parsed = new Date(`${firstChallanDateDraft}T12:00:00`);
+      const iso = isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+      await saveOrder({
+        ...order,
+        details: {
+          ...order.details,
+          firstChallanDate: iso,
+          deliveryChallans: challanHistory,
+          archivedChallans: archivedChallans.length > 0 ? archivedChallans : undefined,
+        },
+      });
+      setFirstChallanDateOverride(iso);
+      setIsEditingFirstChallanDate(false);
+      setAlertMessage('First Challan Date updated successfully.');
+    } catch (err: any) {
+      console.error('Failed to save First Challan Date:', err);
+      setAlertMessage('Failed to save First Challan Date: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setIsSavingFirstChallanDate(false);
+    }
+  };
+
   // Helpers to track scheduled and remaining quantities per product based on actual Delivery Challans
   const getProductChallanQty = (p: OrderProduct): number => {
-    if (order?.details?.deliveryChallans && order.details.deliveryChallans.length > 0) {
+    if (challanHistory && challanHistory.length > 0) {
       let sum = 0;
-      for (const ch of order.details.deliveryChallans) {
+      for (const ch of challanHistory) {
         const match = ch.items?.find(i => i.productId === p.id || (i.name && i.name.toLowerCase() === p.name.toLowerCase()));
         if (match) sum += (Number(match.quantity) || 0);
       }
@@ -309,7 +487,7 @@ export function DispatchView({ order, onBack, isInstallationView = false }: Disp
 
   const confirmDispatchQty = (qty: number) => {
     if (!dispatchPromptProduct) return;
-    const maxAllowed = getRemainingQty(dispatchPromptProduct);
+    const maxAllowed = Math.max(1, getRemainingQty(dispatchPromptProduct) || dispatchPromptProduct.quantity || 1);
     const validQty = Math.min(maxAllowed, Math.max(1, qty));
     const updated = products.map(p => 
       p.id === dispatchPromptProduct.id ? { ...p, isDispatched: true, dispatchedQuantity: validQty } : p
@@ -322,6 +500,64 @@ export function DispatchView({ order, onBack, isInstallationView = false }: Disp
       }).catch(err => console.error('Error auto-saving qty:', err));
     }
     setDispatchPromptProduct(null);
+  };
+
+  // Inline Full vs Partial quantity setter (saves directly without needing a modal)
+  const setInlineDispatchQty = (product: OrderProduct, rawQty: number) => {
+    const rem = getRemainingQty(product);
+    const maxAllowed = rem > 0 ? rem : Math.max(1, product.quantity || 1);
+    const clamped = Math.min(maxAllowed, Math.max(1, Math.floor(rawQty) || 1));
+    const updated = products.map(p =>
+      p.id === product.id ? { ...p, isDispatched: true, dispatchedQuantity: clamped } : p
+    );
+    setProducts(updated);
+    if (order.id || order.docId) {
+      saveOrder({
+        ...order,
+        details: { ...order.details, products: updated }
+      }).catch(err => console.error('Error auto-saving inline qty:', err));
+    }
+  };
+
+  // Re-open remaining items of a partial History order into Scheduled stage without losing past challans
+  const handleScheduleRemainingItems = async () => {
+    const remainingPool = products.filter(p => getRemainingQty(p) > 0);
+    if (remainingPool.length === 0) return;
+    const updatedProducts = products.map(p => {
+      const rem = getRemainingQty(p);
+      if (rem > 0) {
+        return { ...p, isDispatched: true, dispatchedQuantity: rem };
+      }
+      return { ...p, isDispatched: false, dispatchedQuantity: 0 };
+    });
+    setIsSaving(true);
+    try {
+      await saveOrder({
+        ...order,
+        status: 'Scheduled Dispatched',
+        details: {
+          ...order.details,
+          products: updatedProducts,
+          deliveryChallans: challanHistory,
+          archivedChallans: archivedChallans.length > 0 ? archivedChallans : undefined,
+          firstChallanDate: firstChallanDateOverride || order.details?.firstChallanDate,
+          challanDownloadedForCurrentBatch: false,
+          scheduledAt: new Date().toISOString(),
+        }
+      });
+      setProducts(updatedProducts);
+      setChallanDownloadedForBatch(false);
+      if (onStageChanged) {
+        onStageChanged('scheduled', `Remaining items for #${order.id} moved to Scheduled for next Challan.`);
+      } else {
+        setAlertMessage('Remaining items moved to Scheduled tab for the next Delivery Challan.');
+      }
+    } catch (err) {
+      console.error('Failed to schedule remaining items:', err);
+      setAlertMessage('Could not move remaining items to Scheduled.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const startEdit = (product: OrderProduct) => {
@@ -638,7 +874,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
         itemsForThisChallan = products;
       }
 
-      const pastChallans = order.details?.deliveryChallans || [];
+      const pastChallans = challanHistory.length > 0 ? challanHistory : (order.details?.deliveryChallans || []);
       const challanSeq = pastChallans.length + 1;
       const challanNumber = `CHL-${order.id || order.docId}${pastChallans.length > 0 ? `-${challanSeq}` : ''}`;
 
@@ -688,51 +924,66 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
         setLastDownloadedChallan({ url: result.blobUrl, fileName: result.fileName });
       }
       
-      // 2. Compute updated products: scheduledQuantity increments by dispatched qty, selection resets for future challans
+      // 2. Compute updated products: increment scheduledQuantity by challan qty, preserving dispatchedQuantity & requiresInstallation for Confirm Dispatch
       const updatedProducts = products.map(p => {
-        if (isProductFullyScheduled(p)) {
-          return { ...p, isDispatched: false, dispatchedQuantity: 0 };
-        }
-        const isDispatchedInThisChallan = p.isDispatched && ((p.dispatchedQuantity || getRemainingQty(p)) > 0);
-        const qtyDispatched = isDispatchedInThisChallan 
-          ? ((p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && p.dispatchedQuantity > 0) ? p.dispatchedQuantity : getRemainingQty(p))
-          : 0;
-        const newSched = (Number(p.scheduledQuantity) || 0) + qtyDispatched;
+        const isInChallan = itemsForThisChallan.some(it => it.id === p.id);
+        if (!isInChallan) return p;
+        const rem = getRemainingQty(p);
+        const qtyDispatched = (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && Number(p.dispatchedQuantity) > 0)
+          ? Number(p.dispatchedQuantity)
+          : (rem > 0 ? rem : (p.quantity || 1));
+        const newSched = Math.min(p.quantity || qtyDispatched, (Number(p.scheduledQuantity) || 0) + qtyDispatched);
         return {
           ...p,
           scheduledQuantity: newSched,
-          isDispatched: false, // Reset selection for next challan!
-          dispatchedQuantity: 0
+          dispatchedQuantity: qtyDispatched,
+          isDispatched: true
         };
       });
 
       // 3. New Delivery Challan Record
+      const nowIso = new Date().toISOString();
       const newChallanRecord: DeliveryChallanRecord = {
         id: challanNumber,
         challanNumber,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         vehicleNumber: enhancedOrder.vehicleNumber,
         driverName: enhancedOrder.driverName,
         driverMobile: enhancedOrder.driverMobile,
         logisticCharges: enhancedOrder.logisticCharges,
         reasonForTransport: enhancedOrder.reasonForTransport,
-        items: itemsForThisChallan.map(p => ({
-          productId: p.id,
-          name: p.name,
-          quantity: (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && p.dispatchedQuantity > 0) ? p.dispatchedQuantity : getRemainingQty(p),
-          size: p.size || ''
-        }))
+        items: itemsForThisChallan.map(p => {
+          const rem = getRemainingQty(p);
+          return {
+            productId: p.id,
+            name: p.name,
+            quantity: (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && Number(p.dispatchedQuantity) > 0)
+              ? Number(p.dispatchedQuantity)
+              : (rem > 0 ? rem : (p.quantity || 1)),
+            size: p.size || ''
+          };
+        })
       };
 
       const updatedChallans = [...pastChallans, newChallanRecord];
-      const allFullyScheduled = updatedProducts.every(p => (Number(p.scheduledQuantity) || 0) >= (p.quantity || 1));
+      const computedFirstChallanDate =
+        firstChallanDateOverride ||
+        order.details?.firstChallanDate ||
+        archivedChallans[0]?.createdAt ||
+        pastChallans[0]?.createdAt ||
+        nowIso;
 
-      // 4. Auto-save updated products selection AND driver details to Firestore
+      // Keep scheduled orders in 'Scheduled Dispatched' so user can click "Confirm Dispatch" right after downloading Challan
+      const nextStatus = isHistoryStage
+        ? order.status
+        : 'Scheduled Dispatched';
+
+      // 4. Auto-save updated products selection, challan history & driver details to Firestore
       if (order.id || order.docId) {
         try {
           await saveOrder({
             ...order,
-            status: allFullyScheduled ? (['Dispatched', 'Out for Delivery', 'Delivered', 'Completed'].includes(order.status) ? order.status : 'Scheduled Dispatched') : (order.status === 'New Order' || order.status === 'Confirmed' ? 'Scheduled Dispatched' : order.status),
+            status: nextStatus,
             vehicleNumber: enhancedOrder.vehicleNumber,
             driverName: enhancedOrder.driverName,
             driverMobile: enhancedOrder.driverMobile,
@@ -741,6 +992,9 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
               ...enhancedOrder.details,
               products: updatedProducts,
               deliveryChallans: updatedChallans,
+              archivedChallans: archivedChallans.length > 0 ? archivedChallans : undefined,
+              firstChallanDate: computedFirstChallanDate,
+              challanDownloadedForCurrentBatch: true,
               challanApprovalStatus: undefined, // reset for future challans
               challanPendingReason: undefined
             }
@@ -751,7 +1005,14 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
       }
 
       setProducts(updatedProducts);
-      setAlertMessage(`✅ Delivery Challan #${challanSeq} generated & downloaded! Fully scheduled items are now grayed out and excluded from future challans.`);
+      setChallanHistory(updatedChallans);
+      setFirstChallanDateOverride(computedFirstChallanDate);
+      setChallanDownloadedForBatch(true);
+      setAlertMessage(
+        isScheduledStage
+          ? `✅ Delivery Challan #${challanSeq} downloaded! You can now click "Confirm Dispatch" to move this order to History${updatedProducts.some(p => p.requiresInstallation) ? ' & Installation Tab' : ''}.`
+          : `✅ Delivery Challan #${challanSeq} generated & downloaded!`
+      );
       setShowFarePrompt(false);
       
       // 3. Check for customer phone to open WhatsApp
@@ -811,35 +1072,54 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
     if (!order || (!order.docId && !order.id)) return;
     setIsSaving(true);
     try {
-      // Compute updated products with incremented scheduled quantities
-      const anyDispatched = products.some(p => p.isDispatched);
-      const updatedProducts = products.map(p => {
-        if (isProductFullyScheduled(p)) {
-          return { ...p, isDispatched: false, dispatchedQuantity: 0 };
+      const isAlreadyScheduledOrDispatched =
+        order.status === 'Scheduled Dispatched' ||
+        order.status === 'Dispatched' ||
+        order.status === 'Out for Delivery' ||
+        order.status === 'Delivered' ||
+        order.status === 'Completed' ||
+        order.status?.includes('Installation');
+
+      // Preserve the selected items, their Full/Partial dispatchedQuantity, and requiresInstallation flags
+      // so the Scheduled tab opens with the exact chosen batch ready for Challan & Payment Reminder!
+      const anySelected = products.some(p => p.isDispatched);
+      const preservedProducts = products.map(p => {
+        const rem = getRemainingQty(p);
+        const fallbackQty = rem > 0 ? rem : (p.quantity || 1);
+        if (!anySelected && !isAlreadyScheduledOrDispatched) {
+          return {
+            ...p,
+            isDispatched: rem > 0,
+            dispatchedQuantity: rem > 0 ? fallbackQty : (p.dispatchedQuantity || 0),
+          };
         }
-        const isDispatchedThisTime = p.isDispatched && ((p.dispatchedQuantity || getRemainingQty(p)) > 0);
-        const qtyDispatched = isDispatchedThisTime
-          ? ((p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && p.dispatchedQuantity > 0) ? p.dispatchedQuantity : getRemainingQty(p))
-          : 0;
-        const newSched = (Number(p.scheduledQuantity) || 0) + (anyDispatched ? qtyDispatched : 0);
-        return {
-          ...p,
-          scheduledQuantity: newSched,
-          isDispatched: false, // Reset selection for next time
-          dispatchedQuantity: 0
-        };
+        if (p.isDispatched) {
+          const validQty = (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && Number(p.dispatchedQuantity) > 0)
+            ? Number(p.dispatchedQuantity)
+            : fallbackQty;
+          return {
+            ...p,
+            isDispatched: true,
+            dispatchedQuantity: validQty,
+          };
+        }
+        return p;
       });
 
+      const nowIso = new Date().toISOString();
       const updatedOrder = {
         ...order,
-        items: products.length, // update item count
+        items: preservedProducts.length,
         driverName,
         driverMobile,
         vehicleNumber,
         dispatchAddress,
         details: {
           ...order.details,
-          products: updatedProducts,
+          products: preservedProducts,
+          deliveryChallans: challanHistory,
+          archivedChallans: archivedChallans.length > 0 ? archivedChallans : undefined,
+          firstChallanDate: firstChallanDateOverride || order.details?.firstChallanDate,
           dispatchAddress,
           address: dispatchAddress,
           vehicleNumber,
@@ -857,29 +1137,30 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
           installationDate
         }
       };
-      
-      const isAlreadyScheduledOrDispatched = 
-        order.status === 'Scheduled Dispatched' || 
-        order.status === 'Dispatched' || 
-        order.status === 'Out for Delivery' || 
-        order.status === 'Delivered' || 
-        order.status === 'Completed' || 
-        order.status?.includes('Installation');
 
       if (!isAlreadyScheduledOrDispatched) {
         updatedOrder.status = 'Scheduled Dispatched';
         updatedOrder.details = {
           ...updatedOrder.details,
-          challanApprovedAt: new Date().toISOString()
+          scheduledAt: nowIso,
+          challanDownloadedForCurrentBatch: false,
         };
       }
-      
+
       await saveOrder(updatedOrder);
-      setProducts(updatedProducts);
-      setAlertMessage('Driver and dispatch details saved successfully!');
+      setProducts(preservedProducts);
       setShowDispatchForm(false);
+
       if (!isAlreadyScheduledOrDispatched) {
-        onBack();
+        setChallanDownloadedForBatch(false);
+        if (onStageChanged) {
+          onStageChanged('scheduled', `Order #${order.id} scheduled! Now download Challan & Payment Reminder in the Scheduled tab.`);
+        } else {
+          setAlertMessage('Order moved to Scheduled! You can now download Challan and Payment Reminder.');
+          onBack();
+        }
+      } else {
+        setAlertMessage('Driver and transport details saved successfully!');
       }
     } catch (error) {
       console.error('Failed to schedule dispatch:', error);
@@ -889,9 +1170,11 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
     }
   };
 
-
-
   const handleConfirmDispatchedClick = () => {
+    if (!hasChallanForCurrentBatch) {
+      setAlertMessage('Please download the Delivery Challan first before clicking Confirm Dispatch.');
+      return;
+    }
     if ((order.customer || '').toLowerCase().includes('autoexim')) {
       markAsDispatched();
     } else {
@@ -903,16 +1186,72 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
     if (!order || (!order.docId && !order.id)) return;
     setIsSaving(true);
     try {
+      const nowIso = new Date().toISOString();
+
+      // Compute confirmed dispatched quantities per product (compatible with AnalyticsTab & InstallationTab)
+      const finalizedProducts = products.map(p => {
+        const qty = Math.max(1, Number(p.quantity) || 1);
+        const challanQty = getProductChallanQty(p);
+        const selectedQty = p.isDispatched
+          ? Math.max(1, Number(p.dispatchedQuantity) || qty)
+          : Math.max(0, Number(p.dispatchedQuantity) || 0);
+        const prevSched = Math.max(0, Number(p.scheduledQuantity) || 0);
+        const confirmedQty = Math.min(qty, Math.max(challanQty, selectedQty, prevSched));
+        return {
+          ...p,
+          scheduledQuantity: confirmedQty,
+          dispatchedQuantity: confirmedQty,
+          // Keep isDispatched true ONLY for fully dispatched items so partial analytics stays exact
+          isDispatched: confirmedQty >= qty,
+        };
+      });
+
+      const hasInstallationRequired = finalizedProducts.some(
+        p => p.requiresInstallation && (p.dispatchedQuantity || 0) > 0
+      ) || finalizedProducts.some(p => p.requiresInstallation);
+
+      const nextStatus = hasInstallationRequired ? 'Installation Pending' : 'Dispatched';
+      const resolvedFirstChallanDate =
+        firstChallanDateOverride ||
+        order.details?.firstChallanDate ||
+        challanHistory[0]?.createdAt ||
+        archivedChallans[0]?.createdAt ||
+        nowIso;
+
       const updatedOrder = {
         ...order,
-        status: 'Dispatched',
+        status: nextStatus,
         details: {
           ...order.details,
-          products: products
+          products: finalizedProducts,
+          deliveryChallans: challanHistory,
+          archivedChallans: archivedChallans.length > 0 ? archivedChallans : undefined,
+          firstChallanDate: resolvedFirstChallanDate,
+          deliveryDate: order.details?.deliveryDate || nowIso,
+          dispatchedConfirmedAt: nowIso,
+          challanDownloadedForCurrentBatch: false,
         }
       };
       await saveOrder(updatedOrder);
-      
+      setProducts(finalizedProducts);
+      setFirstChallanDateOverride(resolvedFirstChallanDate);
+      setChallanDownloadedForBatch(false);
+
+      const successMsg = hasInstallationRequired
+        ? `Order #${order.id} dispatched! Moved to Dispatch History & sent to Installation Tab.`
+        : `Order #${order.id} confirmed dispatched! Moved to Dispatch History.`;
+
+      const finishTransition = () => {
+        setIsSaving(false);
+        setShowOCUpload(false);
+        setOcDocument(null);
+        if (onStageChanged) {
+          onStageChanged('history', successMsg);
+        } else {
+          setAlertMessage(successMsg);
+        }
+      };
+
       if (ocDocument) {
         const reader = new FileReader();
         reader.onloadend = async () => {
@@ -929,32 +1268,22 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
           } catch (fileErr) {
             console.warn('Could not save OC document locally:', fileErr);
           } finally {
-            setAlertMessage('Order marked as Dispatched successfully!');
-            setIsSaving(false);
-            setShowOCUpload(false);
-            setOcDocument(null);
+            finishTransition();
           }
         };
         reader.onerror = () => {
-          setAlertMessage('Order marked as Dispatched, but the OC file could not be read.');
-          setIsSaving(false);
-          setShowOCUpload(false);
-          setOcDocument(null);
+          finishTransition();
         };
         reader.readAsDataURL(ocDocument);
         return; // wait for async reader
       }
 
-      setAlertMessage('Order marked as Dispatched successfully!');
-      setShowOCUpload(false);
+      finishTransition();
     } catch (error) {
       console.error('Failed to mark as dispatched:', error);
       setAlertMessage('Failed to update status.');
-    } finally {
-      if (!ocDocument) {
-        setIsSaving(false);
-        setShowOCUpload(false);
-      }
+      setIsSaving(false);
+      setShowOCUpload(false);
     }
   };
 
@@ -1051,7 +1380,89 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
       </div>
 
       {isInstallationView && (
-        <div className="p-4 rounded-xl bg-purple-50 border-2 border-purple-200 text-purple-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+        <div className="space-y-4 max-w-4xl mx-auto">
+          {/* 3-Step Installation Progress Bar (Matches Dispatched Workflow) */}
+          {(() => {
+            const isInstComplete = ['Installation Complete', 'Completed'].includes(order.status);
+            const isInstInProgress = order.status === 'Installation In Progress';
+            const isInstPending = !isInstComplete && !isInstInProgress;
+
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 shadow-2xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div
+                    className={`flex items-center gap-2.5 p-2.5 rounded-lg border ${
+                      isInstPending
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                        isInstPending ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {isInstPending ? '1' : <Check className="w-4 h-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold leading-tight">1. Pending Installation</p>
+                      <p className="text-[11px] opacity-80 truncate">Select installation employee</p>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2.5 p-2.5 rounded-lg border ${
+                      isInstInProgress
+                        ? 'bg-indigo-50 border-indigo-400 text-indigo-950 ring-1 ring-indigo-200'
+                        : isInstComplete
+                        ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-400'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                        isInstInProgress
+                          ? 'bg-indigo-600 text-white'
+                          : isInstComplete
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {isInstComplete ? <Check className="w-4 h-4" /> : '2'}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold leading-tight">2. In Progress</p>
+                      <p className="text-[11px] opacity-80 truncate">
+                        {installerName ? `Assigned: ${installerName}` : 'Installer working on site'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2.5 p-2.5 rounded-lg border ${
+                      isInstComplete
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-950 ring-1 ring-emerald-200'
+                        : 'bg-slate-50 border-slate-200 text-slate-400'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                        isInstComplete ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {isInstComplete ? <Check className="w-4 h-4" /> : '3'}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold leading-tight">3. Installation History</p>
+                      <p className="text-[11px] opacity-80 truncate">Confirmed &amp; submitted</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="p-4 rounded-xl bg-purple-50 border-2 border-purple-200 text-purple-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center shrink-0 border border-purple-200">
               <ClipboardList className="w-5 h-5" />
@@ -1096,9 +1507,87 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
             Download Satisfaction Letter
           </button>
         </div>
+        </div>
       )}
 
       <div className="space-y-6 max-w-4xl mx-auto">
+        {/* 3-Step Dispatch Workflow Progress Bar */}
+        {!isInstallationView && (
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 shadow-2xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div
+                className={`flex items-center gap-2.5 p-2.5 rounded-lg border ${
+                  isPendingStage
+                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                    : 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                    isPendingStage ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {isPendingStage ? '1' : <Check className="w-4 h-4" />}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold leading-tight">1. Pending Selection</p>
+                  <p className="text-[11px] opacity-80 truncate">Select items, Full/Partial & Install</p>
+                </div>
+              </div>
+
+              <div
+                className={`flex items-center gap-2.5 p-2.5 rounded-lg border ${
+                  isScheduledStage
+                    ? 'bg-indigo-50 border-indigo-400 text-indigo-950 ring-1 ring-indigo-200'
+                    : isHistoryStage
+                    ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                }`}
+              >
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                    isScheduledStage
+                      ? 'bg-indigo-600 text-white'
+                      : isHistoryStage
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-200 text-slate-500'
+                  }`}
+                >
+                  {isHistoryStage ? <Check className="w-4 h-4" /> : '2'}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold leading-tight">2. Scheduled</p>
+                  <p className="text-[11px] opacity-80 truncate">Challan, Reminder & Confirm</p>
+                </div>
+              </div>
+
+              <div
+                className={`flex items-center gap-2.5 p-2.5 rounded-lg border ${
+                  isHistoryStage
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-950 ring-1 ring-emerald-200'
+                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                }`}
+              >
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                    isHistoryStage ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-500'
+                  }`}
+                >
+                  {isHistoryStage ? <Check className="w-4 h-4" /> : '3'}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold leading-tight">3. Dispatched History</p>
+                  <p className="text-[11px] opacity-80 truncate">
+                    {products.some(p => p.requiresInstallation)
+                      ? 'History + Installation Tab'
+                      : 'Saved in Dispatch History'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="flex justify-end">
           {quotationFile && (
             <button 
@@ -1176,6 +1665,78 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                   </span>
                 </div>
               )}
+
+              <div className="sm:col-span-2 lg:col-span-4 bg-indigo-50/70 p-3 rounded-lg border border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-white border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
+                    <Calendar className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+                        First Challan Date
+                      </span>
+                      {firstChallanInfo && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200">
+                          {firstChallanInfo.source}
+                        </span>
+                      )}
+                      {(challanHistory.length + archivedChallans.length) > 0 && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {challanHistory.length + archivedChallans.length} Challan{(challanHistory.length + archivedChallans.length) === 1 ? '' : 's'} Recorded
+                        </span>
+                      )}
+                    </div>
+                    {!isEditingFirstChallanDate ? (
+                      <span className="text-sm font-bold text-slate-900 mt-0.5 block">
+                        {firstChallanInfo ? (
+                          formatChallanDateTime(firstChallanInfo.date)
+                        ) : (
+                          <span className="text-slate-400 italic font-normal text-xs">Not generated yet</span>
+                        )}
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2 mt-1 flex-wrap">
+                        <input
+                          type="date"
+                          value={firstChallanDateDraft}
+                          onChange={(e) => setFirstChallanDateDraft(e.target.value)}
+                          className="px-2.5 py-1 text-xs font-semibold bg-white border border-indigo-300 rounded-md text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSavingFirstChallanDate || !firstChallanDateDraft}
+                          onClick={handleSaveFirstChallanDate}
+                          className="px-2.5 py-1 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-md disabled:opacity-50 cursor-pointer"
+                        >
+                          {isSavingFirstChallanDate ? 'Saving...' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingFirstChallanDate(false)}
+                          className="px-2 py-1 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {!isEditingFirstChallanDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFirstChallanDateDraft(formatDateInputValue(firstChallanInfo?.date || new Date()));
+                      setIsEditingFirstChallanDate(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 px-2.5 py-1.5 rounded-lg border border-indigo-200 transition-colors self-start sm:self-auto cursor-pointer shrink-0"
+                    title="Set or correct the First Challan Date"
+                  >
+                    <Edit2 className="w-3 h-3" />
+                    {firstChallanInfo ? 'Edit Date' : 'Set Date'}
+                  </button>
+                )}
+              </div>
 
               <div className="sm:col-span-2 lg:col-span-4 bg-slate-50 p-2.5 rounded-lg border border-slate-100 flex items-start gap-2">
                 <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
@@ -1527,55 +2088,140 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                                 </span>
                               )}
                               {product.rate && <span className="bg-emerald-50 text-emerald-600 px-2 py-0.5 rounded font-medium border border-emerald-100">Rate: {product.rate}</span>}
-                              {product.isDispatched && product.dispatchedQuantity !== undefined && (
-                                <span 
-                                  className="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded font-medium ml-2 cursor-pointer hover:bg-indigo-200 transition-colors inline-flex items-center"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setDispatchPromptProduct(product);
-                                    setDispatchQty(product.dispatchedQuantity || remQty);
-                                  }}
-                                  title="Edit dispatched quantity for this Challan"
-                                >
-                                  Dispatching in this Challan: {product.dispatchedQuantity}
-                                  <Edit2 className="w-3 h-3 ml-1" />
-                                </span>
-                              )}
                             </>
                           )}
                         </div>
+
+                        {/* Inline Full vs Partial Quantity Selector (visible whenever item is checked in Pending or Scheduled) */}
+                        {!isInstallationView && !isFullyScheduled && product.isDispatched && (
+                          <div
+                            className="mt-2.5 flex flex-wrap items-center gap-2 bg-indigo-50/70 border border-indigo-200/80 rounded-lg px-2.5 py-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {(() => {
+                              const maxAvail = remQty > 0 ? remQty : Math.max(1, product.quantity || 1);
+                              const currQty = Math.min(
+                                maxAvail,
+                                Math.max(
+                                  1,
+                                  Number(product.dispatchedQuantity) > 0 ? Number(product.dispatchedQuantity) : maxAvail
+                                )
+                              );
+                              const isFullChoice = currQty >= maxAvail;
+
+                              return (
+                                <>
+                                  <span className="text-[11px] font-bold text-indigo-900">Dispatch Qty:</span>
+                                  <div className="inline-flex rounded-md border border-indigo-200 bg-white p-0.5 text-[11px] font-bold">
+                                    <button
+                                      type="button"
+                                      onClick={() => setInlineDispatchQty(product, maxAvail)}
+                                      className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                                        isFullChoice
+                                          ? 'bg-indigo-600 text-white shadow-2xs'
+                                          : 'text-slate-600 hover:text-indigo-700'
+                                      }`}
+                                    >
+                                      Full ({maxAvail})
+                                    </button>
+                                    {maxAvail > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (isFullChoice) {
+                                            setInlineDispatchQty(product, Math.max(1, maxAvail - 1));
+                                          }
+                                        }}
+                                        className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                                          !isFullChoice
+                                            ? 'bg-purple-600 text-white shadow-2xs'
+                                            : 'text-slate-600 hover:text-purple-700'
+                                        }`}
+                                      >
+                                        Partial
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {maxAvail > 1 && (
+                                    <div className="inline-flex items-center gap-1 ml-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setInlineDispatchQty(product, Math.max(1, currQty - 1))}
+                                        disabled={currQty <= 1}
+                                        className="w-6 h-6 rounded border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-800 font-bold text-xs disabled:opacity-40 cursor-pointer flex items-center justify-center"
+                                      >
+                                        -
+                                      </button>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={maxAvail}
+                                        value={currQty}
+                                        onChange={(e) => {
+                                          const parsed = parseInt(e.target.value, 10);
+                                          if (!isNaN(parsed)) {
+                                            setInlineDispatchQty(product, parsed);
+                                          }
+                                        }}
+                                        className="w-14 text-center py-0.5 text-xs font-bold bg-white border border-indigo-300 rounded text-indigo-950 outline-none focus:ring-2 focus:ring-indigo-500"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => setInlineDispatchQty(product, Math.min(maxAvail, currQty + 1))}
+                                        disabled={currQty >= maxAvail}
+                                        className="w-6 h-6 rounded border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-800 font-bold text-xs disabled:opacity-40 cursor-pointer flex items-center justify-center"
+                                      >
+                                        +
+                                      </button>
+                                      <span className="text-[11px] text-slate-500 font-medium">
+                                        / {maxAvail}
+                                      </span>
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                   
-                  <div className="flex items-center gap-2">
-                    {!isInstallationView && !isFullyScheduled && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!isInstallationView && (
                       <>
-                        {editingId === product.id ? (
-                          <button onClick={() => saveEdit(product.id)} className="p-2 text-emerald-600 bg-emerald-50 rounded-lg hover:bg-emerald-100">
-                            <Check className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <button onClick={() => startEdit(product)} className="p-2 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 opacity-0 group-hover:opacity-100 transition-opacity" title="Edit">
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                        )}
-                        
-                        <button 
-                          onClick={(e) => toggleRequiresInstallation(product, e)} 
-                          className={`p-2 rounded-lg transition-colors flex items-center gap-1 ${
-                            product.requiresInstallation 
-                              ? 'text-amber-600 bg-amber-50 border border-amber-200 opacity-100' 
-                              : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50 opacity-0 group-hover:opacity-100'
+                        {/* Always-visible Installation Toggle per item */}
+                        <button
+                          type="button"
+                          onClick={(e) => toggleRequiresInstallation(product, e)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                            product.requiresInstallation
+                              ? 'bg-amber-100 text-amber-900 border-amber-300 shadow-2xs'
+                              : 'bg-white text-slate-500 border-slate-200 hover:border-amber-300 hover:text-amber-700 hover:bg-amber-50/50'
                           }`}
-                          title={product.requiresInstallation ? "Requires Installation (Click to toggle)" : "Mark as Requires Installation"}
+                          title={product.requiresInstallation ? 'Installation Required (click to remove)' : 'Click if this item requires Installation'}
                         >
-                          <Wrench className="w-4 h-4" />
-                          {product.requiresInstallation && <span className="text-xs font-semibold">Install</span>}
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>{product.requiresInstallation ? 'Install: Yes' : 'Install'}</span>
                         </button>
-                        <button onClick={() => deleteProduct(product.id)} className="p-2 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 opacity-0 group-hover:opacity-100 transition-opacity" title="Delete">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+
+                        {!isFullyScheduled && (
+                          <>
+                            {editingId === product.id ? (
+                              <button onClick={() => saveEdit(product.id)} className="p-2 text-emerald-600 bg-emerald-50 rounded-lg hover:bg-emerald-100 cursor-pointer">
+                                <Check className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <button onClick={() => startEdit(product)} className="p-2 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 transition-colors cursor-pointer" title="Edit item">
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button onClick={() => deleteProduct(product.id)} className="p-2 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer" title="Delete item">
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
                       </>
                     )}
                     <div className="ml-2">
@@ -1612,102 +2258,296 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
               )}
             </div>
 
-            {/* Generated Delivery Challans History Section */}
-            {!isInstallationView && order.details?.deliveryChallans && order.details.deliveryChallans.length > 0 && (
-              <div className="p-5 border-t border-slate-200 bg-slate-50/70">
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-indigo-600" />
-                    Delivery Challans History ({order.details.deliveryChallans.length})
-                  </h4>
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    Scheduled items are excluded from future challans
-                  </span>
+            {/* Generated Delivery Challans History Section (Always visible for Dispatch orders) */}
+            {!isInstallationView && (
+              <div className="p-5 border-t border-slate-200 bg-slate-50/80">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                      <History className="w-4 h-4 text-indigo-600" />
+                      Delivery Challan History
+                    </h4>
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                      {challanHistory.length > 0
+                        ? `${challanHistory.length} Active`
+                        : firstChallanInfo
+                        ? '1 Recorded'
+                        : '0 Challans'}
+                    </span>
+                    {archivedChallans.length > 0 && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                        {archivedChallans.length} Archived
+                      </span>
+                    )}
+                  </div>
+
+                  {firstChallanInfo ? (
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full self-start sm:self-auto">
+                      <Clock className="w-3.5 h-3.5 text-emerald-600" />
+                      First Challan: {formatChallanDateTime(firstChallanInfo.date)}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 font-medium">
+                      Scheduled items are excluded from future challans
+                    </span>
+                  )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {order.details.deliveryChallans.map((ch, chIdx) => (
-                    <div key={ch.id || chIdx} className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col justify-between gap-2.5">
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-extrabold text-sm text-indigo-950 font-mono">
-                            {ch.challanNumber || `Challan #${chIdx + 1}`}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-medium">
-                            {ch.createdAt ? new Date(ch.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
-                          </span>
-                        </div>
-                        {ch.vehicleNumber && (
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            Vehicle: <strong className="text-slate-700">{ch.vehicleNumber}</strong> {ch.driverName ? `• Driver: ${ch.driverName}` : ''}
-                          </p>
-                        )}
-                        <div className="mt-2 space-y-1">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Items Dispatched:</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {ch.items?.map((it, itIdx) => (
-                              <span key={itIdx} className="inline-flex items-center gap-1 text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
-                                <span>{it.name}</span>
-                                <span className="font-bold text-indigo-700">({it.quantity} qty)</span>
+
+                {/* Active Challans */}
+                {challanHistory.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {challanHistory.map((ch, chIdx) => {
+                      const isVeryFirst = archivedChallans.length === 0 && chIdx === 0;
+                      return (
+                        <div key={ch.id || chIdx} className={`bg-white p-3.5 rounded-xl border shadow-2xs flex flex-col justify-between gap-2.5 ${isVeryFirst ? 'border-emerald-300 ring-1 ring-emerald-100' : 'border-slate-200'}`}>
+                          <div>
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${isVeryFirst ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-100'}`}>
+                                  {isVeryFirst ? '#1 • First Challan' : `Challan #${chIdx + 1}`}
+                                </span>
+                                <span className="font-extrabold text-sm text-indigo-950 font-mono">
+                                  {ch.challanNumber || `Challan #${chIdx + 1}`}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-slate-600 font-semibold flex items-center gap-1">
+                                <Calendar className="w-3 h-3 text-slate-400" />
+                                {ch.createdAt ? formatChallanDateTime(ch.createdAt) : 'Date N/A'}
                               </span>
-                            ))}
+                            </div>
+                            {(ch.vehicleNumber || ch.driverName || ch.reasonForTransport) && (
+                              <p className="text-[11px] text-slate-500 mt-1.5">
+                                {ch.vehicleNumber ? <>Vehicle: <strong className="text-slate-700">{ch.vehicleNumber}</strong></> : null}
+                                {ch.driverName ? <>{ch.vehicleNumber ? ' • ' : ''}Driver: <strong className="text-slate-700">{ch.driverName}</strong></> : null}
+                                {ch.reasonForTransport ? <> • {ch.reasonForTransport}</> : null}
+                              </p>
+                            )}
+                            <div className="mt-2 space-y-1">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Items Dispatched:</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {ch.items?.map((it, itIdx) => (
+                                  <span key={itIdx} className="inline-flex items-center gap-1 text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
+                                    <span>{it.name}</span>
+                                    <span className="font-bold text-indigo-700">({it.quantity} qty)</span>
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="pt-2 border-t border-slate-100 flex justify-end">
+                            <button
+                              onClick={async () => {
+                                const replayOrder = {
+                                  ...order,
+                                  challanNumber: ch.challanNumber,
+                                  vehicleNumber: ch.vehicleNumber || order.vehicleNumber,
+                                  driverName: ch.driverName || order.driverName,
+                                  driverMobile: ch.driverMobile || order.driverMobile,
+                                  logisticCharges: ch.logisticCharges || order.details?.logisticCharges,
+                                  reasonForTransport: ch.reasonForTransport || order.details?.reasonForTransport,
+                                  challanItems: ch.items
+                                };
+                                await generateDispatchPDF(replayOrder, false, 'Challan');
+                              }}
+                              className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-lg border border-indigo-200 transition-colors cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download {ch.challanNumber || 'Challan'}
+                            </button>
                           </div>
                         </div>
+                      );
+                    })}
+                  </div>
+                ) : firstChallanInfo ? (
+                  /* Legacy Dispatched Order Entry (when order was dispatched before challan history tracking) */
+                  <div className="bg-white p-4 rounded-xl border border-emerald-200 shadow-2xs flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          #1 • First Challan
+                        </span>
+                        <span className="font-extrabold text-sm text-indigo-950 font-mono">
+                          CHL-{order.id || order.docId}
+                        </span>
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                          {firstChallanInfo.source}
+                        </span>
                       </div>
-                      <div className="pt-2 border-t border-slate-100 flex justify-end">
-                        <button
-                          onClick={async () => {
-                            const replayOrder = {
-                              ...order,
-                              challanNumber: ch.challanNumber,
-                              vehicleNumber: ch.vehicleNumber || order.vehicleNumber,
-                              driverName: ch.driverName || order.driverName,
-                              driverMobile: ch.driverMobile || order.driverMobile,
-                              logisticCharges: ch.logisticCharges || order.details?.logisticCharges,
-                              reasonForTransport: ch.reasonForTransport || order.details?.reasonForTransport,
-                              challanItems: ch.items
-                            };
-                            await generateDispatchPDF(replayOrder, false, 'Challan');
-                          }}
-                          className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-lg border border-indigo-200 transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          Download {ch.challanNumber || 'Challan'}
-                        </button>
-                      </div>
+                      <span className="text-xs text-slate-700 font-bold flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                        {formatChallanDateTime(firstChallanInfo.date)}
+                      </span>
                     </div>
-                  ))}
-                </div>
+                    {(vehicleNumber || driverName) && (
+                      <p className="text-[11px] text-slate-500">
+                        {vehicleNumber ? <>Vehicle: <strong className="text-slate-700 uppercase">{vehicleNumber}</strong></> : null}
+                        {driverName ? <>{vehicleNumber ? ' • ' : ''}Driver: <strong className="text-slate-700">{driverName}</strong></> : null}
+                        {driverMobile ? <> ({driverMobile})</> : null}
+                      </p>
+                    )}
+                    {products.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {products.map((p, idx) => (
+                          <span key={p.id || idx} className="inline-flex items-center gap-1 text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
+                            <span>{p.name}</span>
+                            <span className="font-bold text-indigo-700">({p.quantity} qty)</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-400 italic">
+                      Order status: {order.status}. Any new challan generated from now on will also be logged in this history automatically.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-white/80 border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-500">
+                    No delivery challans generated yet. Generating your first challan will automatically record the <strong>First Challan Date</strong> and full challan history here.
+                  </div>
+                )}
+
+                {/* Archived Challans (Preserved across Reset to Pending Dispatch) */}
+                {archivedChallans.length > 0 && (
+                  <div className="mt-4 pt-3.5 border-t border-slate-200">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2.5 flex items-center gap-1.5">
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                      Previous Challans (Archived Before Reset)
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {archivedChallans.map((ch, chIdx) => {
+                        const isOriginalFirst = chIdx === 0;
+                        return (
+                          <div key={`arch-${ch.id || chIdx}`} className="bg-slate-100/80 p-3 rounded-xl border border-slate-200/90 flex flex-col justify-between gap-2">
+                            <div>
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${isOriginalFirst ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-slate-200 text-slate-600'}`}>
+                                    {isOriginalFirst ? '#1 • First Challan' : `Prior #${chIdx + 1}`}
+                                  </span>
+                                  <span className="font-bold text-xs text-slate-700 font-mono">
+                                    {ch.challanNumber || `Challan #${chIdx + 1}`}
+                                  </span>
+                                </div>
+                                <span className="text-[10px] text-slate-500 font-semibold">
+                                  {ch.createdAt ? formatChallanDateTime(ch.createdAt) : ''}
+                                </span>
+                              </div>
+                              {(ch.vehicleNumber || ch.driverName) && (
+                                <p className="text-[11px] text-slate-500 mt-1">
+                                  {ch.vehicleNumber ? `Vehicle: ${ch.vehicleNumber}` : ''}{ch.driverName ? `${ch.vehicleNumber ? ' • ' : ''}Driver: ${ch.driverName}` : ''}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap gap-1 mt-1.5">
+                                {ch.items?.map((it, itIdx) => (
+                                  <span key={itIdx} className="inline-flex items-center gap-1 text-[10px] bg-white text-slate-600 px-1.5 py-0.5 rounded border border-slate-200">
+                                    <span>{it.name}</span>
+                                    <span className="font-bold text-slate-700">({it.quantity})</span>
+                                  </span>
+                                ))}
+                              </div>
+                              {ch.resetAt && (
+                                <p className="text-[10px] text-slate-400 mt-1">
+                                  Reset on: {formatChallanDateTime(ch.resetAt)}
+                                </p>
+                              )}
+                            </div>
+                            <div className="pt-1.5 border-t border-slate-200/80 flex justify-end">
+                              <button
+                                onClick={async () => {
+                                  const replayOrder = {
+                                    ...order,
+                                    challanNumber: ch.challanNumber,
+                                    vehicleNumber: ch.vehicleNumber || order.vehicleNumber,
+                                    driverName: ch.driverName || order.driverName,
+                                    driverMobile: ch.driverMobile || order.driverMobile,
+                                    logisticCharges: ch.logisticCharges || order.details?.logisticCharges,
+                                    reasonForTransport: ch.reasonForTransport || order.details?.reasonForTransport,
+                                    challanItems: ch.items
+                                  };
+                                  await generateDispatchPDF(replayOrder, false, 'Challan');
+                                }}
+                                className="flex items-center gap-1 text-[11px] font-semibold text-slate-700 hover:text-indigo-700 bg-white hover:bg-indigo-50 px-2.5 py-1 rounded-md border border-slate-300 transition-colors cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                Download PDF
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Installation Details Section */}
-            {(order.status.includes('Installation') || products.some(p => p.requiresInstallation)) && (
-              <div className="p-6 border-t border-slate-100 bg-amber-50/30">
-                <h3 className="text-sm font-bold text-slate-800 mb-4 flex items-center gap-2">
-                  <Wrench className="w-4 h-4 text-amber-600" />
-                  Installation Assignment
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Lead Installer</label>
-                    <select 
-                      value={installerName}
-                      onChange={(e) => {
-                        setInstallerName(e.target.value);
-                        saveOrder({ ...order, details: { ...order.details, installerName: e.target.value, installationHelpers, installationDate } });
-                      }}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none text-sm font-medium"
-                    >
-                      <option value="">Select Installer...</option>
-                      {installers.map((installer) => (
-                        <option key={installer.id} value={installer.name}>
-                          {installer.name}
-                        </option>
-                      ))}
-                    </select>
+            {/* Installation Details Section (Installation Tab only) */}
+            {isInstallationView && (order.status.includes('Installation') || products.some(p => p.requiresInstallation)) && (
+              <div className="p-6 border-t border-slate-100 bg-amber-50/40 space-y-4">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    <Wrench className="w-4 h-4 text-amber-600" />
+                    Select Installation Employee
+                  </h3>
+                  {installerName && (
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                      Selected: {installerName}
+                    </span>
+                  )}
+                </div>
+
+                {/* Clickable Employee Cards */}
+                {installers.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {installers.map((installer) => {
+                      const isSelected = installerName === installer.name;
+                      return (
+                        <button
+                          key={installer.id || installer.name}
+                          type="button"
+                          onClick={() => {
+                            setInstallerName(installer.name);
+                            saveOrder({
+                              ...order,
+                              details: {
+                                ...order.details,
+                                installerName: installer.name,
+                                installationHelpers,
+                                installationDate: installationDate || new Date().toISOString().slice(0, 10),
+                              },
+                            });
+                          }}
+                          className={`p-3 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer ${
+                            isSelected
+                              ? 'bg-indigo-50 border-indigo-600 ring-2 ring-indigo-200 shadow-xs'
+                              : 'bg-white border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
+                                isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {installer.name.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-sm text-slate-900 truncate">{installer.name}</p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {installer.mobileNumber || installer.designation || 'Installer'}
+                              </p>
+                            </div>
+                          </div>
+                          {isSelected && <CheckCircle2 className="w-5 h-5 text-indigo-600 shrink-0" />}
+                        </button>
+                      );
+                    })}
                   </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Helpers (Comma separated)</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Helpers (Optional, comma separated)</label>
                     <input 
                       type="text" 
                       value={installationHelpers}
@@ -1720,7 +2560,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Installation Date</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Installation Date (Optional — defaults to today)</label>
                     <input 
                       type="date" 
                       value={installationDate}
@@ -1735,12 +2575,93 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
               </div>
             )}
             
-            <div className="p-6 bg-slate-50 border-t border-slate-100 flex flex-wrap justify-end gap-3">
-              {(order.status === 'Scheduled Dispatched' || order.status === 'Dispatched' || order.status === 'Out for Delivery' || order.status === 'Delivered' || order.status === 'Installation Pending' || order.status === 'Installation In Progress' || order.status === 'Installation Complete') ? (
+            {/* History Stage Banner if Partial items remain or Installation linked */}
+            {!isInstallationView && isHistoryStage && (
+              <div className="px-6 py-3 border-t border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-900">
+                <div className="flex items-center gap-2 font-semibold flex-wrap">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Dispatched &amp; recorded in History</span>
+                  {products.some(p => p.requiresInstallation) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px]">
+                      <Wrench className="w-3 h-3" /> Linked to Installation Tab
+                    </span>
+                  )}
+                </div>
+                {products.some(p => getRemainingQty(p) > 0) && (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={handleScheduleRemainingItems}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-colors cursor-pointer self-start sm:self-auto disabled:opacity-50"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    Schedule Remaining Items (Partial Dispatch)
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="p-6 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              {!isInstallationView && isPendingStage ? (
                 <>
+                  {(() => {
+                    const selectedItems = products.filter(p => p.isDispatched);
+                    const selectedUnits = selectedItems.reduce((sum, p) => {
+                      const rem = getRemainingQty(p);
+                      const maxAvail = rem > 0 ? rem : Math.max(1, p.quantity || 1);
+                      const chosen = Number(p.dispatchedQuantity) > 0 ? Number(p.dispatchedQuantity) : maxAvail;
+                      return sum + Math.min(maxAvail, chosen);
+                    }, 0);
+                    const totalRemUnits = products.reduce((sum, p) => sum + (getRemainingQty(p) || p.quantity || 1), 0);
+                    const installCount = products.filter(p => p.requiresInstallation).length;
+                    const isPartialPick = selectedUnits > 0 && selectedUnits < totalRemUnits;
+
+                    return (
+                      <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-800">
+                          Selected: {selectedItems.length}/{products.length} items ({selectedUnits} units)
+                        </span>
+                        {selectedItems.length > 0 && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold text-[11px] border ${
+                              isPartialPick
+                                ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {isPartialPick ? 'Partial Quantity' : 'Full Quantity'}
+                          </span>
+                        )}
+                        {installCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px]">
+                            <Wrench className="w-3 h-3" /> {installCount} Install
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+                  <div className="flex items-center gap-3 ml-auto">
+                    <button
+                      onClick={onBack}
+                      className="px-5 py-2.5 text-sm font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleSave}
+                      disabled={isSaving}
+                      className="flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-sm cursor-pointer"
+                    >
+                      <Truck className="w-4 h-4" />
+                      {isSaving ? 'Scheduling...' : 'Schedule Order'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-wrap justify-end gap-3 w-full">
                   <button 
                     onClick={onBack}
-                    className="px-5 py-2.5 text-sm font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+                    className="px-5 py-2.5 text-sm font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
                   >
                     Back
                   </button>
@@ -1749,44 +2670,68 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                     <button 
                       onClick={() => setShowQcUpload(true)}
                       disabled={isSaving}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+                      className="flex items-center px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
                     >
-                      <Check className="w-4 h-4 mr-2" />
-                      {isSaving ? 'Processing...' : 'Upload QC & Send to Installation'}
+                      <Wrench className="w-4 h-4 mr-2" />
+                      {isSaving ? 'Processing...' : 'Send to Installation'}
                     </button>
                   )}
                   {isInstallationView && !['Installation In Progress', 'Installation Complete', 'Completed'].includes(order.status) && (
                     <button 
                       onClick={async () => {
-                        if (!installationDate) {
-                          setAlertMessage('Please select an installation date first.');
+                        if (!installerName) {
+                          setAlertMessage('Please select an installation employee first.');
                           return;
                         }
+                        const effectiveDate = installationDate || new Date().toISOString().slice(0, 10);
                         setIsSaving(true);
                         try {
-                          await saveOrder({ ...order, status: 'Installation In Progress', details: { ...order.details, installerName, installationHelpers, installationDate } });
-                          setAlertMessage('Installation Scheduled Successfully!');
-                          onBack();
+                          await saveOrder({
+                            ...order,
+                            status: 'Installation In Progress',
+                            details: {
+                              ...order.details,
+                              installerName,
+                              installationHelpers,
+                              installationDate: effectiveDate,
+                            },
+                          });
+                          if (onStageChanged) {
+                            onStageChanged(
+                              'scheduled',
+                              `Order #${order.id} assigned to ${installerName} and moved to In Progress!`
+                            );
+                          } else {
+                            setAlertMessage(`Order assigned to ${installerName} and moved to In Progress!`);
+                            onBack();
+                          }
                         } catch (err) {
-                          setAlertMessage('Failed to schedule installation.');
+                          setAlertMessage('Failed to assign installation employee.');
                         }
                         setIsSaving(false);
                       }}
-                      disabled={isSaving}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors"
+                      disabled={isSaving || !installerName}
+                      className={`flex items-center px-5 py-2.5 text-sm font-bold rounded-lg transition-colors cursor-pointer ${
+                        installerName
+                          ? 'text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm'
+                          : 'text-slate-500 bg-slate-200 cursor-not-allowed'
+                      }`}
                     >
                       <Check className="w-4 h-4 mr-2" />
-                      {isSaving ? 'Scheduling...' : 'Scheduled Dispatch'}
+                      {isSaving
+                        ? 'Assigning...'
+                        : installerName
+                        ? `Move to ${installerName} (In Progress)`
+                        : 'Select Employee First'}
                     </button>
                   )}
                   {isInstallationView && order.status === 'Installation In Progress' && (
                     <button 
                       onClick={() => {
                         const text = `Installation Details for Order ${order.id || order.docId}\nCustomer: ${order.customer}\nInstaller: ${order.details?.installerName || 'Not assigned'}\nHelpers: ${order.details?.installationHelpers || 'None'}\nDate: ${order.details?.installationDate || 'Not scheduled'}`;
-                        const custPhone = order.details?.mobileNumber || '';
                         window.open(`https://web.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
                       }}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
+                      className="flex items-center px-4 py-2 text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
                     >
                       <Send className="w-4 h-4 mr-2" />
                       Send to Installer
@@ -1797,8 +2742,8 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                       onClick={async () => {
                         setIsSaving(true);
                         try {
-                          const installers = await getInstallers();
-                          const installerDetails = installers.find(i => i.name === (installerName || order.details?.installerName)) || null;
+                          const installersList = await getInstallers();
+                          const installerDetails = installersList.find(i => i.name === (installerName || order.details?.installerName)) || null;
                           const currentOrderWithProducts = {
                             ...order,
                             details: {
@@ -1818,47 +2763,53 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                         setIsSaving(false);
                       }}
                       disabled={isSaving}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors disabled:opacity-50"
+                      className="flex items-center px-4 py-2 text-sm font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       <ClipboardList className="w-4 h-4 mr-2" />
                       Customer Satisfaction Form
                     </button>
                   )}
-                  {(!isInstallationView || order.status === 'Installation In Progress') && (order.status === 'Installation Pending' || order.status === 'Installation In Progress') && (
+                  {isInstallationView && order.status === 'Installation In Progress' && (
                     <button 
                       onClick={async () => {
                         setIsSaving(true);
                         try {
-                          await saveOrder({ ...order, status: 'Installation Complete' });
-                          setAlertMessage('Order marked as Installation Complete!');
-                          onBack();
+                          await saveOrder({
+                            ...order,
+                            status: 'Installation Complete',
+                            details: {
+                              ...order.details,
+                              installerName: installerName || order.details?.installerName,
+                              installationHelpers: installationHelpers || order.details?.installationHelpers,
+                              installationDate: installationDate || order.details?.installationDate || new Date().toISOString().slice(0, 10),
+                            },
+                          });
+                          if (onStageChanged) {
+                            onStageChanged(
+                              'history',
+                              `Order #${order.id} installation confirmed & submitted to History!`
+                            );
+                          } else {
+                            setAlertMessage('Order installation confirmed & submitted to History!');
+                            onBack();
+                          }
                         } catch (err) {
-                          setAlertMessage('Failed to update status.');
+                          setAlertMessage('Failed to confirm installation.');
                         }
                         setIsSaving(false);
                       }}
                       disabled={isSaving}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors"
+                      className="flex items-center px-5 py-2.5 text-sm font-extrabold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors shadow-md ring-2 ring-emerald-300 cursor-pointer"
                     >
-                      <Check className="w-4 h-4 mr-2" />
-                      {isSaving ? 'Saving...' : 'Complete Installation'}
+                      <CheckCircle2 className="w-4 h-4 mr-2" />
+                      {isSaving ? 'Confirming...' : 'Confirm Installation Done'}
                     </button>
                   )}
-                  
-                  {!isInstallationView && order.status !== 'Dispatched' && !order.status.includes('Installation') && (
-                    <button 
-                      onClick={handleConfirmDispatchedClick}
-                      disabled={isSaving}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors"
-                    >
-                      <Check className="w-4 h-4 mr-2" />
-                      {isSaving ? 'Confirming...' : 'Confirm Dispatched'}
-                    </button>
-                  )}
+
                   {!isInstallationView && (
                     <button 
                       onClick={handleEmployeeReminder}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors"
+                      className="flex items-center px-4 py-2 text-sm font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors cursor-pointer"
                     >
                       Payment Reminder (Employee)
                     </button>
@@ -1871,7 +2822,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                       if (custPhone) {
                         setTimeout(() => {
                           
-                      const parseVal = (str) => {
+                      const parseVal = (str: any) => {
       if (!str) return 0;
       const strVal = str.toString();
       const matchOrder = (order.amount || "").toString().match(/\d[\d,]*(\.\d+)?/);
@@ -1891,7 +2842,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
     const orderAmt = matchOrder ? parseFloat(matchOrder[0].replace(/,/g, "")) : 0;
     const grandTotal = paymentRecord ? (parseVal(paymentRecord.grandTotal) || orderAmt) : orderAmt;
 
-    const parsePhaseVal = (str) => {
+    const parsePhaseVal = (str: any) => {
       if (!str) return 0;
       const strVal = str.toString();
       const pctMatch = strVal.match(/(\d[\d,]*(\.\d+)?)\s*%/);
@@ -1913,77 +2864,57 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                         }, 1000);
                       }
                     }}
-                    className="flex items-center px-4 py-2 text-sm font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors"
+                    className="flex items-center px-4 py-2 text-sm font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
                   >
                     <FileText className="w-4 h-4 mr-2" />
                     Payment Reminder (PDF)
                   </button>
                   )}
-                  {!isInstallationView && (
-                    <button 
-                      onClick={() => {
-                        const enhancedOrder = { ...order, details: { ...order.details, products, bankDetails, logisticCharges, firstDispatchAmount, secondDispatchAmount, placeOfSupply, reasonForTransport } };
-                        generateDispatchPDF(enhancedOrder, false, 'Packing List');
-                      }}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-fuchsia-700 bg-fuchsia-50 border border-fuchsia-200 rounded-lg hover:bg-fuchsia-100 transition-colors"
-                    >
-                      <FileText className="w-4 h-4 mr-2" />
-                      Packing List
-                    </button>
-                  )}
-                  {!isInstallationView && (
-                    <button 
-                      onClick={() => setShowDispatchForm(true)}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
-                    >
-                      <Truck className="w-4 h-4 mr-2 text-slate-500" />
-                      Edit Driver Details
-                    </button>
-                  )}
-                  {!isInstallationView && (
-                    <button 
-                      onClick={handleDriverDetails}
-                      className="flex items-center px-4 py-2 text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors"
-                    >
-                      Send to Driver
-                    </button>
-                  )}
-                  {!isInstallationView && (
+                  {!isInstallationView && isScheduledStage && !hasChallanForCurrentBatch && (
                     <button 
                       onClick={handleChallanClick}
-                      className={`flex items-center px-4 py-2 text-sm font-semibold rounded-lg transition-colors ${
+                      className={`flex items-center px-4 py-2 text-sm font-bold rounded-lg transition-colors cursor-pointer ${
                         order.details?.challanApprovalStatus === 'Approved'
                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
                           : order.details?.challanApprovalStatus === 'Pending'
                           ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                          : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                          : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
                       }`}
                     >
-                      <FileText className="w-4 h-4 mr-2" />
+                      <Download className="w-4 h-4 mr-2" />
                       {order.details?.challanApprovalStatus === 'Approved'
-                        ? 'Generate Challan (Approved)'
+                        ? 'Download Challan (Approved)'
                         : order.details?.challanApprovalStatus === 'Pending'
                         ? (isSuperAdmin ? 'Review Challan' : 'Challan (Pending Approval)')
-                        : 'Challan'}
+                        : 'Download Challan'}
                     </button>
                   )}
-                </>
-              ) : (
-                <>
-                  <button 
-                    onClick={onBack}
-                    className="px-5 py-2.5 text-sm font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <button 
-                    onClick={handleSave}
-                    disabled={isSaving}
-                    className="flex items-center px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors"
-                  >
-                    {isSaving ? 'Saving...' : 'Scheduled Dispatched'}
-                  </button>
-                </>
+
+                  {/* Confirm Dispatch Button — Unlocks right after Challan is downloaded in Scheduled stage */}
+                  {!isInstallationView && isScheduledStage && (
+                    <button
+                      onClick={handleConfirmDispatchedClick}
+                      disabled={isSaving || !hasChallanForCurrentBatch}
+                      title={
+                        hasChallanForCurrentBatch
+                          ? 'Confirm Dispatch and move to History (and Installation if required)'
+                          : 'Please download the Challan first to enable Confirm Dispatch'
+                      }
+                      className={`flex items-center px-5 py-2.5 text-sm font-extrabold rounded-lg transition-all ${
+                        hasChallanForCurrentBatch
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md ring-2 ring-emerald-300 cursor-pointer'
+                          : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 mr-2" />
+                      {isSaving
+                        ? 'Confirming...'
+                        : hasChallanForCurrentBatch
+                        ? 'Confirm Dispatch'
+                        : 'Confirm Dispatch (Download Challan first)'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -2830,31 +3761,47 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
               </div>
 
               <div className="p-6 space-y-4">
-                <p className="text-sm text-slate-600">Please upload the OC (Order Confirmation / Challan) document (Optional) before marking as Dispatched.</p>
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-xs text-emerald-950 space-y-1.5">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    Order #{order.id} will move to:
+                  </p>
+                  <ul className="list-disc pl-6 space-y-0.5 font-medium">
+                    <li><strong>Dispatch History</strong> section</li>
+                    {products.some(p => p.requiresInstallation) && (
+                      <li className="text-amber-900 font-bold">
+                        <strong>Installation Tab</strong> (Pending Installation — {products.filter(p => p.requiresInstallation).length} item(s) marked for installation)
+                      </li>
+                    )}
+                  </ul>
+                </div>
+
+                <p className="text-xs text-slate-600">Upload signed OC / Challan copy below (optional), or click <strong>Confirm Dispatch</strong> directly.</p>
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-2">OC Document</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">OC / Signed Challan Document (Optional)</label>
                   <input
                     type="file"
                     accept="image/*,.pdf"
                     onChange={(e) => setOcDocument(e.target.files?.[0] || null)}
-                    className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
               </div>
 
-              <div className="p-6 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
+              <div className="p-5 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
                 <button
                   onClick={() => setShowOCUpload(false)}
-                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-lg transition-colors"
+                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={markAsDispatched}
                   disabled={isSaving}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors disabled:opacity-50 flex items-center gap-2"
+                  className="px-5 py-2 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50 flex items-center gap-2 cursor-pointer"
                 >
-                  {isSaving ? 'Saving...' : 'Confirm Dispatched'}
+                  <CheckCircle2 className="w-4 h-4" />
+                  {isSaving ? 'Confirming...' : 'Confirm Dispatch'}
                 </button>
               </div>
             </motion.div>
@@ -2951,6 +3898,16 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                     setIsResettingDispatch(true);
                     try {
                       await resetOrderToPendingDispatch(order);
+                      const nowIso = new Date().toISOString();
+                      if (challanHistory.length > 0) {
+                        const newlyArchived = challanHistory.map(ch => ({ ...ch, resetAt: ch.resetAt || nowIso }));
+                        const combinedArchived = [...archivedChallans, ...newlyArchived];
+                        setArchivedChallans(combinedArchived);
+                        if (!firstChallanDateOverride && combinedArchived[0]?.createdAt) {
+                          setFirstChallanDateOverride(combinedArchived[0].createdAt);
+                        }
+                        setChallanHistory([]);
+                      }
                       setProducts(prev => prev.map(p => ({
                         ...p,
                         scheduledQuantity: 0,
@@ -2958,8 +3915,9 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                         isDispatched: false
                       })));
                       setScheduledReason('');
+                      setChallanDownloadedForBatch(false);
                       setShowResetDispatchConfirm(false);
-                      setAlertMessage('Order reset to Pending Dispatch successfully.');
+                      setAlertMessage('Order reset to Pending Dispatch successfully. Past challan history & First Challan Date are preserved.');
                     } catch (err: any) {
                       console.error('Reset failed:', err);
                       setShowResetDispatchConfirm(false);

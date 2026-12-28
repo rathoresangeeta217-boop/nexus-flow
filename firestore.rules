@@ -260,6 +260,14 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // 8b. Daily Income & Expenses Ledger (Business & House)
+    // -------------------------------------------------------------------------
+    match /expenses/{expenseId} {
+      allow read, create, update: if isAdmin() || isSales();
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
     // 9. Default Deny Everything Else
     // -------------------------------------------------------------------------
     match /{document=**} {

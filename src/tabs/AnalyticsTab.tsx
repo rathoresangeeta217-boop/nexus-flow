@@ -28,14 +28,24 @@ import {
   PieChart,
   RotateCcw,
   Clock,
-  ArrowRight
+  ArrowRight,
+  Truck
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { StatCard } from '../components/StatCard';
 import { subscribeToOrders, Order } from '../lib/orders';
-import { subscribeToPayments, PaymentRecord, PaymentPhase, calculatePhaseGstAdjustment } from '../lib/payments';
+import {
+  subscribeToPayments,
+  PaymentRecord,
+  PaymentPhase,
+  calculatePhaseGstAdjustment,
+  isPaymentMatchingOrder,
+  isPhaseReceived,
+  calculateOrderTotalAmount,
+  mergePaymentRecords,
+} from '../lib/payments';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -158,13 +168,524 @@ interface ParsedMetricOrder {
   id: string;
   orderNumber: string;
   customer: string;
+  employee: string;
+  employeeKey: string;
   date: Date;
   year: number;
   month: number;
   quarter: number;
   revenue: number;
+  receivedAmount: number;
+  remainingAmount: number;
+  receivedBanks: string;
+  receivedByBankMap: Record<string, number>;
+  paymentStatus: 'Paid' | 'Partial' | 'Pending';
   units: number;
+  chairAmount: number;
+  otherFurnitureAmount: number;
+  chairUnits: number;
+  otherFurnitureUnits: number;
+  chairItems: { name: string; quantity: number; amount: number }[];
+  otherFurnitureItems: { name: string; quantity: number; amount: number }[];
+  orderStatus: string;
+  isDispatched: boolean;
+  dispatchState: 'Full Dispatched' | 'Partial Dispatched' | 'Scheduled' | 'Pending';
+  dispatchDate: Date | null;
+  dispatchedUnits: number;
+  pendingUnits: number;
+  dispatchedAmount: number;
+  pendingDispatchAmount: number;
+  dispatchedChairUnits: number;
+  dispatchedChairAmount: number;
+  dispatchedOtherUnits: number;
+  dispatchedOtherAmount: number;
+  dispatchedChairItems: { name: string; quantity: number; amount: number }[];
+  dispatchedOtherItems: { name: string; quantity: number; amount: number }[];
+  challanNumbers: string;
+  vehicleNumber: string;
+  driverName: string;
+  dispatchAddress: string;
 }
+
+const DISPATCHED_STATUS_SET = new Set([
+  'Dispatched',
+  'Installation Pending',
+  'Installation In Progress',
+  'Installation Complete',
+  'Installation Scheduled',
+  'Delivered',
+  'Completed',
+]);
+
+const SCHEDULED_DISPATCH_STATUS_SET = new Set([
+  'Scheduled Dispatched',
+  'Shipped',
+  'Out for Delivery',
+]);
+
+const parseLooseDate = (raw: any): Date | null => {
+  if (!raw) return null;
+  if (raw instanceof Date && !isNaN(raw.getTime())) return raw;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const secs = typeof raw?.seconds === 'number' ? raw.seconds : typeof raw?._seconds === 'number' ? raw._seconds : null;
+  if (secs !== null) {
+    const d = new Date(secs * 1000);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const direct = new Date(trimmed);
+    if (!isNaN(direct.getTime())) return direct;
+    const parts = trimmed.split(/[-/]/);
+    if (parts.length === 3 && parts[2]?.length === 4) {
+      const d2 = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
+      if (!isNaN(d2.getTime())) return d2;
+    }
+  }
+  return null;
+};
+
+const isChairLineItem = (item: any): boolean => {
+  const name = String(item?.name || '').trim();
+  const cat = String(item?.details?.category || item?.category || '').trim();
+  const desc = String(item?.description || '').trim();
+
+  if (/\bchairs?\b/i.test(name) || /\b(bar\s*stools?|stools?)\b/i.test(name)) {
+    return true;
+  }
+  if (/chair|seating/i.test(cat)) {
+    return true;
+  }
+  const isClearlyOtherFurniture = /\b(table|desk|work\s*station|workstation|almirah|almirha|cabinet|wardrobe|bed|sofa|pedestal|pedestral|rack|counter|reception|conference|door|mirror|shelf|shelves|locker|storage|planter)\b/i.test(name);
+  if (!isClearlyOtherFurniture && /\b(chair|revolving|high\s*back|mid\s*back|medium\s*back|low\s*back|castors|5-star\s*base|mesh\s*back|ergonomic)\b/i.test(`${name} ${desc}`)) {
+    return true;
+  }
+  return false;
+};
+
+const computeOrderDispatchInfo = (
+  order: Order,
+  effectiveRevenue: number,
+  totalUnits: number,
+  orderDate: Date,
+  catSplit: {
+    chairAmount: number;
+    otherFurnitureAmount: number;
+    chairUnits: number;
+    otherFurnitureUnits: number;
+    chairItems: { name: string; quantity: number; amount: number }[];
+    otherFurnitureItems: { name: string; quantity: number; amount: number }[];
+  }
+) => {
+  const status = String(order.status || '').trim();
+  const det: any = order.details || {};
+  const products: any[] = Array.isArray(det.products) ? det.products : [];
+  const challans: any[] = Array.isArray(det.deliveryChallans) ? det.deliveryChallans : [];
+
+  let itemDispatchedUnits = 0;
+  let itemTotalUnits = 0;
+  let rawDispatchedAmt = 0;
+  let rawTotalAmt = 0;
+
+  let partialChairUnits = 0;
+  let partialOtherUnits = 0;
+  let rawPartialChairAmt = 0;
+  let rawPartialOtherAmt = 0;
+  const rawPartialChairItems: { name: string; quantity: number; rawAmt: number }[] = [];
+  const rawPartialOtherItems: { name: string; quantity: number; rawAmt: number }[] = [];
+
+  products.forEach((p) => {
+    const qty = Math.max(1, Number(p?.quantity) || 1);
+    const lineAmt = parseNumericAmount(p?.amount);
+    const rateAmt = parseNumericAmount(p?.rate);
+    const itemAmt = lineAmt > 0 ? lineAmt : rateAmt * qty;
+    const rawDq = Number(p?.dispatchedQuantity) || 0;
+    const dq = p?.isDispatched ? Math.max(qty, rawDq) : Math.min(qty, Math.max(0, rawDq));
+    const cappedDq = Math.min(qty, dq);
+    const itemName = String(p?.name || 'Item').trim() || 'Item';
+
+    itemTotalUnits += qty;
+    itemDispatchedUnits += cappedDq;
+    rawTotalAmt += itemAmt;
+    if (qty > 0 && cappedDq > 0) {
+      const dAmt = (cappedDq / qty) * itemAmt;
+      rawDispatchedAmt += dAmt;
+      if (isChairLineItem(p)) {
+        partialChairUnits += cappedDq;
+        rawPartialChairAmt += dAmt;
+        rawPartialChairItems.push({ name: itemName, quantity: cappedDq, rawAmt: dAmt });
+      } else {
+        partialOtherUnits += cappedDq;
+        rawPartialOtherAmt += dAmt;
+        rawPartialOtherItems.push({ name: itemName, quantity: cappedDq, rawAmt: dAmt });
+      }
+    }
+  });
+
+  const denomUnits = itemTotalUnits > 0 ? itemTotalUnits : Math.max(1, totalUnits);
+  const statusIsDispatched = DISPATCHED_STATUS_SET.has(status);
+  const statusIsScheduled = SCHEDULED_DISPATCH_STATUS_SET.has(status);
+
+  let dispatchedUnits = 0;
+  let dispatchedAmount = 0;
+  let dispatchState: 'Full Dispatched' | 'Partial Dispatched' | 'Scheduled' | 'Pending' = 'Pending';
+
+  if (statusIsDispatched && itemDispatchedUnits === 0) {
+    // Order marked Dispatched directly via status without per-item ticks
+    dispatchedUnits = denomUnits;
+    dispatchedAmount = effectiveRevenue;
+    dispatchState = 'Full Dispatched';
+  } else if (itemDispatchedUnits >= denomUnits && (statusIsDispatched || itemDispatchedUnits > 0)) {
+    dispatchedUnits = denomUnits;
+    dispatchedAmount = effectiveRevenue;
+    dispatchState = 'Full Dispatched';
+  } else if (itemDispatchedUnits > 0) {
+    dispatchedUnits = itemDispatchedUnits;
+    if (rawTotalAmt > 0 && effectiveRevenue > 0) {
+      dispatchedAmount = (rawDispatchedAmt / rawTotalAmt) * effectiveRevenue;
+    } else {
+      dispatchedAmount = (dispatchedUnits / denomUnits) * effectiveRevenue;
+    }
+    dispatchState = 'Partial Dispatched';
+  } else if (statusIsDispatched) {
+    dispatchedUnits = denomUnits;
+    dispatchedAmount = effectiveRevenue;
+    dispatchState = 'Full Dispatched';
+  } else if (statusIsScheduled) {
+    dispatchState = 'Scheduled';
+  }
+
+  const isDispatched = dispatchState === 'Full Dispatched' || dispatchState === 'Partial Dispatched';
+  const pendingUnits = Math.max(0, denomUnits - dispatchedUnits);
+  const pendingDispatchAmount = Math.max(0, effectiveRevenue - dispatchedAmount);
+
+  // Split Dispatched Units, Amount & Line Items cleanly into Chairs vs Other Furniture
+  let dispatchedChairUnits = 0;
+  let dispatchedChairAmount = 0;
+  let dispatchedOtherUnits = 0;
+  let dispatchedOtherAmount = 0;
+  let dispatchedChairItems: { name: string; quantity: number; amount: number }[] = [];
+  let dispatchedOtherItems: { name: string; quantity: number; amount: number }[] = [];
+
+  if (dispatchState === 'Full Dispatched') {
+    dispatchedChairUnits = catSplit.chairUnits;
+    dispatchedChairAmount = catSplit.chairAmount;
+    dispatchedOtherUnits = catSplit.otherFurnitureUnits;
+    dispatchedOtherAmount = catSplit.otherFurnitureAmount;
+    dispatchedChairItems = catSplit.chairItems;
+    dispatchedOtherItems = catSplit.otherFurnitureItems;
+  } else if (dispatchState === 'Partial Dispatched') {
+    dispatchedChairUnits = partialChairUnits;
+    dispatchedOtherUnits = partialOtherUnits;
+    const rawPartialTotal = rawPartialChairAmt + rawPartialOtherAmt;
+    if (rawPartialTotal > 0 && dispatchedAmount > 0) {
+      const scale = dispatchedAmount / rawPartialTotal;
+      dispatchedChairAmount = rawPartialChairAmt * scale;
+      dispatchedOtherAmount = Math.max(0, dispatchedAmount - dispatchedChairAmount);
+      dispatchedChairItems = rawPartialChairItems.map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        amount: i.rawAmt * scale,
+      }));
+      dispatchedOtherItems = rawPartialOtherItems.map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        amount: i.rawAmt * scale,
+      }));
+    } else {
+      const partialQtyTotal = partialChairUnits + partialOtherUnits;
+      const perUnit = partialQtyTotal > 0 ? dispatchedAmount / partialQtyTotal : 0;
+      dispatchedChairAmount = partialChairUnits * perUnit;
+      dispatchedOtherAmount = Math.max(0, dispatchedAmount - dispatchedChairAmount);
+      dispatchedChairItems = rawPartialChairItems.map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        amount: i.quantity * perUnit,
+      }));
+      dispatchedOtherItems = rawPartialOtherItems.map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        amount: i.quantity * perUnit,
+      }));
+    }
+  }
+
+  // Resolve actual Dispatch Date
+  let dispatchDate: Date | null = null;
+  if (isDispatched) {
+    const challanDates = challans
+      .map((c) => parseLooseDate(c?.createdAt || c?.date || c?.dispatchDate))
+      .filter((d): d is Date => Boolean(d))
+      .sort((a, b) => b.getTime() - a.getTime());
+
+    dispatchDate =
+      challanDates[0] ||
+      parseLooseDate(det.deliveryDate) ||
+      parseLooseDate(det.dispatchDate) ||
+      parseLooseDate(det.challanApprovedAt) ||
+      parseLooseDate((order as any).updatedAt) ||
+      orderDate;
+  }
+
+  const challanNumbers = challans
+    .map((c) => String(c?.challanNumber || c?.id || '').trim())
+    .filter(Boolean)
+    .join(', ');
+
+  const latestChallan = challans.length > 0 ? challans[challans.length - 1] : null;
+  const vehicleNumber = String(
+    latestChallan?.vehicleNumber || (order as any).vehicleNumber || det.vehicleNumber || ''
+  ).trim();
+  const driverName = String(
+    latestChallan?.driverName || (order as any).driverName || det.driverName || ''
+  ).trim();
+  const dispatchAddress = String(
+    (order as any).dispatchAddress || det.dispatchAddress || det.address || ''
+  ).trim();
+
+  return {
+    orderStatus: status || 'New Order',
+    isDispatched,
+    dispatchState,
+    dispatchDate,
+    dispatchedUnits,
+    pendingUnits,
+    dispatchedAmount,
+    pendingDispatchAmount,
+    dispatchedChairUnits,
+    dispatchedChairAmount,
+    dispatchedOtherUnits,
+    dispatchedOtherAmount,
+    dispatchedChairItems,
+    dispatchedOtherItems,
+    challanNumbers,
+    vehicleNumber,
+    driverName,
+    dispatchAddress,
+  };
+};
+
+const computeOrderCategorySplit = (order: Order, effectiveRevenue: number, fallbackUnits: number) => {
+  const products = order.details?.products;
+  if (!Array.isArray(products) || products.length === 0) {
+    return {
+      chairAmount: 0,
+      otherFurnitureAmount: effectiveRevenue,
+      chairUnits: 0,
+      otherFurnitureUnits: fallbackUnits,
+      chairItems: [] as { name: string; quantity: number; amount: number }[],
+      otherFurnitureItems: [
+        {
+          name: order.project || 'Order Items',
+          quantity: fallbackUnits,
+          amount: effectiveRevenue,
+        },
+      ],
+    };
+  }
+
+  let rawChairAmt = 0;
+  let rawOtherAmt = 0;
+  let chairUnits = 0;
+  let otherFurnitureUnits = 0;
+  const rawChairItems: { name: string; quantity: number; rawAmt: number }[] = [];
+  const rawOtherItems: { name: string; quantity: number; rawAmt: number }[] = [];
+
+  products.forEach((p: any) => {
+    const qty = Math.max(1, Number(p?.quantity) || 1);
+    const lineAmt = parseNumericAmount(p?.amount);
+    const rateAmt = parseNumericAmount(p?.rate);
+    const itemAmt = lineAmt > 0 ? lineAmt : rateAmt * qty;
+    const itemName = String(p?.name || 'Item').trim() || 'Item';
+
+    if (isChairLineItem(p)) {
+      chairUnits += qty;
+      rawChairAmt += itemAmt;
+      rawChairItems.push({ name: itemName, quantity: qty, rawAmt: itemAmt });
+    } else {
+      otherFurnitureUnits += qty;
+      rawOtherAmt += itemAmt;
+      rawOtherItems.push({ name: itemName, quantity: qty, rawAmt: itemAmt });
+    }
+  });
+
+  const rawTotal = rawChairAmt + rawOtherAmt;
+  if (rawTotal > 0 && effectiveRevenue > 0) {
+    const scale = effectiveRevenue / rawTotal;
+    const chairAmount = rawChairAmt * scale;
+    const otherFurnitureAmount = Math.max(0, effectiveRevenue - chairAmount);
+    return {
+      chairAmount,
+      otherFurnitureAmount,
+      chairUnits,
+      otherFurnitureUnits,
+      chairItems: rawChairItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.rawAmt * scale })),
+      otherFurnitureItems: rawOtherItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.rawAmt * scale })),
+    };
+  }
+
+  if (rawTotal > 0) {
+    return {
+      chairAmount: rawChairAmt,
+      otherFurnitureAmount: rawOtherAmt,
+      chairUnits,
+      otherFurnitureUnits,
+      chairItems: rawChairItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.rawAmt })),
+      otherFurnitureItems: rawOtherItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.rawAmt })),
+    };
+  }
+
+  // Fallback when line items have quantities but no individual item rates
+  const totalQty = chairUnits + otherFurnitureUnits;
+  const perUnit = totalQty > 0 ? effectiveRevenue / totalQty : 0;
+  if (totalQty > 0 && chairUnits > 0 && otherFurnitureUnits === 0) {
+    return {
+      chairAmount: effectiveRevenue,
+      otherFurnitureAmount: 0,
+      chairUnits,
+      otherFurnitureUnits: 0,
+      chairItems: rawChairItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.quantity * perUnit })),
+      otherFurnitureItems: [] as { name: string; quantity: number; amount: number }[],
+    };
+  }
+  if (totalQty > 0 && chairUnits > 0 && otherFurnitureUnits > 0) {
+    const chairAmount = (chairUnits / totalQty) * effectiveRevenue;
+    return {
+      chairAmount,
+      otherFurnitureAmount: Math.max(0, effectiveRevenue - chairAmount),
+      chairUnits,
+      otherFurnitureUnits,
+      chairItems: rawChairItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.quantity * perUnit })),
+      otherFurnitureItems: rawOtherItems.map((i) => ({ name: i.name, quantity: i.quantity, amount: i.quantity * perUnit })),
+    };
+  }
+
+  return {
+    chairAmount: 0,
+    otherFurnitureAmount: effectiveRevenue,
+    chairUnits,
+    otherFurnitureUnits: otherFurnitureUnits || fallbackUnits,
+    chairItems: [] as { name: string; quantity: number; amount: number }[],
+    otherFurnitureItems: rawOtherItems.map((i) => ({
+      name: i.name,
+      quantity: i.quantity,
+      amount: totalQty > 0 ? i.quantity * perUnit : effectiveRevenue,
+    })),
+  };
+};
+
+const formatPhaseBankLabel = (phase: PaymentPhase): string => {
+  const bank = String(phase?.bankName ?? '').trim();
+  const src = String(phase?.sourceType ?? '').trim();
+  if (bank && src && src.toLowerCase() === 'cheque') {
+    return `Cheque (${bank})`;
+  }
+  if (bank) return bank;
+  if (src) return src;
+  return 'Bank / Unspecified';
+};
+
+const formatBankMapSummary = (bankMap: Record<string, number>, currencyPrefix = '₹'): string => {
+  const entries = Object.entries(bankMap || {}).filter(([, amt]) => Number.isFinite(amt) && amt > 0);
+  if (entries.length === 0) return '-';
+  if (entries.length === 1) return entries[0][0];
+  return entries
+    .sort((a, b) => b[1] - a[1])
+    .map(([label, amt]) => `${label} (${currencyPrefix}${Math.round(amt).toLocaleString('en-IN')})`)
+    .join(', ');
+};
+
+const computeOrderPaymentSummary = (order: Order, allPayments: PaymentRecord[]) => {
+  const safePayments = Array.isArray(allPayments) ? allPayments.filter(Boolean) : [];
+  const orderAmt = calculateOrderTotalAmount(order) || parseNumericAmount(order.amount || order.details?.totalAmount);
+  const custName = String(order.customer || order.details?.customerName || (order.details as any)?.companyName || '');
+  const matchingPayments = safePayments.filter((p) => isPaymentMatchingOrder(order.id, order.docId, p, custName));
+  const paymentRecord = matchingPayments.length > 0 ? mergePaymentRecords(matchingPayments) : undefined;
+
+  const parseVal = (str: unknown, baseTotal = 0) => {
+    if (str === null || str === undefined || str === '') return 0;
+    const strVal = String(str);
+    const pctMatch = strVal.match(/(\d[\d,]*(\.\d+)?)\s*%/);
+    if (pctMatch && baseTotal > 0) {
+      const pct = parseFloat(pctMatch[1].replace(/,/g, ''));
+      return (pct / 100) * baseTotal;
+    }
+    const matchAmt = strVal.match(/\d[\d,]*(\.\d+)?/);
+    return matchAmt ? parseFloat(matchAmt[0].replace(/,/g, '')) || 0 : 0;
+  };
+
+  let displayTotalAmt = orderAmt;
+  let totalGrossReceived = 0;
+  let totalGstSubtracted = 0;
+  const receivedByBankMap: Record<string, number> = {};
+
+  let gstRate = 18;
+  if (paymentRecord?.originalGst !== undefined && paymentRecord?.originalGst !== null) {
+    const m = String(paymentRecord.originalGst).match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) gstRate = parseFloat(m[1]);
+  } else if (order.details?.gst !== undefined && order.details?.gst !== null) {
+    const m = String(order.details.gst).match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) gstRate = parseFloat(m[1]);
+  }
+
+  if (paymentRecord) {
+    const recGrand = parseVal(paymentRecord.grandTotal);
+    displayTotalAmt = recGrand > 0 ? recGrand : orderAmt;
+
+    if (Array.isArray(paymentRecord.phases)) {
+      paymentRecord.phases.forEach((phase) => {
+        if (phase && isPhaseReceived(phase)) {
+          const grossAmt = parseVal(phase.amount, displayTotalAmt);
+          totalGrossReceived += grossAmt;
+          const bankLabel = formatPhaseBankLabel(phase);
+          receivedByBankMap[bankLabel] = (receivedByBankMap[bankLabel] || 0) + grossAmt;
+          const adj = calculatePhaseGstAdjustment(
+            phase.amount,
+            phase.sourceType,
+            phase.bankName,
+            gstRate,
+            displayTotalAmt
+          );
+          totalGstSubtracted += adj.gstAmount;
+        }
+      });
+    }
+  }
+
+  const remainingAmount = Math.max(0, displayTotalAmt - totalGrossReceived - totalGstSubtracted);
+  const paymentStatus: 'Paid' | 'Partial' | 'Pending' =
+    displayTotalAmt > 0 && remainingAmount <= 0.01
+      ? 'Paid'
+      : totalGrossReceived > 0 || totalGstSubtracted > 0
+        ? 'Partial'
+        : 'Pending';
+
+  return {
+    totalAmount: displayTotalAmt,
+    receivedAmount: totalGrossReceived,
+    remainingAmount,
+    receivedBanks: formatBankMapSummary(receivedByBankMap, '₹'),
+    receivedByBankMap,
+    paymentStatus,
+  };
+};
+
+const formatEmployeeName = (raw?: unknown): { name: string; key: string } => {
+  const cleaned = String(raw ?? '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) {
+    return { name: 'Unassigned', key: 'unassigned' };
+  }
+  const key = cleaned.toLowerCase();
+  const titled = cleaned
+    .split(' ')
+    .map((word) => (word.length > 0 ? word[0].toUpperCase() + word.slice(1).toLowerCase() : ''))
+    .join(' ');
+  return { name: titled, key };
+};
 
 type TimePeriod = 'all' | 'today' | 'this_week' | 'this_month' | 'last_month' | 'this_quarter' | 'this_fy' | 'custom';
 
@@ -182,6 +703,12 @@ export function AnalyticsTab() {
   const initEnd = nowInit.toISOString().slice(0, 10);
   const [metricsCustomStart, setMetricsCustomStart] = useState<string>(initStart);
   const [metricsCustomEnd, setMetricsCustomEnd] = useState<string>(initEnd);
+  const [selectedEmployeeKey, setSelectedEmployeeKey] = useState<string | null>(null);
+
+  // Monthly Dispatched Report Filters
+  const [dispatchReportYear, setDispatchReportYear] = useState<number>(new Date().getFullYear());
+  const [dispatchReportMonth, setDispatchReportMonth] = useState<number>(new Date().getMonth());
+  const [dispatchDateBasis, setDispatchDateBasis] = useState<'dispatch_date' | 'order_date' | 'same_month'>('dispatch_date');
 
   // Current Date vs Prior Month Benchmark State
   const todayDateObj = useMemo(() => new Date(), []);
@@ -290,27 +817,8 @@ export function AnalyticsTab() {
 
   // Business Metrics Calculations & Data Parsing
   const parsedOrders = useMemo<ParsedMetricOrder[]>(() => {
-    return orders.map(o => {
-      let d: Date | null = null;
-      if (o.date) {
-        const parsed = new Date(o.date);
-        if (!isNaN(parsed.getTime())) d = parsed;
-        else {
-          const parts = o.date.split(/[-/]/);
-          if (parts.length === 3 && parts[2]?.length === 4) {
-            const d2 = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-            if (!isNaN(d2.getTime())) d = d2;
-          }
-        }
-      }
-      if (!d && o.createdAt?.seconds) {
-        d = new Date(o.createdAt.seconds * 1000);
-      }
-      if (!d && typeof o.createdAt === 'string') {
-        const parsed = new Date(o.createdAt);
-        if (!isNaN(parsed.getTime())) d = parsed;
-      }
-      if (!d) d = new Date();
+    return (Array.isArray(orders) ? orders : []).filter(Boolean).map(o => {
+      const d = parseLooseDate(o.date) || parseLooseDate(o.createdAt) || new Date();
 
       const revenue = parseNumericAmount(o.amount || o.details?.totalAmount);
 
@@ -322,19 +830,39 @@ export function AnalyticsTab() {
         units = o.items;
       }
 
+      const emp = formatEmployeeName(o.employee || o.details?.employeeName);
+      const paySummary = computeOrderPaymentSummary(o, payments);
+      const effectiveRevenue = paySummary.totalAmount > 0 ? paySummary.totalAmount : revenue;
+      const catSplit = computeOrderCategorySplit(o, effectiveRevenue, units);
+      const dispatchInfo = computeOrderDispatchInfo(o, effectiveRevenue, units, d, catSplit);
+
       return {
         id: o.id || o.docId || '',
         orderNumber: o.id || 'N/A',
         customer: o.customer || o.details?.customerName || 'Direct Client',
+        employee: emp.name,
+        employeeKey: emp.key,
         date: d,
         year: d.getFullYear(),
         month: d.getMonth(),
         quarter: Math.floor(d.getMonth() / 3),
-        revenue,
-        units
+        revenue: effectiveRevenue,
+        receivedAmount: paySummary.receivedAmount,
+        remainingAmount: paySummary.remainingAmount,
+        receivedBanks: paySummary.receivedBanks,
+        receivedByBankMap: paySummary.receivedByBankMap,
+        paymentStatus: paySummary.paymentStatus,
+        units,
+        chairAmount: catSplit.chairAmount,
+        otherFurnitureAmount: catSplit.otherFurnitureAmount,
+        chairUnits: catSplit.chairUnits,
+        otherFurnitureUnits: catSplit.otherFurnitureUnits,
+        chairItems: catSplit.chairItems,
+        otherFurnitureItems: catSplit.otherFurnitureItems,
+        ...dispatchInfo
       };
     });
-  }, [orders]);
+  }, [orders, payments]);
 
   // Dynamic available years
   const availableYears = useMemo(() => {
@@ -600,6 +1128,2269 @@ export function AnalyticsTab() {
     };
   }, [metricsGranularity, metricsYear, metricsMonth, metricsCustomStart, metricsCustomEnd, parsedOrders, yearlyMonthlyData, yearlyQuarterlyData]);
 
+  // Reset employee filter when the selected time period changes
+  useEffect(() => {
+    setSelectedEmployeeKey(null);
+  }, [metricsGranularity, metricsYear, metricsMonth, metricsCustomStart, metricsCustomEnd]);
+
+  // Bill Count & Performance Breakdown Per Employee for the active period
+  const employeeBillStats = useMemo(() => {
+    const totalBills = businessMetrics.current.totalBills;
+    const byEmp = new Map<string, {
+      key: string;
+      name: string;
+      billCount: number;
+      totalRevenue: number;
+      totalReceived: number;
+      totalRemaining: number;
+      totalUnits: number;
+      chairAmount: number;
+      otherFurnitureAmount: number;
+      chairUnits: number;
+      otherFurnitureUnits: number;
+      bankTotals: Record<string, number>;
+      orders: ParsedMetricOrder[];
+    }>();
+
+    businessMetrics.current.orders.forEach((o) => {
+      const existing = byEmp.get(o.employeeKey);
+      if (existing) {
+        existing.billCount += 1;
+        existing.totalRevenue += o.revenue;
+        existing.totalReceived += o.receivedAmount;
+        existing.totalRemaining += o.remainingAmount;
+        existing.totalUnits += o.units;
+        existing.chairAmount += o.chairAmount;
+        existing.otherFurnitureAmount += o.otherFurnitureAmount;
+        existing.chairUnits += o.chairUnits;
+        existing.otherFurnitureUnits += o.otherFurnitureUnits;
+        Object.entries(o.receivedByBankMap).forEach(([bank, amt]) => {
+          existing.bankTotals[bank] = (existing.bankTotals[bank] || 0) + amt;
+        });
+        existing.orders.push(o);
+      } else {
+        byEmp.set(o.employeeKey, {
+          key: o.employeeKey,
+          name: o.employee,
+          billCount: 1,
+          totalRevenue: o.revenue,
+          totalReceived: o.receivedAmount,
+          totalRemaining: o.remainingAmount,
+          totalUnits: o.units,
+          chairAmount: o.chairAmount,
+          otherFurnitureAmount: o.otherFurnitureAmount,
+          chairUnits: o.chairUnits,
+          otherFurnitureUnits: o.otherFurnitureUnits,
+          bankTotals: { ...o.receivedByBankMap },
+          orders: [o],
+        });
+      }
+    });
+
+    return Array.from(byEmp.values())
+      .map((entry) => ({
+        ...entry,
+        bankBreakdownText: Object.entries(entry.bankTotals)
+          .filter(([, amt]) => amt > 0)
+          .sort((a, b) => b[1] - a[1])
+          .map(([bank, amt]) => `${bank}: Rs. ${Math.round(amt).toLocaleString('en-IN')}`)
+          .join(' | ') || '-',
+        aov: entry.billCount > 0 ? entry.totalRevenue / entry.billCount : 0,
+        billSharePct: totalBills > 0 ? (entry.billCount / totalBills) * 100 : 0,
+      }))
+      .sort((a, b) => b.billCount - a.billCount || b.totalRevenue - a.totalRevenue);
+  }, [businessMetrics]);
+
+  const filteredPeriodOrders = useMemo(() => {
+    if (!selectedEmployeeKey) return businessMetrics.current.orders;
+    return businessMetrics.current.orders.filter((o) => o.employeeKey === selectedEmployeeKey);
+  }, [businessMetrics, selectedEmployeeKey]);
+
+  const selectedEmployeeName = useMemo(() => {
+    if (!selectedEmployeeKey) return null;
+    return employeeBillStats.find((e) => e.key === selectedEmployeeKey)?.name || null;
+  }, [employeeBillStats, selectedEmployeeKey]);
+
+  // Chairs vs Other Furniture aggregate for active period (and active employee filter if selected)
+  const categoryRevenueBreakdown = useMemo(() => {
+    let chairAmount = 0;
+    let otherFurnitureAmount = 0;
+    let chairUnits = 0;
+    let otherFurnitureUnits = 0;
+    let ordersWithChairs = 0;
+    let ordersWithOther = 0;
+
+    filteredPeriodOrders.forEach((o) => {
+      chairAmount += o.chairAmount;
+      otherFurnitureAmount += o.otherFurnitureAmount;
+      chairUnits += o.chairUnits;
+      otherFurnitureUnits += o.otherFurnitureUnits;
+      if (o.chairUnits > 0 || o.chairAmount > 0) ordersWithChairs += 1;
+      if (o.otherFurnitureUnits > 0 || o.otherFurnitureAmount > 0) ordersWithOther += 1;
+    });
+
+    const totalAmount = chairAmount + otherFurnitureAmount;
+    const chairPct = totalAmount > 0 ? (chairAmount / totalAmount) * 100 : 0;
+    const otherPct = totalAmount > 0 ? (otherFurnitureAmount / totalAmount) * 100 : 0;
+
+    return {
+      chairAmount,
+      otherFurnitureAmount,
+      chairUnits,
+      otherFurnitureUnits,
+      ordersWithChairs,
+      ordersWithOther,
+      totalAmount,
+      chairPct,
+      otherPct,
+    };
+  }, [filteredPeriodOrders]);
+
+  // Dedicated PDF Export: Separate Chairs vs Other Furniture Itemized Report
+  const exportChairsVsOtherPDF = () => {
+    if (filteredPeriodOrders.length === 0) {
+      alert('No orders found for the selected period.');
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const fmtRs = (n: number) => `Rs. ${Math.round(n).toLocaleString('en-IN')}`;
+    const periodSlug = businessMetrics.title.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const empSuffix = selectedEmployeeName ? ` (${selectedEmployeeName})` : '';
+
+    doc.setFontSize(15);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`SRK Modular — Chairs vs Other Furniture Report${empSuffix}`, 14, 15);
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Period: ${businessMetrics.title}   |   Orders: ${filteredPeriodOrders.length}   |   Generated: ${new Date().toLocaleDateString('en-IN')}`,
+      14,
+      21
+    );
+
+    // 1. Category Summary Table
+    autoTable(doc, {
+      startY: 26,
+      head: [['Category', 'Orders', 'Quantity Sold', 'Total Amount (INR)', 'Share %']],
+      body: [
+        [
+          'Chairs / Seating',
+          String(categoryRevenueBreakdown.ordersWithChairs),
+          String(categoryRevenueBreakdown.chairUnits),
+          fmtRs(categoryRevenueBreakdown.chairAmount),
+          `${categoryRevenueBreakdown.chairPct.toFixed(1)}%`,
+        ],
+        [
+          'Other Furniture (Tables, Workstations, Storage & More)',
+          String(categoryRevenueBreakdown.ordersWithOther),
+          String(categoryRevenueBreakdown.otherFurnitureUnits),
+          fmtRs(categoryRevenueBreakdown.otherFurnitureAmount),
+          `${categoryRevenueBreakdown.otherPct.toFixed(1)}%`,
+        ],
+        [
+          'GRAND TOTAL',
+          String(filteredPeriodOrders.length),
+          String(categoryRevenueBreakdown.chairUnits + categoryRevenueBreakdown.otherFurnitureUnits),
+          fmtRs(categoryRevenueBreakdown.totalAmount),
+          '100.0%',
+        ],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [91, 33, 182], textColor: 255, fontSize: 8.5, fontStyle: 'bold' },
+      styles: { fontSize: 8.5, cellPadding: 2.5 },
+      columnStyles: {
+        1: { halign: 'center' },
+        2: { halign: 'center' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === 2) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    let cursorY = ((doc as any).lastAutoTable?.finalY || 55) + 7;
+
+    // 2. Per-Employee Split (when viewing all employees)
+    const empScope = selectedEmployeeKey
+      ? employeeBillStats.filter((e) => e.key === selectedEmployeeKey)
+      : employeeBillStats;
+
+    if (empScope.length > 0) {
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Employee-wise Chairs vs Other Furniture Summary', 14, cursorY);
+      cursorY += 3;
+
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['Employee', 'Bills', 'Chairs Qty', 'Chairs Amount', 'Other Furn. Qty', 'Other Furn. Amount', 'Total Amount']],
+        body: empScope.map((emp) => [
+          emp.name,
+          String(emp.billCount),
+          String(emp.chairUnits),
+          fmtRs(emp.chairAmount),
+          String(emp.otherFurnitureUnits),
+          fmtRs(emp.otherFurnitureAmount),
+          fmtRs(emp.totalRevenue),
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 8, fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2.2 },
+        columnStyles: {
+          1: { halign: 'center' },
+          2: { halign: 'center' },
+          3: { halign: 'right' },
+          4: { halign: 'center' },
+          5: { halign: 'right' },
+          6: { halign: 'right' },
+        },
+      });
+      cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 8;
+    }
+
+    const sortedOrders = [...filteredPeriodOrders].sort((a, b) => b.date.getTime() - a.date.getTime());
+
+    // 3. Separate Itemized Table: CHAIRS / SEATING
+    const chairRows: any[][] = [];
+    let chairSeq = 1;
+    sortedOrders.forEach((o) => {
+      o.chairItems.forEach((it) => {
+        chairRows.push([
+          String(chairSeq++),
+          o.orderNumber,
+          o.date.toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          it.name,
+          String(it.quantity),
+          fmtRs(it.amount),
+        ]);
+      });
+    });
+
+    if (cursorY > 165) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(91, 33, 182);
+    doc.text(
+      `1. Chairs / Seating Items (${categoryRevenueBreakdown.chairUnits} qty | ${fmtRs(categoryRevenueBreakdown.chairAmount)})`,
+      14,
+      cursorY
+    );
+    cursorY += 3;
+
+    if (chairRows.length === 0) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No chair items recorded in this period.', 14, cursorY + 4);
+      cursorY += 10;
+    } else {
+      chairRows.push([
+        '',
+        'TOTAL CHAIRS',
+        '',
+        '',
+        '',
+        `${chairRows.length} Line Items`,
+        String(categoryRevenueBreakdown.chairUnits),
+        fmtRs(categoryRevenueBreakdown.chairAmount),
+      ]);
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Order ID', 'Date', 'Customer', 'Employee', 'Chair Item Name', 'Qty', 'Amount (INR)']],
+        body: chairRows,
+        theme: 'striped',
+        headStyles: { fillColor: [91, 33, 182], textColor: 255, fontSize: 7.8, fontStyle: 'bold' },
+        styles: { fontSize: 7.8, cellPadding: 2 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 10 },
+          6: { halign: 'center', cellWidth: 14 },
+          7: { halign: 'right' },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === chairRows.length - 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [237, 233, 254];
+          }
+        },
+      });
+      cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+    }
+
+    // 4. Separate Itemized Table: OTHER FURNITURE
+    const otherRows: any[][] = [];
+    let otherSeq = 1;
+    sortedOrders.forEach((o) => {
+      o.otherFurnitureItems.forEach((it) => {
+        otherRows.push([
+          String(otherSeq++),
+          o.orderNumber,
+          o.date.toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          it.name,
+          String(it.quantity),
+          fmtRs(it.amount),
+        ]);
+      });
+    });
+
+    if (cursorY > 165) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(15, 118, 110);
+    doc.text(
+      `2. Other Furniture Items (${categoryRevenueBreakdown.otherFurnitureUnits} qty | ${fmtRs(categoryRevenueBreakdown.otherFurnitureAmount)})`,
+      14,
+      cursorY
+    );
+    cursorY += 3;
+
+    if (otherRows.length === 0) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No other furniture items recorded in this period.', 14, cursorY + 4);
+    } else {
+      otherRows.push([
+        '',
+        'TOTAL OTHER',
+        '',
+        '',
+        '',
+        `${otherRows.length} Line Items`,
+        String(categoryRevenueBreakdown.otherFurnitureUnits),
+        fmtRs(categoryRevenueBreakdown.otherFurnitureAmount),
+      ]);
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Order ID', 'Date', 'Customer', 'Employee', 'Furniture Item Name', 'Qty', 'Amount (INR)']],
+        body: otherRows,
+        theme: 'striped',
+        headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.8, fontStyle: 'bold' },
+        styles: { fontSize: 7.8, cellPadding: 2 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 10 },
+          6: { halign: 'center', cellWidth: 14 },
+          7: { halign: 'right' },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === otherRows.length - 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [204, 251, 241];
+          }
+        },
+      });
+    }
+
+    const empSlug = selectedEmployeeName
+      ? `_${selectedEmployeeName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')}`
+      : '';
+    doc.save(`SRK_Chairs_vs_Other_Furniture${empSlug}_${periodSlug}.pdf`);
+  };
+
+  // Dedicated Excel Export: Last 3 Months (Month Summary, Employee Summary, All Orders, Chairs Items, Other Furniture Items)
+  const exportLastThreeMonthsExcel = () => {
+    const anchorYear = metricsGranularity === 'month' ? metricsYear : new Date().getFullYear();
+    const anchorMonth = metricsGranularity === 'month' ? metricsMonth : new Date().getMonth();
+
+    const targetMonths: { year: number; month: number; label: string; shortLabel: string }[] = [];
+    for (let offset = 2; offset >= 0; offset--) {
+      const dt = new Date(anchorYear, anchorMonth - offset, 1);
+      targetMonths.push({
+        year: dt.getFullYear(),
+        month: dt.getMonth(),
+        label: `${MONTH_NAMES[dt.getMonth()]} ${dt.getFullYear()}`,
+        shortLabel: `${MONTH_NAMES_SHORT[dt.getMonth()]}_${dt.getFullYear()}`,
+      });
+    }
+
+    const monthKeySet = new Set(targetMonths.map((m) => `${m.year}-${m.month}`));
+    const threeMonthOrders = parsedOrders
+      .filter((o) => {
+        if (!monthKeySet.has(`${o.year}-${o.month}`)) return false;
+        if (selectedEmployeeKey && o.employeeKey !== selectedEmployeeKey) return false;
+        return true;
+      })
+      .sort((a, b) => b.date.getTime() - a.date.getTime());
+
+    if (threeMonthOrders.length === 0) {
+      alert('No orders found in the last 3 months.');
+      return;
+    }
+
+    const workbook = XLSX.utils.book_new();
+    const fmtPct = (part: number, total: number) =>
+      total > 0 ? `${((part / total) * 100).toFixed(1)}%` : '0.0%';
+
+    const total3mChairAmt = threeMonthOrders.reduce((s, o) => s + o.chairAmount, 0);
+    const total3mOtherAmt = threeMonthOrders.reduce((s, o) => s + o.otherFurnitureAmount, 0);
+    const total3mRevAmt = threeMonthOrders.reduce((s, o) => s + o.revenue, 0);
+
+    // 1. 3-Month Summary sheet
+    const monthSummaryRows: Record<string, any>[] = targetMonths.map((m) => {
+      const mOrders = threeMonthOrders.filter((o) => o.year === m.year && o.month === m.month);
+      const mChairAmt = mOrders.reduce((s, o) => s + o.chairAmount, 0);
+      const mOtherAmt = mOrders.reduce((s, o) => s + o.otherFurnitureAmount, 0);
+      const mRevAmt = mOrders.reduce((s, o) => s + o.revenue, 0);
+      return {
+        'Month': m.label,
+        'Total Bills': mOrders.length,
+        'Total Quantity': mOrders.reduce((s, o) => s + o.units, 0),
+        'Chairs Qty': mOrders.reduce((s, o) => s + o.chairUnits, 0),
+        'Chairs Amount (INR)': Math.round(mChairAmt),
+        'Chairs %': fmtPct(mChairAmt, mRevAmt),
+        'Other Furniture Qty': mOrders.reduce((s, o) => s + o.otherFurnitureUnits, 0),
+        'Other Furniture Amount (INR)': Math.round(mOtherAmt),
+        'Other Furniture %': fmtPct(mOtherAmt, mRevAmt),
+        'Total Amount (INR)': Math.round(mRevAmt),
+        'Received Amount (INR)': Math.round(mOrders.reduce((s, o) => s + o.receivedAmount, 0)),
+        'Remaining Amount (INR)': Math.round(mOrders.reduce((s, o) => s + o.remainingAmount, 0)),
+      };
+    });
+    monthSummaryRows.push({
+      'Month': '3-MONTH TOTAL',
+      'Total Bills': threeMonthOrders.length,
+      'Total Quantity': threeMonthOrders.reduce((s, o) => s + o.units, 0),
+      'Chairs Qty': threeMonthOrders.reduce((s, o) => s + o.chairUnits, 0),
+      'Chairs Amount (INR)': Math.round(total3mChairAmt),
+      'Chairs %': fmtPct(total3mChairAmt, total3mRevAmt),
+      'Other Furniture Qty': threeMonthOrders.reduce((s, o) => s + o.otherFurnitureUnits, 0),
+      'Other Furniture Amount (INR)': Math.round(total3mOtherAmt),
+      'Other Furniture %': fmtPct(total3mOtherAmt, total3mRevAmt),
+      'Total Amount (INR)': Math.round(total3mRevAmt),
+      'Received Amount (INR)': Math.round(threeMonthOrders.reduce((s, o) => s + o.receivedAmount, 0)),
+      'Remaining Amount (INR)': Math.round(threeMonthOrders.reduce((s, o) => s + o.remainingAmount, 0)),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(monthSummaryRows), '3-Month Summary');
+
+    // 2. Employee Summary (Month-wise + Combined)
+    const empMonthRows: Record<string, any>[] = [];
+    targetMonths.forEach((m) => {
+      const mOrders = threeMonthOrders.filter((o) => o.year === m.year && o.month === m.month);
+      const empMap = new Map<string, ParsedMetricOrder[]>();
+      mOrders.forEach((o) => {
+        const list = empMap.get(o.employeeKey) || [];
+        list.push(o);
+        empMap.set(o.employeeKey, list);
+      });
+      Array.from(empMap.values())
+        .sort((a, b) => b.length - a.length)
+        .forEach((list) => {
+          const bankTotals: Record<string, number> = {};
+          list.forEach((o) => {
+            Object.entries(o.receivedByBankMap).forEach(([b, amt]) => {
+              bankTotals[b] = (bankTotals[b] || 0) + amt;
+            });
+          });
+          const bankSummary =
+            Object.entries(bankTotals)
+              .filter(([, amt]) => amt > 0)
+              .sort((a, b) => b[1] - a[1])
+              .map(([b, amt]) => `${b}: Rs. ${Math.round(amt).toLocaleString('en-IN')}`)
+              .join(' | ') || '-';
+          const eChairAmt = list.reduce((s, o) => s + o.chairAmount, 0);
+          const eOtherAmt = list.reduce((s, o) => s + o.otherFurnitureAmount, 0);
+          const eRevAmt = list.reduce((s, o) => s + o.revenue, 0);
+          empMonthRows.push({
+            'Month': m.label,
+            'Employee': list[0].employee,
+            'Bill Count': list.length,
+            'Total Quantity': list.reduce((s, o) => s + o.units, 0),
+            'Chairs Qty': list.reduce((s, o) => s + o.chairUnits, 0),
+            'Chairs Amount (INR)': Math.round(eChairAmt),
+            'Chairs %': fmtPct(eChairAmt, eRevAmt),
+            'Other Furniture Qty': list.reduce((s, o) => s + o.otherFurnitureUnits, 0),
+            'Other Furniture Amount (INR)': Math.round(eOtherAmt),
+            'Other Furniture %': fmtPct(eOtherAmt, eRevAmt),
+            'Total Amount (INR)': Math.round(eRevAmt),
+            'Received Amount (INR)': Math.round(list.reduce((s, o) => s + o.receivedAmount, 0)),
+            'Received By Bank': bankSummary,
+            'Remaining Amount (INR)': Math.round(list.reduce((s, o) => s + o.remainingAmount, 0)),
+          });
+        });
+    });
+    empMonthRows.push({
+      'Month': '3-MONTH TOTAL',
+      'Employee': 'ALL EMPLOYEES',
+      'Bill Count': threeMonthOrders.length,
+      'Total Quantity': threeMonthOrders.reduce((s, o) => s + o.units, 0),
+      'Chairs Qty': threeMonthOrders.reduce((s, o) => s + o.chairUnits, 0),
+      'Chairs Amount (INR)': Math.round(total3mChairAmt),
+      'Chairs %': fmtPct(total3mChairAmt, total3mRevAmt),
+      'Other Furniture Qty': threeMonthOrders.reduce((s, o) => s + o.otherFurnitureUnits, 0),
+      'Other Furniture Amount (INR)': Math.round(total3mOtherAmt),
+      'Other Furniture %': fmtPct(total3mOtherAmt, total3mRevAmt),
+      'Total Amount (INR)': Math.round(total3mRevAmt),
+      'Received Amount (INR)': Math.round(threeMonthOrders.reduce((s, o) => s + o.receivedAmount, 0)),
+      'Received By Bank': '',
+      'Remaining Amount (INR)': Math.round(threeMonthOrders.reduce((s, o) => s + o.remainingAmount, 0)),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(empMonthRows), 'Employee Summary');
+
+    // 3. All Orders (Last 3 Months) — includes Per-Order Chair % & Other Furniture %
+    const allOrderRows: Record<string, any>[] = threeMonthOrders.map((o, idx) => ({
+      'S.No': idx + 1,
+      'Month': `${MONTH_NAMES[o.month]} ${o.year}`,
+      'Order ID': o.orderNumber,
+      'Order Date': o.date.toLocaleDateString('en-IN'),
+      'Customer Name': o.customer,
+      'Employee': o.employee,
+      'Quantity': o.units,
+      'Chairs Qty': o.chairUnits,
+      'Chairs Amount (INR)': Math.round(o.chairAmount),
+      'Order Chair %': fmtPct(o.chairAmount, o.revenue),
+      'Other Furniture Qty': o.otherFurnitureUnits,
+      'Other Furniture Amount (INR)': Math.round(o.otherFurnitureAmount),
+      'Order Other %': fmtPct(o.otherFurnitureAmount, o.revenue),
+      'Amount (INR)': Math.round(o.revenue),
+      'Received Amount (INR)': Math.round(o.receivedAmount),
+      'Received In (Bank)': formatBankMapSummary(o.receivedByBankMap, 'Rs. '),
+      'Remaining Amount (INR)': Math.round(o.remainingAmount),
+      'Payment Status': o.paymentStatus,
+    }));
+    allOrderRows.push({
+      'S.No': '',
+      'Month': 'TOTAL',
+      'Order ID': `${threeMonthOrders.length} Orders`,
+      'Order Date': '',
+      'Customer Name': '',
+      'Employee': '',
+      'Quantity': threeMonthOrders.reduce((s, o) => s + o.units, 0),
+      'Chairs Qty': threeMonthOrders.reduce((s, o) => s + o.chairUnits, 0),
+      'Chairs Amount (INR)': Math.round(total3mChairAmt),
+      'Order Chair %': fmtPct(total3mChairAmt, total3mRevAmt),
+      'Other Furniture Qty': threeMonthOrders.reduce((s, o) => s + o.otherFurnitureUnits, 0),
+      'Other Furniture Amount (INR)': Math.round(total3mOtherAmt),
+      'Order Other %': fmtPct(total3mOtherAmt, total3mRevAmt),
+      'Amount (INR)': Math.round(total3mRevAmt),
+      'Received Amount (INR)': Math.round(threeMonthOrders.reduce((s, o) => s + o.receivedAmount, 0)),
+      'Received In (Bank)': '',
+      'Remaining Amount (INR)': Math.round(threeMonthOrders.reduce((s, o) => s + o.remainingAmount, 0)),
+      'Payment Status': '',
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(allOrderRows), 'All Orders (3 Months)');
+
+    // 4. Separate Chairs Items sheet (includes % of Order & % of Total Chair Sales)
+    const chairItemRows: Record<string, any>[] = [];
+    let cIdx = 1;
+    threeMonthOrders.forEach((o) => {
+      o.chairItems.forEach((it) => {
+        chairItemRows.push({
+          'S.No': cIdx++,
+          'Month': `${MONTH_NAMES[o.month]} ${o.year}`,
+          'Order ID': o.orderNumber,
+          'Order Date': o.date.toLocaleDateString('en-IN'),
+          'Customer Name': o.customer,
+          'Employee': o.employee,
+          'Chair Item Name': it.name,
+          'Quantity': it.quantity,
+          'Amount (INR)': Math.round(it.amount),
+          '% of Order': fmtPct(it.amount, o.revenue),
+          'Order Total Chair %': fmtPct(o.chairAmount, o.revenue),
+        });
+      });
+    });
+    chairItemRows.push({
+      'S.No': '',
+      'Month': 'TOTAL CHAIRS',
+      'Order ID': '',
+      'Order Date': '',
+      'Customer Name': '',
+      'Employee': '',
+      'Chair Item Name': `${chairItemRows.length} Line Items`,
+      'Quantity': threeMonthOrders.reduce((s, o) => s + o.chairUnits, 0),
+      'Amount (INR)': Math.round(total3mChairAmt),
+      '% of Order': fmtPct(total3mChairAmt, total3mRevAmt),
+      'Order Total Chair %': fmtPct(total3mChairAmt, total3mRevAmt),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(chairItemRows), 'Chairs Items');
+
+    // 5. Separate Other Furniture Items sheet
+    const otherItemRows: Record<string, any>[] = [];
+    let oIdx = 1;
+    threeMonthOrders.forEach((o) => {
+      o.otherFurnitureItems.forEach((it) => {
+        otherItemRows.push({
+          'S.No': oIdx++,
+          'Month': `${MONTH_NAMES[o.month]} ${o.year}`,
+          'Order ID': o.orderNumber,
+          'Order Date': o.date.toLocaleDateString('en-IN'),
+          'Customer Name': o.customer,
+          'Employee': o.employee,
+          'Furniture Item Name': it.name,
+          'Quantity': it.quantity,
+          'Amount (INR)': Math.round(it.amount),
+          '% of Order': fmtPct(it.amount, o.revenue),
+        });
+      });
+    });
+    otherItemRows.push({
+      'S.No': '',
+      'Month': 'TOTAL OTHER',
+      'Order ID': '',
+      'Order Date': '',
+      'Customer Name': '',
+      'Employee': '',
+      'Furniture Item Name': `${otherItemRows.length} Line Items`,
+      'Quantity': threeMonthOrders.reduce((s, o) => s + o.otherFurnitureUnits, 0),
+      'Amount (INR)': Math.round(total3mOtherAmt),
+      '% of Order': fmtPct(total3mOtherAmt, total3mRevAmt),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(otherItemRows), 'Other Furniture Items');
+
+    const spanTag = `${targetMonths[0].shortLabel}_to_${targetMonths[2].shortLabel}`;
+    const empTag = selectedEmployeeName
+      ? `_${selectedEmployeeName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')}`
+      : '';
+    XLSX.writeFile(workbook, `SRK_Last_3_Months_Report${empTag}_${spanTag}.xlsx`);
+  };
+
+  // Monthly Dispatched Report Data
+  const monthlyDispatchReport = useMemo(() => {
+    const matchesMonth = (dt: Date | null) =>
+      Boolean(dt && dt.getFullYear() === dispatchReportYear && dt.getMonth() === dispatchReportMonth);
+
+    const dispatchedOrders = parsedOrders
+      .filter((o) => {
+        if (!o.isDispatched) return false;
+        if (dispatchDateBasis === 'same_month') {
+          return matchesMonth(o.date) && matchesMonth(o.dispatchDate);
+        }
+        const refDate = dispatchDateBasis === 'dispatch_date' ? o.dispatchDate : o.date;
+        return matchesMonth(refDate);
+      })
+      .sort((a, b) => {
+        const da = (a.dispatchDate || a.date).getTime();
+        const db = (b.dispatchDate || b.date).getTime();
+        return db - da;
+      });
+
+    const monthOrderedAll = parsedOrders.filter((o) => matchesMonth(o.date));
+    const monthPendingOrders = monthOrderedAll.filter((o) => !o.isDispatched);
+
+    const fullCount = dispatchedOrders.filter((o) => o.dispatchState === 'Full Dispatched').length;
+    const partialCount = dispatchedOrders.filter((o) => o.dispatchState === 'Partial Dispatched').length;
+    const totalDispatchedAmount = dispatchedOrders.reduce((s, o) => s + o.dispatchedAmount, 0);
+    const totalOrderValueOfDispatched = dispatchedOrders.reduce((s, o) => s + o.revenue, 0);
+    const totalPartialPendingAmount = dispatchedOrders.reduce((s, o) => s + o.pendingDispatchAmount, 0);
+    const totalDispatchedUnits = dispatchedOrders.reduce((s, o) => s + o.dispatchedUnits, 0);
+    const totalOrderedUnitsOnDispatched = dispatchedOrders.reduce((s, o) => s + o.units, 0);
+    const totalDispatchedChairAmount = dispatchedOrders.reduce((s, o) => s + o.dispatchedChairAmount, 0);
+    const totalDispatchedChairUnits = dispatchedOrders.reduce((s, o) => s + o.dispatchedChairUnits, 0);
+    const dispatchedOrdersWithChairs = dispatchedOrders.filter((o) => o.dispatchedChairUnits > 0 || o.dispatchedChairAmount > 0).length;
+    const totalDispatchedOtherAmount = dispatchedOrders.reduce((s, o) => s + o.dispatchedOtherAmount, 0);
+    const totalDispatchedOtherUnits = dispatchedOrders.reduce((s, o) => s + o.dispatchedOtherUnits, 0);
+    const dispatchedOrdersWithOther = dispatchedOrders.filter((o) => o.dispatchedOtherUnits > 0 || o.dispatchedOtherAmount > 0).length;
+    const dispatchedChairPct = totalDispatchedAmount > 0 ? (totalDispatchedChairAmount / totalDispatchedAmount) * 100 : 0;
+    const dispatchedOtherPct = totalDispatchedAmount > 0 ? (totalDispatchedOtherAmount / totalDispatchedAmount) * 100 : 0;
+    const monthPendingAmount = monthPendingOrders.reduce((s, o) => s + o.revenue, 0);
+    const monthPendingUnits = monthPendingOrders.reduce((s, o) => s + o.units, 0);
+
+    const empMap = new Map<string, {
+      key: string;
+      name: string;
+      dispatchedOrders: number;
+      fullCount: number;
+      partialCount: number;
+      dispatchedUnits: number;
+      dispatchedAmount: number;
+      dispatchedChairUnits: number;
+      dispatchedChairAmount: number;
+      dispatchedOtherUnits: number;
+      dispatchedOtherAmount: number;
+      pendingAmount: number;
+    }>();
+
+    dispatchedOrders.forEach((o) => {
+      const existing = empMap.get(o.employeeKey);
+      if (existing) {
+        existing.dispatchedOrders += 1;
+        if (o.dispatchState === 'Full Dispatched') existing.fullCount += 1;
+        else existing.partialCount += 1;
+        existing.dispatchedUnits += o.dispatchedUnits;
+        existing.dispatchedAmount += o.dispatchedAmount;
+        existing.dispatchedChairUnits += o.dispatchedChairUnits;
+        existing.dispatchedChairAmount += o.dispatchedChairAmount;
+        existing.dispatchedOtherUnits += o.dispatchedOtherUnits;
+        existing.dispatchedOtherAmount += o.dispatchedOtherAmount;
+        existing.pendingAmount += o.pendingDispatchAmount;
+      } else {
+        empMap.set(o.employeeKey, {
+          key: o.employeeKey,
+          name: o.employee,
+          dispatchedOrders: 1,
+          fullCount: o.dispatchState === 'Full Dispatched' ? 1 : 0,
+          partialCount: o.dispatchState === 'Partial Dispatched' ? 1 : 0,
+          dispatchedUnits: o.dispatchedUnits,
+          dispatchedAmount: o.dispatchedAmount,
+          dispatchedChairUnits: o.dispatchedChairUnits,
+          dispatchedChairAmount: o.dispatchedChairAmount,
+          dispatchedOtherUnits: o.dispatchedOtherUnits,
+          dispatchedOtherAmount: o.dispatchedOtherAmount,
+          pendingAmount: o.pendingDispatchAmount,
+        });
+      }
+    });
+
+    const byEmployee = Array.from(empMap.values()).sort(
+      (a, b) => b.dispatchedAmount - a.dispatchedAmount || b.dispatchedOrders - a.dispatchedOrders
+    );
+
+    const monthLabel = `${MONTH_NAMES[dispatchReportMonth]} ${dispatchReportYear}`;
+
+    return {
+      monthLabel,
+      dispatchedOrders,
+      fullCount,
+      partialCount,
+      totalDispatchedOrders: dispatchedOrders.length,
+      totalDispatchedAmount,
+      totalOrderValueOfDispatched,
+      totalPartialPendingAmount,
+      totalDispatchedUnits,
+      totalOrderedUnitsOnDispatched,
+      totalDispatchedChairAmount,
+      totalDispatchedChairUnits,
+      dispatchedOrdersWithChairs,
+      dispatchedChairPct,
+      totalDispatchedOtherAmount,
+      totalDispatchedOtherUnits,
+      dispatchedOrdersWithOther,
+      dispatchedOtherPct,
+      monthOrderedCount: monthOrderedAll.length,
+      monthPendingOrders,
+      monthPendingAmount,
+      monthPendingUnits,
+      byEmployee,
+    };
+  }, [parsedOrders, dispatchReportYear, dispatchReportMonth, dispatchDateBasis]);
+
+  const exportMonthlyDispatchedExcel = () => {
+    const r = monthlyDispatchReport;
+    if (r.dispatchedOrders.length === 0) {
+      alert(`No dispatched orders found for ${r.monthLabel}.`);
+      return;
+    }
+
+    const fmtPct = (part: number, total: number) =>
+      total > 0 ? `${((part / total) * 100).toFixed(1)}%` : '0.0%';
+
+    const workbook = XLSX.utils.book_new();
+
+    // 1. Dispatch Summary (includes separate Chairs vs Other Furniture totals)
+    const summaryRows: Record<string, any>[] = [
+      { Metric: 'Report Month', Value: r.monthLabel },
+      { Metric: 'Date Basis', Value: dispatchDateBasis === 'same_month' ? 'Booked & Dispatched in Same Month' : dispatchDateBasis === 'dispatch_date' ? 'Dispatch / Delivery Date' : 'Order Date' },
+      { Metric: 'Total Dispatched Orders', Value: r.totalDispatchedOrders },
+      { Metric: 'Full Dispatched Orders', Value: r.fullCount },
+      { Metric: 'Partial Dispatched Orders', Value: r.partialCount },
+      { Metric: 'Total Dispatched Quantity (Units)', Value: r.totalDispatchedUnits },
+      { Metric: 'Total Dispatched Amount (INR)', Value: Math.round(r.totalDispatchedAmount) },
+      { Metric: 'Dispatched Chairs Qty', Value: r.totalDispatchedChairUnits },
+      { Metric: 'Dispatched Chairs Amount (INR)', Value: Math.round(r.totalDispatchedChairAmount) },
+      { Metric: 'Dispatched Chairs %', Value: `${r.dispatchedChairPct.toFixed(1)}%` },
+      { Metric: 'Dispatched Other Furniture Qty', Value: r.totalDispatchedOtherUnits },
+      { Metric: 'Dispatched Other Furniture Amount (INR)', Value: Math.round(r.totalDispatchedOtherAmount) },
+      { Metric: 'Dispatched Other Furniture %', Value: `${r.dispatchedOtherPct.toFixed(1)}%` },
+      { Metric: 'Remaining on Partial Dispatches (INR)', Value: Math.round(r.totalPartialPendingAmount) },
+      { Metric: `Undispatched Orders Placed in ${r.monthLabel}`, Value: r.monthPendingOrders.length },
+      { Metric: `Undispatched Value Placed in ${r.monthLabel} (INR)`, Value: Math.round(r.monthPendingAmount) },
+    ];
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), 'Dispatch Summary');
+
+    // 2. Employee-wise Dispatched Summary
+    const empRows: Record<string, any>[] = r.byEmployee.map((e, idx) => ({
+      'S.No': idx + 1,
+      'Employee': e.name,
+      'Dispatched Orders': e.dispatchedOrders,
+      'Full Dispatched': e.fullCount,
+      'Partial Dispatched': e.partialCount,
+      'Dispatched Qty': e.dispatchedUnits,
+      'Chairs Disp. Qty': e.dispatchedChairUnits,
+      'Chairs Disp. Amt (INR)': Math.round(e.dispatchedChairAmount),
+      'Chairs %': fmtPct(e.dispatchedChairAmount, e.dispatchedAmount),
+      'Other Furn. Disp. Qty': e.dispatchedOtherUnits,
+      'Other Furn. Disp. Amt (INR)': Math.round(e.dispatchedOtherAmount),
+      'Other Furn. %': fmtPct(e.dispatchedOtherAmount, e.dispatchedAmount),
+      'Dispatched Amount (INR)': Math.round(e.dispatchedAmount),
+      'Pending Dispatch Amt (INR)': Math.round(e.pendingAmount),
+    }));
+    empRows.push({
+      'S.No': '',
+      'Employee': 'TOTAL',
+      'Dispatched Orders': r.totalDispatchedOrders,
+      'Full Dispatched': r.fullCount,
+      'Partial Dispatched': r.partialCount,
+      'Dispatched Qty': r.totalDispatchedUnits,
+      'Chairs Disp. Qty': r.totalDispatchedChairUnits,
+      'Chairs Disp. Amt (INR)': Math.round(r.totalDispatchedChairAmount),
+      'Chairs %': fmtPct(r.totalDispatchedChairAmount, r.totalDispatchedAmount),
+      'Other Furn. Disp. Qty': r.totalDispatchedOtherUnits,
+      'Other Furn. Disp. Amt (INR)': Math.round(r.totalDispatchedOtherAmount),
+      'Other Furn. %': fmtPct(r.totalDispatchedOtherAmount, r.totalDispatchedAmount),
+      'Dispatched Amount (INR)': Math.round(r.totalDispatchedAmount),
+      'Pending Dispatch Amt (INR)': Math.round(r.totalPartialPendingAmount),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(empRows), 'By Employee');
+
+    // 3. Dispatched Orders Detail
+    const orderRows: Record<string, any>[] = r.dispatchedOrders.map((o, idx) => ({
+      'S.No': idx + 1,
+      'Order ID': o.orderNumber,
+      'Order Date': o.date.toLocaleDateString('en-IN'),
+      'Dispatch Date': (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+      'Customer Name': o.customer,
+      'Employee': o.employee,
+      'Dispatch Status': o.dispatchState,
+      'Workflow Status': o.orderStatus,
+      'Total Qty': o.units,
+      'Dispatched Qty': o.dispatchedUnits,
+      'Pending Qty': o.pendingUnits,
+      'Chairs Disp. Qty': o.dispatchedChairUnits,
+      'Chairs Disp. Amt (INR)': Math.round(o.dispatchedChairAmount),
+      'Order Chair %': fmtPct(o.dispatchedChairAmount, o.dispatchedAmount),
+      'Other Furn. Disp. Qty': o.dispatchedOtherUnits,
+      'Other Furn. Disp. Amt (INR)': Math.round(o.dispatchedOtherAmount),
+      'Order Other %': fmtPct(o.dispatchedOtherAmount, o.dispatchedAmount),
+      'Order Amount (INR)': Math.round(o.revenue),
+      'Dispatched Amount (INR)': Math.round(o.dispatchedAmount),
+      'Pending Dispatch Amt (INR)': Math.round(o.pendingDispatchAmount),
+      'Challan No': o.challanNumbers || '-',
+      'Vehicle No': o.vehicleNumber || '-',
+      'Driver': o.driverName || '-',
+      'Dispatch Address': o.dispatchAddress || '-',
+    }));
+    orderRows.push({
+      'S.No': '',
+      'Order ID': 'TOTAL',
+      'Order Date': '',
+      'Dispatch Date': '',
+      'Customer Name': `${r.totalDispatchedOrders} Dispatched Orders`,
+      'Employee': '',
+      'Dispatch Status': '',
+      'Workflow Status': '',
+      'Total Qty': r.totalOrderedUnitsOnDispatched,
+      'Dispatched Qty': r.totalDispatchedUnits,
+      'Pending Qty': Math.max(0, r.totalOrderedUnitsOnDispatched - r.totalDispatchedUnits),
+      'Chairs Disp. Qty': r.totalDispatchedChairUnits,
+      'Chairs Disp. Amt (INR)': Math.round(r.totalDispatchedChairAmount),
+      'Order Chair %': fmtPct(r.totalDispatchedChairAmount, r.totalDispatchedAmount),
+      'Other Furn. Disp. Qty': r.totalDispatchedOtherUnits,
+      'Other Furn. Disp. Amt (INR)': Math.round(r.totalDispatchedOtherAmount),
+      'Order Other %': fmtPct(r.totalDispatchedOtherAmount, r.totalDispatchedAmount),
+      'Order Amount (INR)': Math.round(r.totalOrderValueOfDispatched),
+      'Dispatched Amount (INR)': Math.round(r.totalDispatchedAmount),
+      'Pending Dispatch Amt (INR)': Math.round(r.totalPartialPendingAmount),
+      'Challan No': '',
+      'Vehicle No': '',
+      'Driver': '',
+      'Dispatch Address': '',
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(orderRows), 'Dispatched Orders');
+
+    // 4. Separate Sheet: Dispatched Chairs Items
+    const dispChairRows: Record<string, any>[] = [];
+    let dcIdx = 1;
+    r.dispatchedOrders.forEach((o) => {
+      o.dispatchedChairItems.forEach((it) => {
+        dispChairRows.push({
+          'S.No': dcIdx++,
+          'Order ID': o.orderNumber,
+          'Dispatch Date': (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          'Customer Name': o.customer,
+          'Employee': o.employee,
+          'Chair Item Name': it.name,
+          'Dispatched Qty': it.quantity,
+          'Dispatched Amount (INR)': Math.round(it.amount),
+          '% of Order Dispatch': fmtPct(it.amount, o.dispatchedAmount),
+        });
+      });
+    });
+    dispChairRows.push({
+      'S.No': '',
+      'Order ID': 'TOTAL CHAIRS',
+      'Dispatch Date': '',
+      'Customer Name': '',
+      'Employee': '',
+      'Chair Item Name': `${dispChairRows.length} Line Items`,
+      'Dispatched Qty': r.totalDispatchedChairUnits,
+      'Dispatched Amount (INR)': Math.round(r.totalDispatchedChairAmount),
+      '% of Order Dispatch': fmtPct(r.totalDispatchedChairAmount, r.totalDispatchedAmount),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(dispChairRows), 'Dispatched Chairs');
+
+    // 5. Separate Sheet: Dispatched Other Furniture Items
+    const dispOtherRows: Record<string, any>[] = [];
+    let doIdx = 1;
+    r.dispatchedOrders.forEach((o) => {
+      o.dispatchedOtherItems.forEach((it) => {
+        dispOtherRows.push({
+          'S.No': doIdx++,
+          'Order ID': o.orderNumber,
+          'Dispatch Date': (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          'Customer Name': o.customer,
+          'Employee': o.employee,
+          'Furniture Item Name': it.name,
+          'Dispatched Qty': it.quantity,
+          'Dispatched Amount (INR)': Math.round(it.amount),
+          '% of Order Dispatch': fmtPct(it.amount, o.dispatchedAmount),
+        });
+      });
+    });
+    dispOtherRows.push({
+      'S.No': '',
+      'Order ID': 'TOTAL FURNITURE',
+      'Dispatch Date': '',
+      'Customer Name': '',
+      'Employee': '',
+      'Furniture Item Name': `${dispOtherRows.length} Line Items`,
+      'Dispatched Qty': r.totalDispatchedOtherUnits,
+      'Dispatched Amount (INR)': Math.round(r.totalDispatchedOtherAmount),
+      '% of Order Dispatch': fmtPct(r.totalDispatchedOtherAmount, r.totalDispatchedAmount),
+    });
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(dispOtherRows), 'Dispatched Furniture');
+
+    const slug = `${MONTH_NAMES_SHORT[dispatchReportMonth]}_${dispatchReportYear}`;
+    XLSX.writeFile(workbook, `SRK_Dispatched_Report_${slug}.xlsx`);
+  };
+
+  const exportMonthlyDispatchedPDF = () => {
+    const r = monthlyDispatchReport;
+    if (r.dispatchedOrders.length === 0) {
+      alert(`No dispatched orders found for ${r.monthLabel}.`);
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const fmtRs = (n: number) => `Rs. ${Math.round(n).toLocaleString('en-IN')}`;
+    const basisLabel =
+      dispatchDateBasis === 'same_month'
+        ? 'Booked & Dispatched Same Month'
+        : dispatchDateBasis === 'dispatch_date'
+          ? 'By Dispatch Date'
+          : 'By Order Date';
+
+    doc.setFontSize(15);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`SRK Modular — Monthly Dispatched Report (${r.monthLabel})`, 14, 15);
+    doc.setFontSize(9.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `${basisLabel}   |   Orders: ${r.totalDispatchedOrders} (${r.fullCount} Full, ${r.partialCount} Partial)   |   Total Qty: ${r.totalDispatchedUnits} (Chairs: ${r.totalDispatchedChairUnits}, Furn: ${r.totalDispatchedOtherUnits})   |   Total Dispatched: ${fmtRs(r.totalDispatchedAmount)}`,
+      14,
+      21
+    );
+
+    // 1. Dispatched Chairs vs Other Furniture Summary
+    autoTable(doc, {
+      startY: 26,
+      head: [['Dispatched Category', 'Orders', 'Dispatched Qty', 'Dispatched Amount (INR)', 'Share %']],
+      body: [
+        [
+          'Chairs / Seating',
+          String(r.dispatchedOrdersWithChairs),
+          String(r.totalDispatchedChairUnits),
+          fmtRs(r.totalDispatchedChairAmount),
+          `${r.dispatchedChairPct.toFixed(1)}%`,
+        ],
+        [
+          'Other Furniture (Tables, Workstations, Storage & More)',
+          String(r.dispatchedOrdersWithOther),
+          String(r.totalDispatchedOtherUnits),
+          fmtRs(r.totalDispatchedOtherAmount),
+          `${r.dispatchedOtherPct.toFixed(1)}%`,
+        ],
+        [
+          'TOTAL DISPATCHED',
+          String(r.totalDispatchedOrders),
+          String(r.totalDispatchedUnits),
+          fmtRs(r.totalDispatchedAmount),
+          '100.0%',
+        ],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [91, 33, 182], textColor: 255, fontSize: 8.2, fontStyle: 'bold' },
+      styles: { fontSize: 8.2, cellPadding: 2.2 },
+      columnStyles: {
+        1: { halign: 'center' },
+        2: { halign: 'center' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === 2) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    let cursorY = ((doc as any).lastAutoTable?.finalY || 52) + 7;
+
+    // 2. Employee Summary
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['Employee', 'Orders', 'Full/Part', 'Total Qty', 'Chair Qty', 'Chairs Disp.', 'Furn. Qty', 'Other Furn. Disp.', 'Total Dispatched', 'Pending Amt']],
+      body: [
+        ...r.byEmployee.map((e) => [
+          e.name,
+          String(e.dispatchedOrders),
+          `${e.fullCount}/${e.partialCount}`,
+          String(e.dispatchedUnits),
+          String(e.dispatchedChairUnits),
+          fmtRs(e.dispatchedChairAmount),
+          String(e.dispatchedOtherUnits),
+          fmtRs(e.dispatchedOtherAmount),
+          fmtRs(e.dispatchedAmount),
+          fmtRs(e.pendingAmount),
+        ]),
+        [
+          'TOTAL',
+          String(r.totalDispatchedOrders),
+          `${r.fullCount}/${r.partialCount}`,
+          String(r.totalDispatchedUnits),
+          String(r.totalDispatchedChairUnits),
+          fmtRs(r.totalDispatchedChairAmount),
+          String(r.totalDispatchedOtherUnits),
+          fmtRs(r.totalDispatchedOtherAmount),
+          fmtRs(r.totalDispatchedAmount),
+          fmtRs(r.totalPartialPendingAmount),
+        ],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [14, 116, 144], textColor: 255, fontSize: 7.5, fontStyle: 'bold' },
+      styles: { fontSize: 7.5, cellPadding: 2 },
+      columnStyles: {
+        1: { halign: 'center' },
+        2: { halign: 'center' },
+        3: { halign: 'center' },
+        4: { halign: 'center' },
+        5: { halign: 'right' },
+        6: { halign: 'center' },
+        7: { halign: 'right' },
+        8: { halign: 'right' },
+        9: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === r.byEmployee.length) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 8;
+
+    // 3. Dispatched Orders Table (with dedicated Chair Qty & Furniture Qty columns)
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['#', 'Order ID', 'Disp. Date', 'Customer', 'Employee', 'Status', 'Total Qty', 'Chair Qty', 'Chairs Amt', 'Furn. Qty', 'Other Furn.', 'Dispatched Amt', 'Pending Amt']],
+      body: [
+        ...r.dispatchedOrders.map((o, idx) => [
+          String(idx + 1),
+          o.orderNumber,
+          (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          o.dispatchState === 'Full Dispatched' ? 'Full' : 'Partial',
+          `${o.dispatchedUnits}/${o.units}`,
+          String(o.dispatchedChairUnits),
+          o.dispatchedChairAmount > 0 ? fmtRs(o.dispatchedChairAmount) : '-',
+          String(o.dispatchedOtherUnits),
+          o.dispatchedOtherAmount > 0 ? fmtRs(o.dispatchedOtherAmount) : '-',
+          fmtRs(o.dispatchedAmount),
+          fmtRs(o.pendingDispatchAmount),
+        ]),
+        [
+          '',
+          'TOTAL',
+          '',
+          `${r.totalDispatchedOrders} Orders`,
+          '',
+          '',
+          `${r.totalDispatchedUnits}/${r.totalOrderedUnitsOnDispatched}`,
+          String(r.totalDispatchedChairUnits),
+          fmtRs(r.totalDispatchedChairAmount),
+          String(r.totalDispatchedOtherUnits),
+          fmtRs(r.totalDispatchedOtherAmount),
+          fmtRs(r.totalDispatchedAmount),
+          fmtRs(r.totalPartialPendingAmount),
+        ],
+      ],
+      theme: 'striped',
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 6.8, fontStyle: 'bold' },
+      styles: { fontSize: 6.8, cellPadding: 1.6 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 7 },
+        5: { halign: 'center', cellWidth: 12 },
+        6: { halign: 'center', cellWidth: 13 },
+        7: { halign: 'center', cellWidth: 12 },
+        8: { halign: 'right' },
+        9: { halign: 'center', cellWidth: 12 },
+        10: { halign: 'right' },
+        11: { halign: 'right' },
+        12: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === r.dispatchedOrders.length) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [226, 232, 240];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+
+    // 4. Separate Itemized Table: DISPATCHED CHAIRS
+    const dispChairRows: any[][] = [];
+    let cSeq = 1;
+    r.dispatchedOrders.forEach((o) => {
+      o.dispatchedChairItems.forEach((it) => {
+        dispChairRows.push([
+          String(cSeq++),
+          o.orderNumber,
+          (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          it.name,
+          String(it.quantity),
+          fmtRs(it.amount),
+        ]);
+      });
+    });
+
+    if (cursorY > 165) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(91, 33, 182);
+    doc.text(
+      `1. Dispatched Chairs / Seating Items (${r.totalDispatchedChairUnits} qty | ${fmtRs(r.totalDispatchedChairAmount)} | ${r.dispatchedChairPct.toFixed(1)}%)`,
+      14,
+      cursorY
+    );
+    cursorY += 3;
+
+    if (dispChairRows.length === 0) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No chairs dispatched in this month.', 14, cursorY + 4);
+      cursorY += 10;
+    } else {
+      dispChairRows.push([
+        '',
+        'TOTAL CHAIRS',
+        '',
+        '',
+        '',
+        `${dispChairRows.length} Line Items`,
+        String(r.totalDispatchedChairUnits),
+        fmtRs(r.totalDispatchedChairAmount),
+      ]);
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Order ID', 'Dispatch Date', 'Customer', 'Employee', 'Chair Item Name', 'Disp. Qty', 'Dispatched Amt']],
+        body: dispChairRows,
+        theme: 'striped',
+        headStyles: { fillColor: [91, 33, 182], textColor: 255, fontSize: 7.5, fontStyle: 'bold' },
+        styles: { fontSize: 7.5, cellPadding: 1.9 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 9 },
+          6: { halign: 'center', cellWidth: 16 },
+          7: { halign: 'right' },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === dispChairRows.length - 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [237, 233, 254];
+          }
+        },
+      });
+      cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+    }
+
+    // 5. Separate Itemized Table: DISPATCHED OTHER FURNITURE
+    const dispOtherRows: any[][] = [];
+    let oSeq = 1;
+    r.dispatchedOrders.forEach((o) => {
+      o.dispatchedOtherItems.forEach((it) => {
+        dispOtherRows.push([
+          String(oSeq++),
+          o.orderNumber,
+          (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          it.name,
+          String(it.quantity),
+          fmtRs(it.amount),
+        ]);
+      });
+    });
+
+    if (cursorY > 165) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(15, 118, 110);
+    doc.text(
+      `2. Dispatched Other Furniture Items (${r.totalDispatchedOtherUnits} qty | ${fmtRs(r.totalDispatchedOtherAmount)} | ${r.dispatchedOtherPct.toFixed(1)}%)`,
+      14,
+      cursorY
+    );
+    cursorY += 3;
+
+    if (dispOtherRows.length === 0) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No other furniture items dispatched in this month.', 14, cursorY + 4);
+    } else {
+      dispOtherRows.push([
+        '',
+        'TOTAL FURNITURE',
+        '',
+        '',
+        '',
+        `${dispOtherRows.length} Line Items`,
+        String(r.totalDispatchedOtherUnits),
+        fmtRs(r.totalDispatchedOtherAmount),
+      ]);
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Order ID', 'Dispatch Date', 'Customer', 'Employee', 'Furniture Item Name', 'Disp. Qty', 'Dispatched Amt']],
+        body: dispOtherRows,
+        theme: 'striped',
+        headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.5, fontStyle: 'bold' },
+        styles: { fontSize: 7.5, cellPadding: 1.9 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 9 },
+          6: { halign: 'center', cellWidth: 16 },
+          7: { halign: 'right' },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === dispOtherRows.length - 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [204, 251, 241];
+          }
+        },
+      });
+    }
+
+    const slug = `${MONTH_NAMES_SHORT[dispatchReportMonth]}_${dispatchReportYear}`;
+    doc.save(`SRK_Dispatched_Report_${slug}.pdf`);
+  };
+
+  // Dedicated 3-Month Dispatched Report PDF (Chairs & Other Furniture separated)
+  const exportThreeMonthDispatchedPDF = () => {
+    const targetMonths: { year: number; month: number; label: string; shortLabel: string }[] = [];
+    for (let offset = 2; offset >= 0; offset--) {
+      const dt = new Date(dispatchReportYear, dispatchReportMonth - offset, 1);
+      targetMonths.push({
+        year: dt.getFullYear(),
+        month: dt.getMonth(),
+        label: `${MONTH_NAMES[dt.getMonth()]} ${dt.getFullYear()}`,
+        shortLabel: `${MONTH_NAMES_SHORT[dt.getMonth()]}_${dt.getFullYear()}`,
+      });
+    }
+
+    const monthKeySet = new Set(targetMonths.map((m) => `${m.year}-${m.month}`));
+    const getRefDate = (o: ParsedMetricOrder) =>
+      dispatchDateBasis === 'dispatch_date' ? o.dispatchDate : o.date;
+
+    const orders3m = parsedOrders
+      .filter((o) => {
+        if (!o.isDispatched) return false;
+        const dt = getRefDate(o);
+        return Boolean(dt && monthKeySet.has(`${dt.getFullYear()}-${dt.getMonth()}`));
+      })
+      .sort((a, b) => ((b.dispatchDate || b.date).getTime() - (a.dispatchDate || a.date).getTime()));
+
+    if (orders3m.length === 0) {
+      alert(`No dispatched orders found across ${targetMonths[0].label} – ${targetMonths[2].label}.`);
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const fmtRs = (n: number) => `Rs. ${Math.round(n).toLocaleString('en-IN')}`;
+    const fmtPct = (part: number, total: number) =>
+      total > 0 ? `${((part / total) * 100).toFixed(1)}%` : '0.0%';
+    const basisLabel =
+      dispatchDateBasis === 'same_month'
+        ? 'Booked & Dispatched Same Month'
+        : dispatchDateBasis === 'dispatch_date'
+          ? 'By Dispatch Date'
+          : 'By Order Date';
+    const spanTitle = `${targetMonths[0].label} — ${targetMonths[2].label}`;
+
+    const totOrders = orders3m.length;
+    const totFull = orders3m.filter((o) => o.dispatchState === 'Full Dispatched').length;
+    const totPartial = orders3m.filter((o) => o.dispatchState === 'Partial Dispatched').length;
+    const totDispQty = orders3m.reduce((s, o) => s + o.dispatchedUnits, 0);
+    const totOrdQty = orders3m.reduce((s, o) => s + o.units, 0);
+    const totDispAmt = orders3m.reduce((s, o) => s + o.dispatchedAmount, 0);
+    const totPendingAmt = orders3m.reduce((s, o) => s + o.pendingDispatchAmount, 0);
+    const totChairQty = orders3m.reduce((s, o) => s + o.dispatchedChairUnits, 0);
+    const totChairAmt = orders3m.reduce((s, o) => s + o.dispatchedChairAmount, 0);
+    const totOtherQty = orders3m.reduce((s, o) => s + o.dispatchedOtherUnits, 0);
+    const totOtherAmt = orders3m.reduce((s, o) => s + o.dispatchedOtherAmount, 0);
+
+    doc.setFontSize(15);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`SRK Modular — 3-Month Dispatched Report (${spanTitle})`, 14, 15);
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `${basisLabel}  |  Orders: ${totOrders} (${totFull}F/${totPartial}P)  |  Dispatched: ${fmtRs(totDispAmt)}  |  Chairs: ${totChairQty} qty / ${fmtRs(totChairAmt)} (${fmtPct(totChairAmt, totDispAmt)})  |  Furniture: ${totOtherQty} qty / ${fmtRs(totOtherAmt)} (${fmtPct(totOtherAmt, totDispAmt)})`,
+      14,
+      21
+    );
+
+    // 1. Month-by-Month 3-Month Summary Table (with dedicated Chair Qty & Furniture Qty columns)
+    const monthRows = targetMonths.map((m) => {
+      const list = orders3m.filter((o) => {
+        const dt = getRefDate(o);
+        return Boolean(dt && dt.getFullYear() === m.year && dt.getMonth() === m.month);
+      });
+      const mFull = list.filter((o) => o.dispatchState === 'Full Dispatched').length;
+      const mPartial = list.filter((o) => o.dispatchState === 'Partial Dispatched').length;
+      const mDispAmt = list.reduce((s, o) => s + o.dispatchedAmount, 0);
+      const mChairAmt = list.reduce((s, o) => s + o.dispatchedChairAmount, 0);
+      const mChairQty = list.reduce((s, o) => s + o.dispatchedChairUnits, 0);
+      const mOtherAmt = list.reduce((s, o) => s + o.dispatchedOtherAmount, 0);
+      const mOtherQty = list.reduce((s, o) => s + o.dispatchedOtherUnits, 0);
+      const mPending = list.reduce((s, o) => s + o.pendingDispatchAmount, 0);
+      return [
+        m.label,
+        `${list.length} (${mFull}/${mPartial})`,
+        String(list.reduce((s, o) => s + o.dispatchedUnits, 0)),
+        String(mChairQty),
+        fmtRs(mChairAmt),
+        fmtPct(mChairAmt, mDispAmt),
+        String(mOtherQty),
+        fmtRs(mOtherAmt),
+        fmtPct(mOtherAmt, mDispAmt),
+        fmtRs(mDispAmt),
+        fmtRs(mPending),
+      ];
+    });
+    monthRows.push([
+      '3-MONTH TOTAL',
+      `${totOrders} (${totFull}/${totPartial})`,
+      String(totDispQty),
+      String(totChairQty),
+      fmtRs(totChairAmt),
+      fmtPct(totChairAmt, totDispAmt),
+      String(totOtherQty),
+      fmtRs(totOtherAmt),
+      fmtPct(totOtherAmt, totDispAmt),
+      fmtRs(totDispAmt),
+      fmtRs(totPendingAmt),
+    ]);
+
+    autoTable(doc, {
+      startY: 26,
+      head: [['Month', 'Orders (F/P)', 'Total Qty', 'Chair Qty', 'Chairs Dispatched', 'Chair %', 'Furn. Qty', 'Other Furniture Disp.', 'Furn. %', 'Total Dispatched', 'Pending Amt']],
+      body: monthRows,
+      theme: 'grid',
+      headStyles: { fillColor: [91, 33, 182], textColor: 255, fontSize: 7.4, fontStyle: 'bold' },
+      styles: { fontSize: 7.4, cellPadding: 2 },
+      columnStyles: {
+        1: { halign: 'center' },
+        2: { halign: 'center' },
+        3: { halign: 'center' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'center' },
+        7: { halign: 'right' },
+        8: { halign: 'right' },
+        9: { halign: 'right' },
+        10: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === monthRows.length - 1) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    let cursorY = ((doc as any).lastAutoTable?.finalY || 60) + 7;
+
+    // 2. Employee-wise 3-Month Summary (with dedicated Chair Qty & Furniture Qty columns)
+    const empMap = new Map<string, ParsedMetricOrder[]>();
+    orders3m.forEach((o) => {
+      const list = empMap.get(o.employeeKey) || [];
+      list.push(o);
+      empMap.set(o.employeeKey, list);
+    });
+    const empGroups = Array.from(empMap.values()).sort(
+      (a, b) =>
+        b.reduce((s, o) => s + o.dispatchedAmount, 0) - a.reduce((s, o) => s + o.dispatchedAmount, 0)
+    );
+
+    const empRows = empGroups.map((list) => {
+      const eDispAmt = list.reduce((s, o) => s + o.dispatchedAmount, 0);
+      const eChairAmt = list.reduce((s, o) => s + o.dispatchedChairAmount, 0);
+      const eChairQty = list.reduce((s, o) => s + o.dispatchedChairUnits, 0);
+      const eOtherAmt = list.reduce((s, o) => s + o.dispatchedOtherAmount, 0);
+      const eOtherQty = list.reduce((s, o) => s + o.dispatchedOtherUnits, 0);
+      const eFull = list.filter((o) => o.dispatchState === 'Full Dispatched').length;
+      const ePart = list.filter((o) => o.dispatchState === 'Partial Dispatched').length;
+      return [
+        list[0].employee,
+        `${list.length} (${eFull}/${ePart})`,
+        String(list.reduce((s, o) => s + o.dispatchedUnits, 0)),
+        String(eChairQty),
+        fmtRs(eChairAmt),
+        fmtPct(eChairAmt, eDispAmt),
+        String(eOtherQty),
+        fmtRs(eOtherAmt),
+        fmtRs(eDispAmt),
+        fmtRs(list.reduce((s, o) => s + o.pendingDispatchAmount, 0)),
+      ];
+    });
+    empRows.push([
+      'TOTAL',
+      `${totOrders} (${totFull}/${totPartial})`,
+      String(totDispQty),
+      String(totChairQty),
+      fmtRs(totChairAmt),
+      fmtPct(totChairAmt, totDispAmt),
+      String(totOtherQty),
+      fmtRs(totOtherAmt),
+      fmtRs(totDispAmt),
+      fmtRs(totPendingAmt),
+    ]);
+
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['Employee (3 Months)', 'Orders (F/P)', 'Total Qty', 'Chair Qty', 'Chairs Dispatched', 'Chair %', 'Furn. Qty', 'Other Furniture Disp.', 'Total Dispatched', 'Pending Amt']],
+      body: empRows,
+      theme: 'grid',
+      headStyles: { fillColor: [14, 116, 144], textColor: 255, fontSize: 7.4, fontStyle: 'bold' },
+      styles: { fontSize: 7.4, cellPadding: 2 },
+      columnStyles: {
+        1: { halign: 'center' },
+        2: { halign: 'center' },
+        3: { halign: 'center' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'center' },
+        7: { halign: 'right' },
+        8: { halign: 'right' },
+        9: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === empRows.length - 1) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 8;
+
+    // 3. All Dispatched Orders (Last 3 Months — with dedicated Chair Qty & Furniture Qty columns)
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['#', 'Month', 'Order ID', 'Disp. Date', 'Customer', 'Employee', 'Total Qty', 'Chair Qty', 'Chairs Amt', 'Furn. Qty', 'Other Furn.', 'Dispatched Amt', 'Pending Amt']],
+      body: [
+        ...orders3m.map((o, idx) => {
+          const dt = getRefDate(o) || o.date;
+          return [
+            String(idx + 1),
+            `${MONTH_NAMES_SHORT[dt.getMonth()]} ${dt.getFullYear()}`,
+            o.orderNumber,
+            (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+            o.customer,
+            o.employee,
+            `${o.dispatchedUnits}/${o.units}`,
+            String(o.dispatchedChairUnits),
+            o.dispatchedChairAmount > 0 ? fmtRs(o.dispatchedChairAmount) : '-',
+            String(o.dispatchedOtherUnits),
+            o.dispatchedOtherAmount > 0 ? fmtRs(o.dispatchedOtherAmount) : '-',
+            fmtRs(o.dispatchedAmount),
+            fmtRs(o.pendingDispatchAmount),
+          ];
+        }),
+        [
+          '',
+          'TOTAL',
+          `${totOrders} Orders`,
+          '',
+          '',
+          '',
+          `${totDispQty}/${totOrdQty}`,
+          String(totChairQty),
+          fmtRs(totChairAmt),
+          String(totOtherQty),
+          fmtRs(totOtherAmt),
+          fmtRs(totDispAmt),
+          fmtRs(totPendingAmt),
+        ],
+      ],
+      theme: 'striped',
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 6.8, fontStyle: 'bold' },
+      styles: { fontSize: 6.8, cellPadding: 1.6 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 7 },
+        6: { halign: 'center', cellWidth: 13 },
+        7: { halign: 'center', cellWidth: 12 },
+        8: { halign: 'right' },
+        9: { halign: 'center', cellWidth: 12 },
+        10: { halign: 'right' },
+        11: { halign: 'right' },
+        12: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === orders3m.length) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [226, 232, 240];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+
+    // 4. Separate Itemized Table: 3-MONTH DISPATCHED CHAIRS
+    const chairRows3m: any[][] = [];
+    let cSeq = 1;
+    orders3m.forEach((o) => {
+      const dt = getRefDate(o) || o.date;
+      o.dispatchedChairItems.forEach((it) => {
+        chairRows3m.push([
+          String(cSeq++),
+          `${MONTH_NAMES_SHORT[dt.getMonth()]} ${dt.getFullYear()}`,
+          o.orderNumber,
+          (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          it.name,
+          String(it.quantity),
+          fmtRs(it.amount),
+        ]);
+      });
+    });
+
+    if (cursorY > 165) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(91, 33, 182);
+    doc.text(
+      `1. Dispatched Chairs / Seating Items — 3 Months (${totChairQty} qty | ${fmtRs(totChairAmt)} | ${fmtPct(totChairAmt, totDispAmt)})`,
+      14,
+      cursorY
+    );
+    cursorY += 3;
+
+    if (chairRows3m.length === 0) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No chairs dispatched across these 3 months.', 14, cursorY + 4);
+      cursorY += 10;
+    } else {
+      chairRows3m.push([
+        '',
+        'TOTAL CHAIRS',
+        '',
+        '',
+        '',
+        '',
+        `${chairRows3m.length} Line Items`,
+        String(totChairQty),
+        fmtRs(totChairAmt),
+      ]);
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Month', 'Order ID', 'Dispatch Date', 'Customer', 'Employee', 'Chair Item Name', 'Disp. Qty', 'Dispatched Amt']],
+        body: chairRows3m,
+        theme: 'striped',
+        headStyles: { fillColor: [91, 33, 182], textColor: 255, fontSize: 7.4, fontStyle: 'bold' },
+        styles: { fontSize: 7.4, cellPadding: 1.8 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 8 },
+          7: { halign: 'center', cellWidth: 15 },
+          8: { halign: 'right' },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === chairRows3m.length - 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [237, 233, 254];
+          }
+        },
+      });
+      cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+    }
+
+    // 5. Separate Itemized Table: 3-MONTH DISPATCHED OTHER FURNITURE
+    const otherRows3m: any[][] = [];
+    let oSeq = 1;
+    orders3m.forEach((o) => {
+      const dt = getRefDate(o) || o.date;
+      o.dispatchedOtherItems.forEach((it) => {
+        otherRows3m.push([
+          String(oSeq++),
+          `${MONTH_NAMES_SHORT[dt.getMonth()]} ${dt.getFullYear()}`,
+          o.orderNumber,
+          (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          it.name,
+          String(it.quantity),
+          fmtRs(it.amount),
+        ]);
+      });
+    });
+
+    if (cursorY > 165) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(15, 118, 110);
+    doc.text(
+      `2. Dispatched Other Furniture Items — 3 Months (${totOtherQty} qty | ${fmtRs(totOtherAmt)} | ${fmtPct(totOtherAmt, totDispAmt)})`,
+      14,
+      cursorY
+    );
+    cursorY += 3;
+
+    if (otherRows3m.length === 0) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No other furniture items dispatched across these 3 months.', 14, cursorY + 4);
+    } else {
+      otherRows3m.push([
+        '',
+        'TOTAL FURNITURE',
+        '',
+        '',
+        '',
+        '',
+        `${otherRows3m.length} Line Items`,
+        String(totOtherQty),
+        fmtRs(totOtherAmt),
+      ]);
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Month', 'Order ID', 'Dispatch Date', 'Customer', 'Employee', 'Furniture Item Name', 'Disp. Qty', 'Dispatched Amt']],
+        body: otherRows3m,
+        theme: 'striped',
+        headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.4, fontStyle: 'bold' },
+        styles: { fontSize: 7.4, cellPadding: 1.8 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 8 },
+          7: { halign: 'center', cellWidth: 15 },
+          8: { halign: 'right' },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === otherRows3m.length - 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [204, 251, 241];
+          }
+        },
+      });
+    }
+
+    const spanTag = `${targetMonths[0].shortLabel}_to_${targetMonths[2].shortLabel}`;
+    doc.save(`SRK_3_Month_Dispatched_Report_${spanTag}.pdf`);
+  };
+
+  // Dedicated Side-by-Side Monthly Order Booking vs Dispatched PDF
+  const exportBookingVsDispatchedPDF = () => {
+    const monthLabel = `${MONTH_NAMES[dispatchReportMonth]} ${dispatchReportYear}`;
+    const matchesMonth = (dt: Date | null) =>
+      Boolean(dt && dt.getFullYear() === dispatchReportYear && dt.getMonth() === dispatchReportMonth);
+
+    const bookedOrders = parsedOrders
+      .filter((o) => matchesMonth(o.date))
+      .sort((a, b) => b.date.getTime() - a.date.getTime());
+
+    const dispatchedOrders = parsedOrders
+      .filter((o) => {
+        if (!o.isDispatched) return false;
+        if (dispatchDateBasis === 'same_month') {
+          return matchesMonth(o.date) && matchesMonth(o.dispatchDate);
+        }
+        return matchesMonth(dispatchDateBasis === 'dispatch_date' ? o.dispatchDate : o.date);
+      })
+      .sort((a, b) => (b.dispatchDate || b.date).getTime() - (a.dispatchDate || a.date).getTime());
+
+    if (bookedOrders.length === 0 && dispatchedOrders.length === 0) {
+      alert(`No orders booked or dispatched in ${monthLabel}.`);
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const fmtRs = (n: number) => `Rs. ${Math.round(n).toLocaleString('en-IN')}`;
+    const fmtPct = (part: number, total: number) =>
+      total > 0 ? `${((part / total) * 100).toFixed(1)}%` : '0.0%';
+
+    const bTotalAmt = bookedOrders.reduce((s, o) => s + o.revenue, 0);
+    const bUnits = bookedOrders.reduce((s, o) => s + o.units, 0);
+    const bChairQty = bookedOrders.reduce((s, o) => s + o.chairUnits, 0);
+    const bChairAmt = bookedOrders.reduce((s, o) => s + o.chairAmount, 0);
+    const bOtherQty = bookedOrders.reduce((s, o) => s + o.otherFurnitureUnits, 0);
+    const bOtherAmt = bookedOrders.reduce((s, o) => s + o.otherFurnitureAmount, 0);
+    const bReceived = bookedOrders.reduce((s, o) => s + o.receivedAmount, 0);
+    const bRemaining = bookedOrders.reduce((s, o) => s + o.remainingAmount, 0);
+
+    const dTotalAmt = dispatchedOrders.reduce((s, o) => s + o.dispatchedAmount, 0);
+    const dUnits = dispatchedOrders.reduce((s, o) => s + o.dispatchedUnits, 0);
+    const dChairQty = dispatchedOrders.reduce((s, o) => s + o.dispatchedChairUnits, 0);
+    const dChairAmt = dispatchedOrders.reduce((s, o) => s + o.dispatchedChairAmount, 0);
+    const dOtherQty = dispatchedOrders.reduce((s, o) => s + o.dispatchedOtherUnits, 0);
+    const dOtherAmt = dispatchedOrders.reduce((s, o) => s + o.dispatchedOtherAmount, 0);
+    const dFull = dispatchedOrders.filter((o) => o.dispatchState === 'Full Dispatched').length;
+    const dPartial = dispatchedOrders.filter((o) => o.dispatchState === 'Partial Dispatched').length;
+    const dPending = dispatchedOrders.reduce((s, o) => s + o.pendingDispatchAmount, 0);
+
+    const basisLabel =
+      dispatchDateBasis === 'same_month'
+        ? 'Booked & Dispatched in Same Month'
+        : dispatchDateBasis === 'dispatch_date'
+          ? 'Dispatched by Dispatch Date'
+          : 'Dispatched by Order Date';
+
+    doc.setFontSize(15);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`SRK Modular — Order Booking vs Dispatched Report (${monthLabel})`, 14, 15);
+    doc.setFontSize(9.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Booked: ${bookedOrders.length} Orders / ${fmtRs(bTotalAmt)}   |   Dispatched (${basisLabel}): ${dispatchedOrders.length} Orders (${dFull}F/${dPartial}P) / ${fmtRs(dTotalAmt)}   |   Generated: ${new Date().toLocaleDateString('en-IN')}`,
+      14,
+      21
+    );
+
+    // 1. Side-by-Side Comparison Summary Table
+    autoTable(doc, {
+      startY: 26,
+      head: [['Metric', `Order Booking (${monthLabel})`, `Dispatched (${monthLabel})`]],
+      body: [
+        ['Total Orders / Bills', `${bookedOrders.length} Orders`, `${dispatchedOrders.length} Orders (${dFull} Full, ${dPartial} Partial)`],
+        ['Total Amount (INR)', fmtRs(bTotalAmt), fmtRs(dTotalAmt)],
+        ['Total Quantity (Units)', `${bUnits} Units`, `${dUnits} Units`],
+        ['Chairs Quantity & Amount', `${bChairQty} Chairs  |  ${fmtRs(bChairAmt)} (${fmtPct(bChairAmt, bTotalAmt)})`, `${dChairQty} Chairs  |  ${fmtRs(dChairAmt)} (${fmtPct(dChairAmt, dTotalAmt)})`],
+        ['Other Furniture Quantity & Amount', `${bOtherQty} Units  |  ${fmtRs(bOtherAmt)} (${fmtPct(bOtherAmt, bTotalAmt)})`, `${dOtherQty} Units  |  ${fmtRs(dOtherAmt)} (${fmtPct(dOtherAmt, dTotalAmt)})`],
+        ['Payment Received / Remaining (Booked)', `Received: ${fmtRs(bReceived)}  |  Remaining: ${fmtRs(bRemaining)}`, `Partial Pending Dispatch: ${fmtRs(dPending)}`],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 8.2, fontStyle: 'bold' },
+      styles: { fontSize: 8.2, cellPadding: 2.3 },
+      columnStyles: {
+        0: { fontStyle: 'bold', cellWidth: 68 },
+      },
+    });
+
+    let cursorY = ((doc as any).lastAutoTable?.finalY || 72) + 7;
+
+    // 2. Employee-wise Booking vs Dispatched Comparison
+    const allEmpKeys = new Map<string, string>();
+    bookedOrders.forEach((o) => allEmpKeys.set(o.employeeKey, o.employee));
+    dispatchedOrders.forEach((o) => allEmpKeys.set(o.employeeKey, o.employee));
+
+    const empCompRows = Array.from(allEmpKeys.entries()).map(([key, name]) => {
+      const eb = bookedOrders.filter((o) => o.employeeKey === key);
+      const ed = dispatchedOrders.filter((o) => o.employeeKey === key);
+      return [
+        name,
+        String(eb.length),
+        String(eb.reduce((s, o) => s + o.units, 0)),
+        fmtRs(eb.reduce((s, o) => s + o.revenue, 0)),
+        String(ed.length),
+        String(ed.reduce((s, o) => s + o.dispatchedChairUnits, 0)),
+        String(ed.reduce((s, o) => s + o.dispatchedUnits, 0)),
+        fmtRs(ed.reduce((s, o) => s + o.dispatchedAmount, 0)),
+      ];
+    });
+    empCompRows.push([
+      'TOTAL',
+      String(bookedOrders.length),
+      String(bUnits),
+      fmtRs(bTotalAmt),
+      String(dispatchedOrders.length),
+      String(dChairQty),
+      String(dUnits),
+      fmtRs(dTotalAmt),
+    ]);
+
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['Employee', 'Booked Bills', 'Booked Qty', 'Booked Amount', 'Disp. Orders', 'Disp. Chair Qty', 'Disp. Total Qty', 'Dispatched Amount']],
+      body: empCompRows,
+      theme: 'grid',
+      headStyles: { fillColor: [14, 116, 144], textColor: 255, fontSize: 7.8, fontStyle: 'bold' },
+      styles: { fontSize: 7.8, cellPadding: 2.1 },
+      columnStyles: {
+        1: { halign: 'center' },
+        2: { halign: 'center' },
+        3: { halign: 'right' },
+        4: { halign: 'center' },
+        5: { halign: 'center' },
+        6: { halign: 'center' },
+        7: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === empCompRows.length - 1) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+
+    // 3. Detailed Table A: Order Booking in Month
+    if (cursorY > 155) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(30, 64, 175);
+    doc.text(`A. Order Booking — ${monthLabel} (${bookedOrders.length} Orders | ${fmtRs(bTotalAmt)})`, 14, cursorY);
+    cursorY += 3;
+
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['#', 'Order ID', 'Date', 'Customer', 'Employee', 'Qty', 'Chair Qty', 'Chairs Amt', 'Furn. Amt', 'Order Amt', 'Remaining', 'Dispatch']],
+      body: [
+        ...bookedOrders.map((o, idx) => [
+          String(idx + 1),
+          o.orderNumber,
+          o.date.toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          String(o.units),
+          String(o.chairUnits),
+          o.chairAmount > 0 ? fmtRs(o.chairAmount) : '-',
+          o.otherFurnitureAmount > 0 ? fmtRs(o.otherFurnitureAmount) : '-',
+          fmtRs(o.revenue),
+          fmtRs(o.remainingAmount),
+          o.dispatchState,
+        ]),
+        [
+          '',
+          'TOTAL',
+          '',
+          `${bookedOrders.length} Orders`,
+          '',
+          String(bUnits),
+          String(bChairQty),
+          fmtRs(bChairAmt),
+          fmtRs(bOtherAmt),
+          fmtRs(bTotalAmt),
+          fmtRs(bRemaining),
+          '',
+        ],
+      ],
+      theme: 'striped',
+      headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 6.9, fontStyle: 'bold' },
+      styles: { fontSize: 6.9, cellPadding: 1.6 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 7 },
+        5: { halign: 'center', cellWidth: 11 },
+        6: { halign: 'center', cellWidth: 13 },
+        7: { halign: 'right' },
+        8: { halign: 'right' },
+        9: { halign: 'right' },
+        10: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === bookedOrders.length) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [219, 234, 254];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+
+    // 4. Detailed Table B: Dispatched in Month
+    if (cursorY > 155) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(14, 116, 144);
+    doc.text(`B. Dispatched — ${monthLabel} (${dispatchedOrders.length} Orders | ${dUnits} Units | ${fmtRs(dTotalAmt)})`, 14, cursorY);
+    cursorY += 3;
+
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['#', 'Order ID', 'Disp. Date', 'Customer', 'Employee', 'Status', 'Total Qty', 'Chair Qty', 'Chairs Amt', 'Furn. Qty', 'Furn. Amt', 'Dispatched Amt', 'Pending Amt']],
+      body: [
+        ...dispatchedOrders.map((o, idx) => [
+          String(idx + 1),
+          o.orderNumber,
+          (o.dispatchDate || o.date).toLocaleDateString('en-IN'),
+          o.customer,
+          o.employee,
+          o.dispatchState === 'Full Dispatched' ? 'Full' : 'Partial',
+          `${o.dispatchedUnits}/${o.units}`,
+          String(o.dispatchedChairUnits),
+          o.dispatchedChairAmount > 0 ? fmtRs(o.dispatchedChairAmount) : '-',
+          String(o.dispatchedOtherUnits),
+          o.dispatchedOtherAmount > 0 ? fmtRs(o.dispatchedOtherAmount) : '-',
+          fmtRs(o.dispatchedAmount),
+          fmtRs(o.pendingDispatchAmount),
+        ]),
+        [
+          '',
+          'TOTAL',
+          '',
+          `${dispatchedOrders.length} Orders`,
+          '',
+          '',
+          String(dUnits),
+          String(dChairQty),
+          fmtRs(dChairAmt),
+          String(dOtherQty),
+          fmtRs(dOtherAmt),
+          fmtRs(dTotalAmt),
+          fmtRs(dPending),
+        ],
+      ],
+      theme: 'striped',
+      headStyles: { fillColor: [14, 116, 144], textColor: 255, fontSize: 6.8, fontStyle: 'bold' },
+      styles: { fontSize: 6.8, cellPadding: 1.6 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 7 },
+        5: { halign: 'center', cellWidth: 12 },
+        6: { halign: 'center', cellWidth: 13 },
+        7: { halign: 'center', cellWidth: 12 },
+        8: { halign: 'right' },
+        9: { halign: 'center', cellWidth: 12 },
+        10: { halign: 'right' },
+        11: { halign: 'right' },
+        12: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.row.index === dispatchedOrders.length) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [207, 250, 254];
+        }
+      },
+    });
+
+    const slug = `${MONTH_NAMES_SHORT[dispatchReportMonth]}_${dispatchReportYear}`;
+    doc.save(`SRK_Booking_vs_Dispatched_${slug}.pdf`);
+  };
+
+  // Download Per-Employee (or All Employees) Monthly Orders as Excel (.xlsx)
+  const exportEmployeeOrdersExcel = (targetEmployeeKey?: string | null) => {
+    const selectedList = targetEmployeeKey
+      ? employeeBillStats.filter((e) => e.key === targetEmployeeKey)
+      : employeeBillStats;
+
+    if (selectedList.length === 0) {
+      alert('No employee orders found for the selected period.');
+      return;
+    }
+
+    const fmtPct = (part: number, total: number) =>
+      total > 0 ? `${((part / total) * 100).toFixed(1)}%` : '0.0%';
+
+    const periodSlug = businessMetrics.title.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const workbook = XLSX.utils.book_new();
+
+    const buildOrderRows = (ordersList: ParsedMetricOrder[]) => {
+      const sorted = [...ordersList].sort((a, b) => b.date.getTime() - a.date.getTime());
+      const rows: Record<string, any>[] = sorted.map((o, idx) => ({
+        'S.No': idx + 1,
+        'Order ID': o.orderNumber,
+        'Order Date': o.date.toLocaleDateString('en-IN'),
+        'Customer Name': o.customer,
+        'Employee': o.employee,
+        'Quantity': o.units,
+        'Chairs Qty': o.chairUnits,
+        'Chairs Amount (INR)': Math.round(o.chairAmount),
+        'Chairs %': fmtPct(o.chairAmount, o.revenue),
+        'Other Furniture Qty': o.otherFurnitureUnits,
+        'Other Furniture Amount (INR)': Math.round(o.otherFurnitureAmount),
+        'Other Furniture %': fmtPct(o.otherFurnitureAmount, o.revenue),
+        'Amount (INR)': Math.round(o.revenue),
+        'Received Amount (INR)': Math.round(o.receivedAmount),
+        'Received In (Bank)': formatBankMapSummary(o.receivedByBankMap, 'Rs. '),
+        'Remaining Amount (INR)': Math.round(o.remainingAmount),
+        'Payment Status': o.paymentStatus,
+      }));
+      const totalChairAmt = sorted.reduce((acc, o) => acc + o.chairAmount, 0);
+      const totalOtherAmt = sorted.reduce((acc, o) => acc + o.otherFurnitureAmount, 0);
+      const totalRevAmt = sorted.reduce((acc, o) => acc + o.revenue, 0);
+      rows.push({
+        'S.No': '',
+        'Order ID': 'TOTAL',
+        'Order Date': '',
+        'Customer Name': `${sorted.length} Orders`,
+        'Employee': '',
+        'Quantity': sorted.reduce((acc, o) => acc + o.units, 0),
+        'Chairs Qty': sorted.reduce((acc, o) => acc + o.chairUnits, 0),
+        'Chairs Amount (INR)': Math.round(totalChairAmt),
+        'Chairs %': fmtPct(totalChairAmt, totalRevAmt),
+        'Other Furniture Qty': sorted.reduce((acc, o) => acc + o.otherFurnitureUnits, 0),
+        'Other Furniture Amount (INR)': Math.round(totalOtherAmt),
+        'Other Furniture %': fmtPct(totalOtherAmt, totalRevAmt),
+        'Amount (INR)': Math.round(totalRevAmt),
+        'Received Amount (INR)': Math.round(sorted.reduce((acc, o) => acc + o.receivedAmount, 0)),
+        'Received In (Bank)': '',
+        'Remaining Amount (INR)': Math.round(sorted.reduce((acc, o) => acc + o.remainingAmount, 0)),
+        'Payment Status': '',
+      });
+      return rows;
+    };
+
+    const sanitizeSheetName = (name: string, used: Set<string>) => {
+      let clean = name.replace(/[\\/*?:[\]]/g, '').trim().slice(0, 28) || 'Employee';
+      let candidate = clean;
+      let suffix = 2;
+      while (used.has(candidate.toLowerCase())) {
+        candidate = `${clean.slice(0, 25)}_${suffix++}`;
+      }
+      used.add(candidate.toLowerCase());
+      return candidate;
+    };
+
+    const usedSheetNames = new Set<string>();
+
+    if (!targetEmployeeKey) {
+      // 1. Employee Summary sheet
+      const summaryRows: Record<string, any>[] = selectedList.map((emp, idx) => ({
+        'S.No': idx + 1,
+        'Employee': emp.name,
+        'Bill Count': emp.billCount,
+        'Total Quantity': emp.totalUnits,
+        'Chairs Qty': emp.chairUnits,
+        'Chairs Amount (INR)': Math.round(emp.chairAmount),
+        'Chairs %': fmtPct(emp.chairAmount, emp.totalRevenue),
+        'Other Furniture Qty': emp.otherFurnitureUnits,
+        'Other Furniture Amount (INR)': Math.round(emp.otherFurnitureAmount),
+        'Other Furniture %': fmtPct(emp.otherFurnitureAmount, emp.totalRevenue),
+        'Total Amount (INR)': Math.round(emp.totalRevenue),
+        'Received Amount (INR)': Math.round(emp.totalReceived),
+        'Received By Bank': emp.bankBreakdownText,
+        'Remaining Amount (INR)': Math.round(emp.totalRemaining),
+      }));
+      const grandChairAmt = selectedList.reduce((acc, e) => acc + e.chairAmount, 0);
+      const grandOtherAmt = selectedList.reduce((acc, e) => acc + e.otherFurnitureAmount, 0);
+      const grandRevAmt = selectedList.reduce((acc, e) => acc + e.totalRevenue, 0);
+      summaryRows.push({
+        'S.No': '',
+        'Employee': 'GRAND TOTAL',
+        'Bill Count': selectedList.reduce((acc, e) => acc + e.billCount, 0),
+        'Total Quantity': selectedList.reduce((acc, e) => acc + e.totalUnits, 0),
+        'Chairs Qty': selectedList.reduce((acc, e) => acc + e.chairUnits, 0),
+        'Chairs Amount (INR)': Math.round(grandChairAmt),
+        'Chairs %': fmtPct(grandChairAmt, grandRevAmt),
+        'Other Furniture Qty': selectedList.reduce((acc, e) => acc + e.otherFurnitureUnits, 0),
+        'Other Furniture Amount (INR)': Math.round(grandOtherAmt),
+        'Other Furniture %': fmtPct(grandOtherAmt, grandRevAmt),
+        'Total Amount (INR)': Math.round(grandRevAmt),
+        'Received Amount (INR)': Math.round(selectedList.reduce((acc, e) => acc + e.totalReceived, 0)),
+        'Received By Bank': '',
+        'Remaining Amount (INR)': Math.round(selectedList.reduce((acc, e) => acc + e.totalRemaining, 0)),
+      });
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(summaryRows),
+        sanitizeSheetName('Employee Summary', usedSheetNames)
+      );
+
+      // 2. Combined All Orders sheet grouped by employee
+      const allGrouped = selectedList.flatMap((emp) =>
+        [...emp.orders].sort((a, b) => b.date.getTime() - a.date.getTime())
+      );
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(buildOrderRows(allGrouped)),
+        sanitizeSheetName('All Orders', usedSheetNames)
+      );
+
+      // 3. Dedicated sheet for each employee
+      selectedList.forEach((emp) => {
+        XLSX.utils.book_append_sheet(
+          workbook,
+          XLSX.utils.json_to_sheet(buildOrderRows(emp.orders)),
+          sanitizeSheetName(emp.name, usedSheetNames)
+        );
+      });
+
+      XLSX.writeFile(workbook, `SRK_Employee_Orders_${periodSlug}.xlsx`);
+    } else {
+      const emp = selectedList[0];
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(buildOrderRows(emp.orders)),
+        sanitizeSheetName(emp.name, usedSheetNames)
+      );
+      const empSlug = emp.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+      XLSX.writeFile(workbook, `SRK_Orders_${empSlug}_${periodSlug}.xlsx`);
+    }
+  };
+
+  // Download Per-Employee (or All Employees) Monthly Orders as PDF (.pdf)
+  const exportEmployeeOrdersPDF = (targetEmployeeKey?: string | null) => {
+    const selectedList = targetEmployeeKey
+      ? employeeBillStats.filter((e) => e.key === targetEmployeeKey)
+      : employeeBillStats;
+
+    if (selectedList.length === 0) {
+      alert('No employee orders found for the selected period.');
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const fmtRs = (n: number) => `Rs. ${Math.round(n).toLocaleString('en-IN')}`;
+    const periodSlug = businessMetrics.title.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const titleSuffix = targetEmployeeKey ? selectedList[0].name : 'All Employees';
+
+    doc.setFontSize(15);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`SRK Modular — Employee Orders Report (${titleSuffix})`, 14, 15);
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Period: ${businessMetrics.title}   |   Generated: ${new Date().toLocaleDateString('en-IN')}`,
+      14,
+      21
+    );
+
+    let cursorY = 27;
+
+    // Summary Table (shown when exporting all employees or 1 employee)
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['Employee', 'Bills', 'Qty', 'Chairs Amt', 'Other Furn. Amt', 'Total Amount', 'Received', 'Received In (Bank)', 'Remaining']],
+      body: [
+        ...selectedList.map((emp) => [
+          emp.name,
+          String(emp.billCount),
+          String(emp.totalUnits),
+          `${fmtRs(emp.chairAmount)} (${emp.chairUnits})`,
+          `${fmtRs(emp.otherFurnitureAmount)} (${emp.otherFurnitureUnits})`,
+          fmtRs(emp.totalRevenue),
+          fmtRs(emp.totalReceived),
+          emp.bankBreakdownText,
+          fmtRs(emp.totalRemaining),
+        ]),
+        ...(selectedList.length > 1
+          ? [[
+              'GRAND TOTAL',
+              String(selectedList.reduce((acc, e) => acc + e.billCount, 0)),
+              String(selectedList.reduce((acc, e) => acc + e.totalUnits, 0)),
+              `${fmtRs(selectedList.reduce((acc, e) => acc + e.chairAmount, 0))} (${selectedList.reduce((acc, e) => acc + e.chairUnits, 0)})`,
+              `${fmtRs(selectedList.reduce((acc, e) => acc + e.otherFurnitureAmount, 0))} (${selectedList.reduce((acc, e) => acc + e.otherFurnitureUnits, 0)})`,
+              fmtRs(selectedList.reduce((acc, e) => acc + e.totalRevenue, 0)),
+              fmtRs(selectedList.reduce((acc, e) => acc + e.totalReceived, 0)),
+              '',
+              fmtRs(selectedList.reduce((acc, e) => acc + e.totalRemaining, 0)),
+            ]]
+          : []),
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 8.5, fontStyle: 'bold' },
+      styles: { fontSize: 8.5, cellPadding: 2.5 },
+      didParseCell: (data) => {
+        if (selectedList.length > 1 && data.section === 'body' && data.row.index === selectedList.length) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+
+    cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 8;
+
+    // Detailed Orders Table per employee
+    selectedList.forEach((emp) => {
+      if (cursorY > 170) {
+        doc.addPage();
+        cursorY = 16;
+      }
+      doc.setFontSize(11);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `${emp.name} — ${emp.billCount} ${emp.billCount === 1 ? 'Bill' : 'Bills'} | Qty: ${emp.totalUnits} | Amount: ${fmtRs(emp.totalRevenue)} | Remaining: ${fmtRs(emp.totalRemaining)}`,
+        14,
+        cursorY
+      );
+      cursorY += 3.5;
+
+      const sortedOrders = [...emp.orders].sort((a, b) => b.date.getTime() - a.date.getTime());
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['#', 'Order ID', 'Date', 'Customer', 'Qty', 'Chairs Amt', 'Other Furn.', 'Total Amt', 'Received', 'Bank', 'Remaining', 'Status']],
+        body: [
+          ...sortedOrders.map((o, idx) => [
+            String(idx + 1),
+            o.orderNumber,
+            o.date.toLocaleDateString('en-IN'),
+            o.customer,
+            String(o.units),
+            o.chairAmount > 0 ? `${fmtRs(o.chairAmount)} (${o.chairUnits})` : '-',
+            o.otherFurnitureAmount > 0 ? `${fmtRs(o.otherFurnitureAmount)} (${o.otherFurnitureUnits})` : '-',
+            fmtRs(o.revenue),
+            fmtRs(o.receivedAmount),
+            formatBankMapSummary(o.receivedByBankMap, 'Rs. '),
+            fmtRs(o.remainingAmount),
+            o.paymentStatus,
+          ]),
+          [
+            '',
+            'TOTAL',
+            '',
+            `${sortedOrders.length} Orders`,
+            String(emp.totalUnits),
+            `${fmtRs(emp.chairAmount)} (${emp.chairUnits})`,
+            `${fmtRs(emp.otherFurnitureAmount)} (${emp.otherFurnitureUnits})`,
+            fmtRs(emp.totalRevenue),
+            fmtRs(emp.totalReceived),
+            '',
+            fmtRs(emp.totalRemaining),
+            '',
+          ],
+        ],
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.2, fontStyle: 'bold' },
+        styles: { fontSize: 7.2, cellPadding: 1.8 },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 8 },
+          4: { halign: 'center', cellWidth: 11 },
+          5: { halign: 'right' },
+          6: { halign: 'right' },
+          7: { halign: 'right' },
+          8: { halign: 'right' },
+          10: { halign: 'right' },
+          11: { halign: 'center', cellWidth: 15 },
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === sortedOrders.length) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fillColor = [226, 232, 240];
+          }
+        },
+      });
+
+      cursorY = ((doc as any).lastAutoTable?.finalY || cursorY) + 9;
+    });
+
+    const empSlug = targetEmployeeKey
+      ? selectedList[0].name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')
+      : 'All_Employees';
+    doc.save(`SRK_Orders_${empSlug}_${periodSlug}.pdf`);
+  };
+
   // Current Date vs Previous Month Same Date Revenue Benchmark
   const benchmarkCurrentDateMetrics = useMemo(() => {
     const targetYear = metricsGranularity === 'month' ? metricsYear : todayDateObj.getFullYear();
@@ -694,9 +3485,20 @@ export function AnalyticsTab() {
         rows.push({
           "Order ID": o.orderNumber,
           "Customer": o.customer,
+          "Employee": o.employee,
           "Date": o.date.toLocaleDateString('en-IN'),
-          "Units": o.units,
-          "Order Amount (INR)": o.revenue,
+          "Quantity": o.units,
+          "Chairs Qty": o.chairUnits,
+          "Chairs Amount (INR)": Math.round(o.chairAmount),
+          "Order Chair %": o.revenue > 0 ? `${((o.chairAmount / o.revenue) * 100).toFixed(1)}%` : '0.0%',
+          "Other Furniture Qty": o.otherFurnitureUnits,
+          "Other Furniture Amount (INR)": Math.round(o.otherFurnitureAmount),
+          "Order Other %": o.revenue > 0 ? `${((o.otherFurnitureAmount / o.revenue) * 100).toFixed(1)}%` : '0.0%',
+          "Order Amount (INR)": Math.round(o.revenue),
+          "Received Amount (INR)": Math.round(o.receivedAmount),
+          "Received In (Bank)": formatBankMapSummary(o.receivedByBankMap, 'Rs. '),
+          "Remaining Amount (INR)": Math.round(o.remainingAmount),
+          "Payment Status": o.paymentStatus,
           "Contribution %": businessMetrics.current.totalRevenue > 0
             ? `${((o.revenue / businessMetrics.current.totalRevenue) * 100).toFixed(1)}%`
             : '0%'
@@ -1827,6 +4629,277 @@ export function AnalyticsTab() {
           </div>
         </div>
 
+        {/* BILL COUNT PER EMPLOYEE */}
+        <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
+              <Users className="w-4 h-4 text-blue-600" />
+              Bill Count per Employee ({businessMetrics.title})
+            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedEmployeeName && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedEmployeeKey(null)}
+                  className="text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-0.5 rounded-full transition-colors cursor-pointer"
+                >
+                  Filtered: {selectedEmployeeName} ×
+                </button>
+              )}
+              <span className="text-[11px] font-semibold text-slate-500">
+                {employeeBillStats.length} {employeeBillStats.length === 1 ? 'Employee' : 'Employees'} • {businessMetrics.current.totalBills} Total Bills
+              </span>
+              {employeeBillStats.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => exportEmployeeOrdersExcel(selectedEmployeeKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
+                    title={selectedEmployeeName ? `Download ${selectedEmployeeName}'s orders (Excel)` : 'Download all employees orders (Excel)'}
+                  >
+                    <Download className="w-3 h-3" />
+                    {selectedEmployeeName ? 'Excel' : 'All Excel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportEmployeeOrdersPDF(selectedEmployeeKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
+                    title={selectedEmployeeName ? `Download ${selectedEmployeeName}'s orders (PDF)` : 'Download all employees orders (PDF)'}
+                  >
+                    <FileText className="w-3 h-3" />
+                    {selectedEmployeeName ? 'PDF' : 'All PDF'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {employeeBillStats.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">
+              No bills recorded for this period yet.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {employeeBillStats.map((emp) => {
+                const isSelected = selectedEmployeeKey === emp.key;
+                const initials = emp.name
+                  .split(' ')
+                  .map((p) => p[0])
+                  .join('')
+                  .slice(0, 2)
+                  .toUpperCase();
+                return (
+                  <div
+                    key={emp.key}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      setSelectedEmployeeKey((prev) => (prev === emp.key ? null : emp.key))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedEmployeeKey((prev) => (prev === emp.key ? null : emp.key));
+                      }
+                    }}
+                    className={`text-left bg-white p-3.5 rounded-xl border transition-all cursor-pointer ${
+                      isSelected
+                        ? 'border-blue-500 ring-2 ring-blue-100 shadow-xs'
+                        : 'border-slate-200/90 hover:border-blue-300 hover:shadow-xs'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-700 font-black text-[11px] flex items-center justify-center shrink-0">
+                          {initials}
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 truncate" title={emp.name}>
+                          {emp.name}
+                        </p>
+                      </div>
+                      <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded shrink-0">
+                        {emp.billSharePct.toFixed(0)}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-xl font-black text-slate-900">{emp.billCount}</span>
+                        <span className="text-[11px] font-bold text-slate-500">
+                          {emp.billCount === 1 ? 'Bill' : 'Bills'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-500">
+                        {emp.totalUnits} qty
+                      </span>
+                    </div>
+
+                    <div className="mt-2 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 rounded-full transition-all"
+                        style={{ width: `${Math.max(4, Math.round(emp.billSharePct))}%` }}
+                      />
+                    </div>
+
+                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] font-semibold text-slate-500 gap-2">
+                      <span className="font-bold text-emerald-700 truncate" title="Total Order Amount">
+                        Amt: ₹{Math.round(emp.totalRevenue).toLocaleString('en-IN')}
+                      </span>
+                      <span
+                        className={`font-bold truncate ${emp.totalRemaining > 0 ? 'text-amber-700' : 'text-emerald-600'}`}
+                        title="Total Remaining Amount"
+                      >
+                        Rem: ₹{Math.round(emp.totalRemaining).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] font-semibold gap-2">
+                      <span className="text-violet-700 truncate" title={`Chairs (${emp.chairUnits} qty)`}>
+                        Chairs: ₹{Math.round(emp.chairAmount).toLocaleString('en-IN')} ({emp.chairUnits})
+                      </span>
+                      <span className="text-teal-700 truncate" title={`Other Furniture (${emp.otherFurnitureUnits} qty)`}>
+                        Other: ₹{Math.round(emp.otherFurnitureAmount).toLocaleString('en-IN')} ({emp.otherFurnitureUnits})
+                      </span>
+                    </div>
+
+                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-semibold text-slate-400 truncate">
+                        Avg ₹{Math.round(emp.aov).toLocaleString('en-IN')}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportEmployeeOrdersExcel(emp.key);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold transition-colors cursor-pointer"
+                          title={`Download ${emp.name}'s orders as Excel`}
+                        >
+                          <Download className="w-2.5 h-2.5" />
+                          Excel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportEmployeeOrdersPDF(emp.key);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold transition-colors cursor-pointer"
+                          title={`Download ${emp.name}'s orders as PDF`}
+                        >
+                          <FileText className="w-2.5 h-2.5" />
+                          PDF
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* CHAIRS VS OTHER FURNITURE SALES SPLIT */}
+        <div className="bg-white border border-slate-200/90 rounded-xl p-4 space-y-3 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
+              <Layers className="w-4 h-4 text-violet-600" />
+              Chairs vs Other Furniture Breakdown ({businessMetrics.title}{selectedEmployeeName ? ` • ${selectedEmployeeName}` : ''})
+            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold text-slate-500">
+                Total: ₹{Math.round(categoryRevenueBreakdown.totalAmount).toLocaleString('en-IN')}
+              </span>
+              <button
+                type="button"
+                onClick={exportLastThreeMonthsExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
+                title="Download Last 3 Months Excel (3-Month Summary, Employee Summary, All Orders, Chairs Items & Other Furniture Items)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Last 3 Months Excel
+              </button>
+              {filteredPeriodOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={exportChairsVsOtherPDF}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
+                  title="Download Chairs vs Other Furniture itemized PDF report"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Download PDF
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {/* Chairs Card */}
+            <div className="bg-violet-50/60 border border-violet-200/80 rounded-xl p-4 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-violet-700">
+                    Chairs / Seating
+                  </p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    ₹{Math.round(categoryRevenueBreakdown.chairAmount).toLocaleString('en-IN')}
+                  </p>
+                </div>
+                <span className="text-xs font-black text-violet-700 bg-white border border-violet-200 px-2.5 py-1 rounded-lg">
+                  {categoryRevenueBreakdown.chairPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-violet-200/70 flex items-center justify-between text-[11px] font-bold text-violet-900/80">
+                <span>{categoryRevenueBreakdown.chairUnits} Chairs Sold</span>
+                <span>Across {categoryRevenueBreakdown.ordersWithChairs} {categoryRevenueBreakdown.ordersWithChairs === 1 ? 'Order' : 'Orders'}</span>
+              </div>
+            </div>
+
+            {/* Other Furniture Card */}
+            <div className="bg-teal-50/60 border border-teal-200/80 rounded-xl p-4 flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-teal-700">
+                    Other Furniture (Tables, Workstations, Storage &amp; More)
+                  </p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    ₹{Math.round(categoryRevenueBreakdown.otherFurnitureAmount).toLocaleString('en-IN')}
+                  </p>
+                </div>
+                <span className="text-xs font-black text-teal-700 bg-white border border-teal-200 px-2.5 py-1 rounded-lg">
+                  {categoryRevenueBreakdown.otherPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-teal-200/70 flex items-center justify-between text-[11px] font-bold text-teal-900/80">
+                <span>{categoryRevenueBreakdown.otherFurnitureUnits} Units Sold</span>
+                <span>Across {categoryRevenueBreakdown.ordersWithOther} {categoryRevenueBreakdown.ordersWithOther === 1 ? 'Order' : 'Orders'}</span>
+              </div>
+            </div>
+          </div>
+
+          {categoryRevenueBreakdown.totalAmount > 0 && (
+            <div className="space-y-1">
+              <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden flex">
+                <div
+                  className="h-full bg-violet-600 transition-all"
+                  style={{ width: `${categoryRevenueBreakdown.chairPct}%` }}
+                  title={`Chairs: ${categoryRevenueBreakdown.chairPct.toFixed(1)}%`}
+                />
+                <div
+                  className="h-full bg-teal-500 transition-all"
+                  style={{ width: `${categoryRevenueBreakdown.otherPct}%` }}
+                  title={`Other Furniture: ${categoryRevenueBreakdown.otherPct.toFixed(1)}%`}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                <span className="text-violet-700">● Chairs ({categoryRevenueBreakdown.chairPct.toFixed(1)}%)</span>
+                <span className="text-teal-700">● Other Furniture ({categoryRevenueBreakdown.otherPct.toFixed(1)}%)</span>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* DETAILED DRILLDOWN & TABLES BASED ON MODE */}
 
         {/* 1. YEAR-WISE DRILLDOWN: 12 Months Matrix & 4 Quarters Breakdown */}
@@ -1964,11 +5037,11 @@ export function AnalyticsTab() {
                 Customer Bills & Product Basket Breakdown ({MONTH_NAMES[metricsMonth]} {metricsYear})
               </h4>
               <span className="text-xs font-semibold text-slate-500">
-                {businessMetrics.current.orders.length} Invoices Processed
+                {filteredPeriodOrders.length} {selectedEmployeeName ? `of ${businessMetrics.current.orders.length} ` : ''}Invoices Processed
               </span>
             </div>
 
-            {businessMetrics.current.orders.length === 0 ? (
+            {filteredPeriodOrders.length === 0 ? (
               <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200">
                 <p className="text-xs font-bold text-slate-500">No customer bills recorded in {MONTH_NAMES[metricsMonth]} {metricsYear}.</p>
                 <p className="text-[11px] text-slate-400 mt-1">Select another month or check newly created orders.</p>
@@ -1980,14 +5053,19 @@ export function AnalyticsTab() {
                     <tr>
                       <th className="py-3 px-4">Order ID</th>
                       <th className="py-3 px-4">Customer Name</th>
+                      <th className="py-3 px-4">Employee</th>
                       <th className="py-3 px-4">Bill Date</th>
-                      <th className="py-3 px-4 text-center">Product Units</th>
+                      <th className="py-3 px-4 text-center">Quantity</th>
+                      <th className="py-3 px-4 text-right">Chairs Amt</th>
+                      <th className="py-3 px-4 text-right">Other Furn.</th>
                       <th className="py-3 px-4 text-right">Bill Amount (INR)</th>
+                      <th className="py-3 px-4">Received In (Bank)</th>
+                      <th className="py-3 px-4 text-right">Remaining Amount</th>
                       <th className="py-3 px-4 text-right">Revenue Share</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {businessMetrics.current.orders.map((o, idx) => {
+                    {filteredPeriodOrders.map((o, idx) => {
                       const share = businessMetrics.current.totalRevenue > 0 
                         ? (o.revenue / businessMetrics.current.totalRevenue) * 100 
                         : 0;
@@ -1995,14 +5073,35 @@ export function AnalyticsTab() {
                         <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-3 px-4 font-extrabold text-indigo-600">{o.orderNumber}</td>
                           <td className="py-3 px-4 font-bold text-slate-900">{o.customer}</td>
+                          <td className="py-3 px-4 font-semibold text-slate-600">{o.employee}</td>
                           <td className="py-3 px-4 text-slate-500 font-semibold">{o.date.toLocaleDateString('en-IN')}</td>
                           <td className="py-3 px-4 text-center">
                             <span className="font-extrabold text-slate-800 bg-slate-100 px-2.5 py-0.5 rounded-md">
                               {o.units} units
                             </span>
                           </td>
+                          <td className="py-3 px-4 text-right font-bold text-violet-700">
+                            {o.chairAmount > 0 ? `₹${Math.round(o.chairAmount).toLocaleString('en-IN')}` : '-'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-teal-700">
+                            {o.otherFurnitureAmount > 0 ? `₹${Math.round(o.otherFurnitureAmount).toLocaleString('en-IN')}` : '-'}
+                          </td>
                           <td className="py-3 px-4 text-right font-extrabold text-slate-900">
                             ₹{Math.round(o.revenue).toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3 px-4">
+                            {o.receivedBanks === '-' ? (
+                              <span className="text-slate-400 font-semibold">-</span>
+                            ) : (
+                              <span className="inline-block text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-md">
+                                {o.receivedBanks}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-extrabold">
+                            <span className={o.remainingAmount > 0 ? 'text-amber-700' : 'text-emerald-600'}>
+                              ₹{Math.round(o.remainingAmount).toLocaleString('en-IN')}
+                            </span>
                           </td>
                           <td className="py-3 px-4 text-right font-bold text-emerald-700">
                             {share.toFixed(1)}%
@@ -2026,11 +5125,11 @@ export function AnalyticsTab() {
                 Custom Window Bill Registry ({businessMetrics.title})
               </h4>
               <span className="text-xs font-semibold text-slate-500">
-                {businessMetrics.current.orders.length} Bills in Selected Span
+                {filteredPeriodOrders.length} {selectedEmployeeName ? `of ${businessMetrics.current.orders.length} ` : ''}Bills in Selected Span
               </span>
             </div>
 
-            {businessMetrics.current.orders.length === 0 ? (
+            {filteredPeriodOrders.length === 0 ? (
               <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200">
                 <p className="text-xs font-bold text-slate-500">No bills found in the selected date window.</p>
                 <p className="text-[11px] text-slate-400 mt-1">Adjust start date or end date to broaden your search.</p>
@@ -2042,14 +5141,19 @@ export function AnalyticsTab() {
                     <tr>
                       <th className="py-3 px-4">Order ID</th>
                       <th className="py-3 px-4">Customer Name</th>
+                      <th className="py-3 px-4">Employee</th>
                       <th className="py-3 px-4">Bill Date</th>
-                      <th className="py-3 px-4 text-center">Units Sold</th>
+                      <th className="py-3 px-4 text-center">Quantity</th>
+                      <th className="py-3 px-4 text-right">Chairs Amt</th>
+                      <th className="py-3 px-4 text-right">Other Furn.</th>
                       <th className="py-3 px-4 text-right">Bill Amount (INR)</th>
+                      <th className="py-3 px-4">Received In (Bank)</th>
+                      <th className="py-3 px-4 text-right">Remaining Amount</th>
                       <th className="py-3 px-4 text-right">Contribution %</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {businessMetrics.current.orders.map((o, idx) => {
+                    {filteredPeriodOrders.map((o, idx) => {
                       const share = businessMetrics.current.totalRevenue > 0 
                         ? (o.revenue / businessMetrics.current.totalRevenue) * 100 
                         : 0;
@@ -2057,10 +5161,31 @@ export function AnalyticsTab() {
                         <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-3 px-4 font-extrabold text-indigo-600">{o.orderNumber}</td>
                           <td className="py-3 px-4 font-bold text-slate-900">{o.customer}</td>
+                          <td className="py-3 px-4 font-semibold text-slate-600">{o.employee}</td>
                           <td className="py-3 px-4 text-slate-500 font-semibold">{o.date.toLocaleDateString('en-IN')}</td>
                           <td className="py-3 px-4 text-center font-bold text-slate-800">{o.units}</td>
+                          <td className="py-3 px-4 text-right font-bold text-violet-700">
+                            {o.chairAmount > 0 ? `₹${Math.round(o.chairAmount).toLocaleString('en-IN')}` : '-'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-teal-700">
+                            {o.otherFurnitureAmount > 0 ? `₹${Math.round(o.otherFurnitureAmount).toLocaleString('en-IN')}` : '-'}
+                          </td>
                           <td className="py-3 px-4 text-right font-extrabold text-slate-900">
                             ₹{Math.round(o.revenue).toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3 px-4">
+                            {o.receivedBanks === '-' ? (
+                              <span className="text-slate-400 font-semibold">-</span>
+                            ) : (
+                              <span className="inline-block text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-md">
+                                {o.receivedBanks}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-extrabold">
+                            <span className={o.remainingAmount > 0 ? 'text-amber-700' : 'text-emerald-600'}>
+                              ₹{Math.round(o.remainingAmount).toLocaleString('en-IN')}
+                            </span>
                           </td>
                           <td className="py-3 px-4 text-right font-bold text-emerald-700">
                             {share.toFixed(1)}%
@@ -2072,6 +5197,307 @@ export function AnalyticsTab() {
                 </table>
               </div>
             )}
+          </div>
+        )}
+      </section>
+
+      {/* MONTHLY DISPATCHED REPORT SECTION */}
+      <section className="bg-white border border-slate-200/90 rounded-2xl shadow-sm p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="p-2 bg-cyan-50 text-cyan-700 rounded-xl">
+                <Truck className="w-5 h-5" />
+              </span>
+              <h3 className="text-lg font-black text-slate-900">
+                Monthly Dispatched Report ({monthlyDispatchReport.monthLabel})
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 font-medium mt-1">
+              Track how many orders, units, and total ₹ value were dispatched in any month, plus pending dispatch balance.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Date Basis Toggle */}
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => setDispatchDateBasis('dispatch_date')}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  dispatchDateBasis === 'dispatch_date'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                By Dispatch Date
+              </button>
+              <button
+                type="button"
+                onClick={() => setDispatchDateBasis('order_date')}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  dispatchDateBasis === 'order_date'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                By Order Date
+              </button>
+              <button
+                type="button"
+                onClick={() => setDispatchDateBasis('same_month')}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  dispatchDateBasis === 'same_month'
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+                title="Only orders BOTH booked AND dispatched in this selected month"
+              >
+                Booked &amp; Dispatched
+              </button>
+            </div>
+
+            {/* Month & Year Picker */}
+            <select
+              value={dispatchReportMonth}
+              onChange={(e) => setDispatchReportMonth(Number(e.target.value))}
+              className="text-xs font-bold text-slate-800 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 cursor-pointer"
+            >
+              {MONTH_NAMES.map((mName, idx) => (
+                <option key={mName} value={idx}>{mName}</option>
+              ))}
+            </select>
+            <select
+              value={dispatchReportYear}
+              onChange={(e) => setDispatchReportYear(Number(e.target.value))}
+              className="text-xs font-bold text-slate-800 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 cursor-pointer"
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={exportMonthlyDispatchedExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Excel
+            </button>
+            <button
+              type="button"
+              onClick={exportMonthlyDispatchedPDF}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              PDF
+            </button>
+            <button
+              type="button"
+              onClick={exportThreeMonthDispatchedPDF}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-800 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+              title="Download 3-Month Dispatched Report PDF (Month Summary, By Employee, Dispatched Orders, Chairs Items & Other Furniture Items)"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              3-Month PDF
+            </button>
+            <button
+              type="button"
+              onClick={exportBookingVsDispatchedPDF}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+              title="Download Side-by-Side Order Booking vs Dispatched PDF for the selected month"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Booking vs Dispatched PDF
+            </button>
+          </div>
+        </div>
+
+        {/* Dispatched KPI Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-cyan-50/60 border border-cyan-200/80 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-cyan-800">Dispatched Value</p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              ₹{Math.round(monthlyDispatchReport.totalDispatchedAmount).toLocaleString('en-IN')}
+            </p>
+            <p className="text-[11px] font-semibold text-cyan-900/80 mt-2">
+              {monthlyDispatchReport.totalPartialPendingAmount > 0
+                ? `₹${Math.round(monthlyDispatchReport.totalPartialPendingAmount).toLocaleString('en-IN')} left on partial orders`
+                : '100% value cleared on dispatched orders'}
+            </p>
+          </div>
+
+          <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">Dispatched Orders</p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              {monthlyDispatchReport.totalDispatchedOrders}{' '}
+              <span className="text-xs font-bold text-slate-500">Orders</span>
+            </p>
+            <p className="text-[11px] font-semibold text-emerald-900/80 mt-2">
+              {monthlyDispatchReport.fullCount} Full • {monthlyDispatchReport.partialCount} Partial
+            </p>
+          </div>
+
+          <div className="bg-indigo-50/60 border border-indigo-200/80 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Dispatched Quantity</p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              {monthlyDispatchReport.totalDispatchedUnits}{' '}
+              <span className="text-xs font-bold text-slate-500">Units</span>
+            </p>
+            <p className="text-[11px] font-semibold text-indigo-900/80 mt-2">
+              Out of {monthlyDispatchReport.totalOrderedUnitsOnDispatched} ordered units
+            </p>
+          </div>
+
+          <div className="bg-amber-50/60 border border-amber-200/80 rounded-xl p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+              Pending Dispatch ({MONTH_NAMES_SHORT[dispatchReportMonth]} Orders)
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              ₹{Math.round(monthlyDispatchReport.monthPendingAmount).toLocaleString('en-IN')}
+            </p>
+            <p className="text-[11px] font-semibold text-amber-900/80 mt-2">
+              {monthlyDispatchReport.monthPendingOrders.length} Orders • {monthlyDispatchReport.monthPendingUnits} Units pending
+            </p>
+          </div>
+        </div>
+
+        {/* Dispatched Chairs vs Other Furniture Split */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="bg-violet-50/60 border border-violet-200/80 rounded-xl p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-violet-700">
+                Dispatched Chairs / Seating
+              </p>
+              <p className="text-xl font-black text-slate-900 mt-0.5">
+                ₹{Math.round(monthlyDispatchReport.totalDispatchedChairAmount).toLocaleString('en-IN')}
+              </p>
+              <p className="text-[11px] font-semibold text-violet-900/80 mt-1">
+                {monthlyDispatchReport.totalDispatchedChairUnits} Chairs • {monthlyDispatchReport.dispatchedOrdersWithChairs} Orders
+              </p>
+            </div>
+            <span className="text-xs font-black text-violet-700 bg-white border border-violet-200 px-2.5 py-1 rounded-lg">
+              {monthlyDispatchReport.dispatchedChairPct.toFixed(1)}%
+            </span>
+          </div>
+
+          <div className="bg-teal-50/60 border border-teal-200/80 rounded-xl p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-teal-700">
+                Dispatched Other Furniture
+              </p>
+              <p className="text-xl font-black text-slate-900 mt-0.5">
+                ₹{Math.round(monthlyDispatchReport.totalDispatchedOtherAmount).toLocaleString('en-IN')}
+              </p>
+              <p className="text-[11px] font-semibold text-teal-900/80 mt-1">
+                {monthlyDispatchReport.totalDispatchedOtherUnits} Units • {monthlyDispatchReport.dispatchedOrdersWithOther} Orders
+              </p>
+            </div>
+            <span className="text-xs font-black text-teal-700 bg-white border border-teal-200 px-2.5 py-1 rounded-lg">
+              {monthlyDispatchReport.dispatchedOtherPct.toFixed(1)}%
+            </span>
+          </div>
+        </div>
+
+        {/* Employee-wise Dispatched Pills */}
+        {monthlyDispatchReport.byEmployee.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+            <span className="text-[11px] font-black uppercase tracking-wider text-slate-600 mr-1">
+              Dispatched By Employee:
+            </span>
+            {monthlyDispatchReport.byEmployee.map((e) => (
+              <span
+                key={e.key}
+                className="inline-flex items-center gap-1.5 text-xs font-bold bg-white border border-slate-200 text-slate-800 px-3 py-1 rounded-lg shadow-2xs"
+              >
+                <span>{e.name}</span>
+                <span className="text-cyan-700">{e.dispatchedOrders} ord</span>
+                <span className="text-slate-400">•</span>
+                <span className="text-emerald-700">₹{Math.round(e.dispatchedAmount).toLocaleString('en-IN')}</span>
+                <span className="text-slate-400">•</span>
+                <span className="text-indigo-700">{e.dispatchedUnits} qty</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Dispatched Orders Table */}
+        {monthlyDispatchReport.dispatchedOrders.length === 0 ? (
+          <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+            <p className="text-xs font-bold text-slate-500">
+              No dispatched orders found for {monthlyDispatchReport.monthLabel}.
+            </p>
+            <p className="text-[11px] text-slate-400 mt-1">
+              Try switching Month/Year or toggling between &ldquo;By Dispatch Date&rdquo; and &ldquo;By Order Date&rdquo;.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[11px] border-b border-slate-200">
+                <tr>
+                  <th className="py-3 px-4">Order ID</th>
+                  <th className="py-3 px-4">Dispatch Date</th>
+                  <th className="py-3 px-4">Customer</th>
+                  <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4 text-center">Status</th>
+                  <th className="py-3 px-4 text-center">Dispatched Qty</th>
+                  <th className="py-3 px-4 text-right">Chairs Disp.</th>
+                  <th className="py-3 px-4 text-right">Other Furn.</th>
+                  <th className="py-3 px-4 text-right">Dispatched Amt</th>
+                  <th className="py-3 px-4 text-right">Pending Amt</th>
+                  <th className="py-3 px-4">Challan / Vehicle</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                {monthlyDispatchReport.dispatchedOrders.map((o, idx) => (
+                  <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-3 px-4 font-extrabold text-indigo-600">{o.orderNumber}</td>
+                    <td className="py-3 px-4 font-semibold text-slate-600">
+                      {(o.dispatchDate || o.date).toLocaleDateString('en-IN')}
+                    </td>
+                    <td className="py-3 px-4 font-bold text-slate-900">{o.customer}</td>
+                    <td className="py-3 px-4 font-semibold text-slate-600">{o.employee}</td>
+                    <td className="py-3 px-4 text-center">
+                      <span
+                        className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          o.dispatchState === 'Full Dispatched'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {o.dispatchState === 'Full Dispatched' ? 'Full' : 'Partial'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-center font-bold text-slate-800">
+                      {o.dispatchedUnits} / {o.units}
+                    </td>
+                    <td className="py-3 px-4 text-right font-bold text-violet-700">
+                      {o.dispatchedChairAmount > 0
+                        ? `₹${Math.round(o.dispatchedChairAmount).toLocaleString('en-IN')} (${o.dispatchedChairUnits})`
+                        : '-'}
+                    </td>
+                    <td className="py-3 px-4 text-right font-bold text-teal-700">
+                      {o.dispatchedOtherAmount > 0
+                        ? `₹${Math.round(o.dispatchedOtherAmount).toLocaleString('en-IN')} (${o.dispatchedOtherUnits})`
+                        : '-'}
+                    </td>
+                    <td className="py-3 px-4 text-right font-extrabold text-emerald-700">
+                      ₹{Math.round(o.dispatchedAmount).toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-3 px-4 text-right font-bold">
+                      <span className={o.pendingDispatchAmount > 0 ? 'text-amber-700' : 'text-slate-400'}>
+                        ₹{Math.round(o.pendingDispatchAmount).toLocaleString('en-IN')}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-slate-500 text-[11px] font-semibold">
+                      {[o.challanNumbers, o.vehicleNumber].filter(Boolean).join(' • ') || '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

@@ -5,6 +5,7 @@ import {
   Factory, 
   Truck, 
   CreditCard,
+  Wallet,
   BarChart3,
   Users,
   LogOut,
@@ -33,6 +34,7 @@ const navigation = [
   { name: 'Dispatched', icon: Truck, section: 'Operations' },
   { name: 'Installation', icon: Wrench, section: 'Operations' },
   { name: 'Payments', icon: CreditCard, section: 'Operations' },
+  { name: 'Expenses', icon: Wallet, section: 'Operations' },
   { name: 'Analytics', icon: BarChart3, section: 'Analytics' },
 ] as const;
 

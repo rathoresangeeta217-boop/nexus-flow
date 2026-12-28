@@ -29,6 +29,7 @@ export interface DeliveryChallanRecord {
   driverMobile?: string;
   logisticCharges?: string;
   reasonForTransport?: string;
+  resetAt?: string;
   items: {
     productId?: string;
     name: string;
@@ -87,8 +88,13 @@ export interface OrderDetails {
   installationHelpers?: string;
   installationDate?: string;
   deliveryDate?: string;
+  firstChallanDate?: string;
+  scheduledAt?: string;
+  dispatchedConfirmedAt?: string;
+  challanDownloadedForCurrentBatch?: boolean;
   scheduledReason?: 'CUSTOMER ISSUE' | 'LOGISTIC ISSUE' | 'PAYMENT DELAY' | 'UNSATISFACTION' | string;
   deliveryChallans?: DeliveryChallanRecord[];
+  archivedChallans?: DeliveryChallanRecord[];
   sourceQuotationId?: string;
   sourceQuotationNo?: string;
 }
@@ -299,6 +305,9 @@ export const resetOrderToPendingDispatch = async (order: Order): Promise<string>
     installerName: _in,
     installationHelpers: _ih,
     installationDate: _id,
+    challanDownloadedForCurrentBatch: _cd,
+    scheduledAt: _sa,
+    dispatchedConfirmedAt: _dca,
     ...restDetails
   } = currentDetails;
 
@@ -309,10 +318,36 @@ export const resetOrderToPendingDispatch = async (order: Order): Promise<string>
     isDispatched: false,
   }));
 
+  // Preserve permanent challan history and firstChallanDate when resetting scheduled quantities
+  const nowIso = new Date().toISOString();
+  const existingActiveChallans = Array.isArray(currentDetails.deliveryChallans)
+    ? currentDetails.deliveryChallans
+    : [];
+  const existingArchivedChallans = Array.isArray(currentDetails.archivedChallans)
+    ? currentDetails.archivedChallans
+    : [];
+  const newlyArchived = existingActiveChallans.map((ch) => ({
+    ...ch,
+    resetAt: ch.resetAt || nowIso,
+  }));
+  const mergedArchivedChallans = [...existingArchivedChallans, ...newlyArchived];
+
+  const allHistoricalDates = [...mergedArchivedChallans]
+    .map((ch) => ch.createdAt)
+    .filter((d): d is string => Boolean(d))
+    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+
+  const preservedFirstChallanDate =
+    currentDetails.firstChallanDate ||
+    allHistoricalDates[0] ||
+    undefined;
+
   const cleanedDetails = removeUndefined({
     ...restDetails,
     products: resetProducts,
     deliveryChallans: [],
+    archivedChallans: mergedArchivedChallans.length > 0 ? mergedArchivedChallans : undefined,
+    firstChallanDate: preservedFirstChallanDate,
   });
 
   // Update persistent local cache and live subscribers immediately
