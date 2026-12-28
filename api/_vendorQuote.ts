@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminFirestore } from './_firebaseAdmin.js';
+import { getAdminFirestore, getFieldValue } from './_firebaseAdmin.js';
 import { ADMIN_ROLES, verifyRequestAuth } from './_auth.js';
 import { isValidFirestoreDocId } from './_firestoreRest.js';
 import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit.js';
@@ -228,7 +227,7 @@ export default async function handler(req: any, res: any) {
       const updates: Record<string, any> = {
         status: 'submitted',
         submittedAt: new Date().toISOString(),
-        updatedAt: FieldValue.serverTimestamp(),
+        updatedAt: getFieldValue().serverTimestamp(),
       };
       if (Array.isArray(existing.items) && existing.items.length > 0) {
         updates.items = updatedItems;

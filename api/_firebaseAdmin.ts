@@ -1,16 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  initializeApp,
-  getApps,
-  cert,
-  applicationDefault,
-  type App,
-  type ServiceAccount,
-} from 'firebase-admin/app';
-import { getAuth, type Auth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { getAppCheck, type AppCheck } from 'firebase-admin/app-check';
+import { createRequire } from 'node:module';
+import type { App, ServiceAccount } from 'firebase-admin/app';
+import type { Auth } from 'firebase-admin/auth';
+import type { Firestore } from 'firebase-admin/firestore';
+import type { AppCheck } from 'firebase-admin/app-check';
+
+const requireAdmin = createRequire(import.meta.url);
 
 export class AdminSdkNotConfiguredError extends Error {
   public readonly statusCode = 503;
@@ -86,7 +82,6 @@ function parseServiceAccountFromEnv(): ServiceAccount | null {
 
 export function isAdminSdkConfigured(): boolean {
   if (parseServiceAccountFromEnv()) return true;
-  // Running on GCP/Cloud Run/Firebase Hosting with metadata server credentials
   if (process.env.K_SERVICE || process.env.FUNCTION_TARGET || process.env.GCLOUD_PROJECT) {
     return true;
   }
@@ -99,7 +94,9 @@ let cachedFirestore: Firestore | null = null;
 export function getAdminApp(): App {
   if (cachedAdminApp) return cachedAdminApp;
 
-  const existing = getApps()[0];
+  const adminAppMod = requireAdmin('firebase-admin/app') as typeof import('firebase-admin/app');
+
+  const existing = adminAppMod.getApps()[0];
   if (existing) {
     cachedAdminApp = existing;
     return existing;
@@ -109,16 +106,16 @@ export function getAdminApp(): App {
   const serviceAccount = parseServiceAccountFromEnv();
 
   if (serviceAccount) {
-    cachedAdminApp = initializeApp({
-      credential: cert(serviceAccount),
+    cachedAdminApp = adminAppMod.initializeApp({
+      credential: adminAppMod.cert(serviceAccount),
       projectId: (serviceAccount as any).project_id || projectId,
     });
     return cachedAdminApp;
   }
 
   if (process.env.K_SERVICE || process.env.FUNCTION_TARGET || process.env.GCLOUD_PROJECT) {
-    cachedAdminApp = initializeApp({
-      credential: applicationDefault(),
+    cachedAdminApp = adminAppMod.initializeApp({
+      credential: adminAppMod.applicationDefault(),
       projectId,
     });
     return cachedAdminApp;
@@ -128,17 +125,30 @@ export function getAdminApp(): App {
 }
 
 export function getAdminAuth(): Auth {
-  return getAuth(getAdminApp());
+  const adminAuthMod = requireAdmin('firebase-admin/auth') as typeof import('firebase-admin/auth');
+  return adminAuthMod.getAuth(getAdminApp());
 }
 
 export function getAdminAppCheck(): AppCheck {
-  return getAppCheck(getAdminApp());
+  const adminAppCheckMod = requireAdmin('firebase-admin/app-check') as typeof import('firebase-admin/app-check');
+  return adminAppCheckMod.getAppCheck(getAdminApp());
 }
 
 export function getAdminFirestore(): Firestore {
   if (cachedFirestore) return cachedFirestore;
+  const adminFsMod = requireAdmin('firebase-admin/firestore') as typeof import('firebase-admin/firestore');
   const app = getAdminApp();
   const { databaseId } = loadFirebaseProjectIdentifiers();
-  cachedFirestore = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  cachedFirestore = databaseId ? adminFsMod.getFirestore(app, databaseId) : adminFsMod.getFirestore(app);
   return cachedFirestore;
+}
+
+export function getFieldValue(): typeof import('firebase-admin/firestore').FieldValue {
+  const adminFsMod = requireAdmin('firebase-admin/firestore') as typeof import('firebase-admin/firestore');
+  return adminFsMod.FieldValue;
+}
+
+export function getTimestamp(): typeof import('firebase-admin/firestore').Timestamp {
+  const adminFsMod = requireAdmin('firebase-admin/firestore') as typeof import('firebase-admin/firestore');
+  return adminFsMod.Timestamp;
 }

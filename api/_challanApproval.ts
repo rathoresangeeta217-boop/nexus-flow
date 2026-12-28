@@ -1,5 +1,4 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminFirestore } from './_firebaseAdmin.js';
+import { getAdminFirestore, getFieldValue } from './_firebaseAdmin.js';
 import { ADMIN_ROLES, verifyRequestAuth } from './_auth.js';
 import { isValidFirestoreDocId } from './_firestoreRest.js';
 
@@ -75,7 +74,7 @@ export default async function handler(req: any, res: any) {
         'details.challanApprovedBy': actor.email || actor.uid,
         'details.challanApprovedByUid': actor.uid,
         'details.challanApprovedAt': new Date().toISOString(),
-        updatedAt: FieldValue.serverTimestamp(),
+        updatedAt: getFieldValue().serverTimestamp(),
       });
 
       return res.status(200).json({

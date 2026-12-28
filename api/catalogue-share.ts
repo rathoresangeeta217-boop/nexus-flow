@@ -1,6 +1,51 @@
-import { fetchCatalogueByIdFromFirestoreRest, isValidFirestoreDocId } from './_firestoreRest.js';
+import fs from 'node:fs';
+import path from 'node:path';
 
+const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const DATA_URL_IMAGE_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function getFirestoreBaseUrl(): string {
+  let projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0388415499';
+  let databaseId =
+    process.env.FIREBASE_DATABASE_ID ||
+    'ai-studio-nexusflowenterpr-71986131-a5cc-4eb8-8637-e19c6c912d2c';
+
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+        projectId = parsed.projectId.trim();
+      }
+      if (typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
+        databaseId = parsed.firestoreDatabaseId.trim();
+      }
+    }
+  } catch {}
+
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents`;
+}
+
+async function fetchCatalogueDocDirect(catalogueId: string): Promise<Record<string, any> | null> {
+  const baseUrl = getFirestoreBaseUrl();
+  const resp = await fetch(`${baseUrl}/catalogues/${encodeURIComponent(catalogueId)}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw new Error(`Firestore REST catalogue error ${resp.status}`);
+  const rawDoc = (await resp.json()) as { fields?: Record<string, any> };
+  const f = rawDoc?.fields || {};
+  return {
+    title: f.title?.stringValue || 'Product Catalogue',
+    category: f.category?.stringValue || 'General',
+    description: f.description?.stringValue || '',
+    driveUrl: f.driveUrl?.stringValue || '',
+    coverImageData: f.coverImageData?.stringValue || '',
+  };
+}
 
 function getImageDimensions(buf: Buffer, mime: string): { width: number; height: number } | null {
   try {
@@ -88,12 +133,12 @@ export default async function handler(req: any, res: any) {
   const rawId = Array.isArray(req.query?.id) ? req.query.id[0] : req.query?.id;
   const origin = getRequestOrigin(req);
 
-  if (!isValidFirestoreDocId(rawId)) {
+  if (typeof rawId !== 'string' || !SAFE_DOC_ID_RE.test(rawId)) {
     return res.redirect(302, `${origin}/catalogues`);
   }
 
   try {
-    const docData = await fetchCatalogueByIdFromFirestoreRest(rawId);
+    const docData = await fetchCatalogueDocDirect(rawId);
     if (!docData) {
       return res.redirect(302, `${origin}/catalogues`);
     }

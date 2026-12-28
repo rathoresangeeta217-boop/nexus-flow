@@ -8,8 +8,7 @@
  */
 
 import crypto from 'node:crypto';
-import { Timestamp } from 'firebase-admin/firestore';
-import { getAdminFirestore, isAdminSdkConfigured } from './_firebaseAdmin.js';
+import { getAdminFirestore, isAdminSdkConfigured, getTimestamp } from './_firebaseAdmin.js';
 
 export interface RateLimitOptions {
   namespace: string;
@@ -142,8 +141,8 @@ async function checkFirestoreRateLimit(opts: RateLimitOptions): Promise<RateLimi
           namespace: opts.namespace,
           windowStartMs: now,
           count: 1,
-          expiresAt: Timestamp.fromMillis(now + opts.windowMs + 60_000),
-          updatedAt: Timestamp.fromMillis(now),
+          expiresAt: getTimestamp().fromMillis(now + opts.windowMs + 60_000),
+          updatedAt: getTimestamp().fromMillis(now),
         });
         return {
           allowed: true,
@@ -164,7 +163,7 @@ async function checkFirestoreRateLimit(opts: RateLimitOptions): Promise<RateLimi
       const nextCount = prevCount + 1;
       tx.update(docRef, {
         count: nextCount,
-        updatedAt: Timestamp.fromMillis(now),
+        updatedAt: getTimestamp().fromMillis(now),
       });
       return {
         allowed: true,

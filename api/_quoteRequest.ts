@@ -1,5 +1,4 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminFirestore } from './_firebaseAdmin.js';
+import { getAdminFirestore, getFieldValue } from './_firebaseAdmin.js';
 import { isValidFirestoreDocId } from './_firestoreRest.js';
 import { applyRateLimitHeaders, checkSharedRateLimit, getClientIp } from './_rateLimit.js';
 import { verifyAppCheckHeader } from './_appCheck.js';
@@ -200,8 +199,8 @@ export default async function handler(req: any, res: any) {
       signedByEmail: '',
       signedByRole: 'customer_request',
       signedAt: today.toISOString(),
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
+      createdAt: getFieldValue().serverTimestamp(),
+      updatedAt: getFieldValue().serverTimestamp(),
     };
 
     const ref = await db.collection('quotations').add(docPayload);

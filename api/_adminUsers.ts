@@ -1,5 +1,4 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminAuth, getAdminFirestore } from './_firebaseAdmin.js';
+import { getAdminAuth, getAdminFirestore, getFieldValue } from './_firebaseAdmin.js';
 import {
   isValidAppRole,
   SUPER_ADMIN_ROLES,
@@ -116,8 +115,8 @@ export default async function handler(req: any, res: any) {
           role,
           isActive: true,
           ...(Array.isArray(cleanTabs) ? { allowedTabs: cleanTabs } : {}),
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
+          createdAt: getFieldValue().serverTimestamp(),
+          updatedAt: getFieldValue().serverTimestamp(),
           updatedBy: actor.uid,
         },
         { merge: true }
@@ -196,12 +195,12 @@ export default async function handler(req: any, res: any) {
         email: targetAuthUser.email || '',
         role: nextRole,
         isActive: nextActive,
-        updatedAt: FieldValue.serverTimestamp(),
+        updatedAt: getFieldValue().serverTimestamp(),
         updatedBy: actor.uid,
       };
       if (cleanName) firestoreUpdates.displayName = cleanName;
       if (cleanTabs === null) {
-        firestoreUpdates.allowedTabs = FieldValue.delete();
+        firestoreUpdates.allowedTabs = getFieldValue().delete();
       } else if (Array.isArray(cleanTabs)) {
         firestoreUpdates.allowedTabs =
           targetUid === actor.uid && !cleanTabs.includes('Users')
