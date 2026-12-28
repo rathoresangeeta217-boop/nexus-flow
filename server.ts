@@ -23,13 +23,13 @@ import {
   verifyRequestAuth,
 } from "./api/_auth";
 import { allowedRolesForCachedCollection } from "./api/cached-collection/[name]";
-import adminUsersHandler from "./api/admin/users";
+import adminUsersHandler from "./api/_adminUsers";
 import catalogueCoverHandler from "./api/catalogue-cover";
 import catalogueShareHandler from "./api/catalogue-share";
-import publicQuoteRequestHandler from "./api/public/quote-request";
-import challanApprovalHandler from "./api/orders/challan-approval";
-import vendorQuoteHandler from "./api/vendor-quote";
-import cspReportHandler from "./api/csp-report";
+import publicQuoteRequestHandler from "./api/_quoteRequest";
+import challanApprovalHandler from "./api/_challanApproval";
+import vendorQuoteHandler from "./api/_vendorQuote";
+import cspReportHandler from "./api/_cspReport";
 import { applySecurityHeaders } from "./api/_securityHeaders";
 
 // Lazy initialization of Gemini client (always reads latest env key if updated)

@@ -1,7 +1,7 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminFirestore } from '../_firebaseAdmin';
-import { ADMIN_ROLES, verifyRequestAuth } from '../_auth';
-import { isValidFirestoreDocId } from '../_firestoreRest';
+import { getAdminFirestore } from './_firebaseAdmin';
+import { ADMIN_ROLES, verifyRequestAuth } from './_auth';
+import { isValidFirestoreDocId } from './_firestoreRest';
 
 const ALLOWED_STATUSES = new Set(['Approved', 'Rejected']);
 

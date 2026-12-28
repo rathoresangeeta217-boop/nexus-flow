@@ -49,6 +49,26 @@
       "destination": "/api/catalogue-share?id=:id"
     },
     {
+      "source": "/api/admin/users",
+      "destination": "/api/secure?route=admin-users"
+    },
+    {
+      "source": "/api/orders/challan-approval",
+      "destination": "/api/secure?route=challan-approval"
+    },
+    {
+      "source": "/api/public/quote-request",
+      "destination": "/api/secure?route=quote-request"
+    },
+    {
+      "source": "/api/vendor-quote",
+      "destination": "/api/secure?route=vendor-quote"
+    },
+    {
+      "source": "/api/csp-report",
+      "destination": "/api/secure?route=csp-report"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },

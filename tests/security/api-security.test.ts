@@ -21,9 +21,9 @@ import {
 import {
   createVendorQuoteToken,
   verifyVendorQuoteToken,
-} from '../../api/vendor-quote';
+} from '../../api/_vendorQuote';
 import { allowedRolesForCachedCollection } from '../../api/cached-collection/[name]';
-import publicQuoteRequestHandler from '../../api/public/quote-request';
+import publicQuoteRequestHandler from '../../api/_quoteRequest';
 import { SECURITY_HEADERS } from '../../api/_securityHeaders';
 import { checkSharedRateLimit } from '../../api/_rateLimit';
 import { verifyAppCheckHeader } from '../../api/_appCheck';
