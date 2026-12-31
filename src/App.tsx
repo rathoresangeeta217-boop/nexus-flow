@@ -10,6 +10,7 @@ import { VendorQuoteForm } from './components/VendorQuoteForm';
 import { TabName, ShowroomSubTab } from './types';
 import { AdminApprovalView } from './components/AdminApprovalView';
 import { ShowroomQrDetailPage } from './components/ShowroomQrDetailPage';
+import { DynamicQrRedirectPage } from './components/DynamicQrRedirectPage';
 import { ScannerOnlyApp } from './components/ScannerOnlyApp';
 import { useAuth } from './contexts/AuthContext';
 import { AuthView } from './components/AuthView';
@@ -332,6 +333,11 @@ export default function App() {
   const [approvalOrderId, setApprovalOrderId] = useState<string | null>(null);
   const [scannedQrCode, setScannedQrCode] = useState<string | null>(null);
   const [qrLandingProduct, setQrLandingProduct] = useState<{ token: string; qrCode: string } | null>(null);
+  const [dynamicQrRouteCode, setDynamicQrRouteCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const m = window.location.pathname.match(/^\/q\/([^/?#]+)\/?$/i);
+    return m && m[1] ? decodeURIComponent(m[1]).trim().toUpperCase() : null;
+  });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
 
@@ -390,7 +396,7 @@ export default function App() {
   const requiresAuthSplash =
     isAdminLoginUrl(currentPath) || isAdminPanelUrl(currentPath) || isAdminSession;
 
-  if (loading && requiresAuthSplash && !isProductUrl(currentPath) && !qrLandingProduct) {
+  if (loading && requiresAuthSplash && !isProductUrl(currentPath) && !qrLandingProduct && !dynamicQrRouteCode) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
         <div className="w-12 h-12 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg animate-pulse mb-3">
@@ -399,6 +405,25 @@ export default function App() {
         <p className="text-slate-700 font-bold text-sm tracking-wide">SRK Modular Furniture co.</p>
         <span className="text-xs text-slate-400 mt-1">Starting showroom visualizer...</span>
       </div>
+    );
+  }
+
+  if (dynamicQrRouteCode) {
+    return (
+      <DynamicQrRedirectPage
+        qrCode={dynamicQrRouteCode}
+        onResolvedProduct={(productId, code) => {
+          setDynamicQrRouteCode(null);
+          setQrLandingProduct({ token: productId, qrCode: code });
+        }}
+        onGoHome={() => {
+          setDynamicQrRouteCode(null);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/');
+            setCurrentPath('/');
+          }
+        }}
+      />
     );
   }
 

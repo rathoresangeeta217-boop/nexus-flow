@@ -14,7 +14,9 @@ import { NewProductModal } from '../components/NewProductModal';
 import { BulkProductUploadModal } from '../components/BulkProductUploadModal';
 import { CategoryQualityModal } from '../components/CategoryQualityModal';
 import { ExecutiveTablePriceMatrixModal } from '../components/ExecutiveTablePriceMatrixModal';
-import { ShoppingCart, Search, Menu, SlidersHorizontal, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, Trash2, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn } from 'lucide-react';
+import { ProductQrSetupModal } from '../components/ProductQrSetupModal';
+import { DynamicQrLink, getQrLinksForProduct } from '../lib/qrLinks';
+import { ShoppingCart, Search, Menu, SlidersHorizontal, Star, Zap, ChevronLeft, ChevronRight, ChevronDown, ArrowRight, CheckCircle2, Share2, X, Upload, ImagePlus, Plus, Layers, Check, ImageIcon, RotateCw, Boxes, Maximize2, Minimize2, ZoomIn, ZoomOut, FileText, Sparkles, Loader2, Camera, Edit, Trash2, FileSpreadsheet, IndianRupee, RefreshCw, AlertTriangle, LogIn, QrCode } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // custom image component defined at bottom of file
 import { getProductFile, getProductImages, getVariantFile, compressImageFile, saveProductFile, saveProductImages } from '../lib/fileStorage';
@@ -194,6 +196,8 @@ export function StorefrontTab({
   const [bannerUploadError, setBannerUploadError] = useState<string | null>(null);
   const bannerInputRef = React.useRef<HTMLInputElement | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(initialProduct || null);
+  const [isProductQrModalOpen, setIsProductQrModalOpen] = useState(false);
+  const [selectedProductQrLinks, setSelectedProductQrLinks] = useState<DynamicQrLink[]>([]);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [selectedSizeVariantId, setSelectedSizeVariantId] = useState<string | null>(null);
   const [selectedSideStorageVariantId, setSelectedSideStorageVariantId] = useState<string | null>(null);
@@ -501,6 +505,25 @@ export function StorefrontTab({
       setIsUploadingBanner(false);
     }
   };
+
+  useEffect(() => {
+    const pid = selectedProduct?.docId || selectedProduct?.id || '';
+    if (!canManageStorefront || !pid || pid === 'alfa_workstation_default') {
+      setSelectedProductQrLinks([]);
+      return;
+    }
+    let cancelled = false;
+    getQrLinksForProduct(pid)
+      .then((list) => {
+        if (!cancelled) setSelectedProductQrLinks(list);
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedProductQrLinks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProduct?.docId, selectedProduct?.id, canManageStorefront]);
 
   // Immediately display a scanned product or fetch a single doc by ID without waiting for the full catalog
   useEffect(() => {
@@ -3831,6 +3854,20 @@ export function StorefrontTab({
                           <span>Add To Quote</span>
                         </button>
                       </div>
+                      {canManageStorefront && selectedProduct.docId && selectedProduct.docId !== 'alfa_workstation_default' && (
+                        <button
+                          type="button"
+                          onClick={() => setIsProductQrModalOpen(true)}
+                          className="mt-2.5 h-11 px-4 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer text-sm w-full"
+                        >
+                          <QrCode className="w-4 h-4 shrink-0" />
+                          <span>
+                            {selectedProductQrLinks.length > 0
+                              ? `Setup QR Code (${selectedProductQrLinks.length} Linked)`
+                              : 'Setup QR Code'}
+                          </span>
+                        </button>
+                      )}
                       {isSelectedExecutiveTable && canManageStorefront && (
                         <button
                           type="button"
@@ -4867,6 +4904,16 @@ export function StorefrontTab({
         onClose={() => setIsInfographicOpen(false)}
         setup={currentWorkstationSetup}
         previewImageSrc={activeImageSrc || selectedProduct?.variants?.find(v => v.id === selectedVariantId)?.imageData || null}
+      />
+
+      {/* Dynamic Product QR Setup Modal */}
+      <ProductQrSetupModal
+        isOpen={isProductQrModalOpen}
+        onClose={() => setIsProductQrModalOpen(false)}
+        product={selectedProduct}
+        productSlug={selectedProduct ? getProductUrlSlug(selectedProduct, displayProducts) : undefined}
+        staffName={profile?.displayName || user?.email || ''}
+        onLinksChanged={setSelectedProductQrLinks}
       />
 
       {/* Commercial Quotation Generator Modal */}

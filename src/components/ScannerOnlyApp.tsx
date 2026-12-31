@@ -55,6 +55,7 @@ import {
   isLikelyValidImageSrc
 } from '../lib/products';
 import { getProductFile, getProductImages } from '../lib/fileStorage';
+import { getDynamicQrLink, parseScannedQrInput } from '../lib/qrLinks';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { ShowroomQrDetailPage } from './ShowroomQrDetailPage';
@@ -348,6 +349,25 @@ export function ScannerOnlyApp({
         if (navigator.vibrate) navigator.vibrate(60);
       } catch {
         // ignore vibration errors
+      }
+
+      // 0. Check Dynamic QR Links (qr_links/{code}) first so custom-linked stickers work in /scanner too
+      const dynamicParsed = parseScannedQrInput(trimmed);
+      if (dynamicParsed.code) {
+        try {
+          const dynLink = await getDynamicQrLink(dynamicParsed.code);
+          if (dynLink && dynLink.productId) {
+            const matchedDynProduct =
+              catalogProducts.find((p) => p && (p.docId === dynLink.productId || p.id === dynLink.productId)) ||
+              null;
+            if (onOpenProduct) {
+              onOpenProduct(dynLink.productId, matchedDynProduct);
+              return;
+            }
+          }
+        } catch {
+          // fall through to standard showroom QR lookup
+        }
       }
 
       // 1. If scanned QR is already a direct product/web URL without a showroom ?qr= code, open it directly

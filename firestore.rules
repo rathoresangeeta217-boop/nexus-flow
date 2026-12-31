@@ -120,6 +120,14 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Dynamic Product QR Redirect Links (/q/{qrCode} -> productId)
+    // Publicly readable so any customer scanning with Google Lens opens the product page immediately;
+    // writable only by signed-in Admin or Sales staff.
+    match /qr_links/{qrCode} {
+      allow read: if true;
+      allow write: if isAdmin() || isSales();
+    }
+
     // -------------------------------------------------------------------------
     // 2. Admin-Only Private Product Metadata (Vendor & Cost Info)
     // -------------------------------------------------------------------------
