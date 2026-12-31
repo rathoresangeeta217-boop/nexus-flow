@@ -17,7 +17,9 @@ export function NewVendorModal({ isOpen, onClose, onAddVendor, vendors }: NewVen
     category: '',
     email: '',
     phone: '',
+    gst: '',
     address: '',
+    additionalDetails: '',
     bankName: '',
     accountName: '',
     accountNumber: '',
@@ -99,7 +101,7 @@ export function NewVendorModal({ isOpen, onClose, onAddVendor, vendors }: NewVen
     } finally {
       setIsProcessing(false);
       setFormData({ 
-        name: '', contactPerson: '', category: '', email: '', phone: '', address: '',
+        name: '', contactPerson: '', category: '', email: '', phone: '', gst: '', address: '', additionalDetails: '',
         bankName: '', accountName: '', accountNumber: '', ifscCode: '' 
       });
       setQrCodeFile(null);
@@ -206,6 +208,30 @@ export function NewVendorModal({ isOpen, onClose, onAddVendor, vendors }: NewVen
                         onChange={handleChange}
                         className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
                         placeholder="e.g. +1 555-0123"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">GST Number</label>
+                      <input 
+                        type="text" 
+                        name="gst"
+                        value={formData.gst}
+                        onChange={handleChange}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm uppercase font-mono"
+                        placeholder="e.g. 08AABCS1429B1ZB"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Additional Details</label>
+                      <input 
+                        type="text" 
+                        name="additionalDetails"
+                        value={formData.additionalDetails}
+                        onChange={handleChange}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
+                        placeholder="e.g. Credit terms, specialties, notes..."
                       />
                     </div>
                   </div>

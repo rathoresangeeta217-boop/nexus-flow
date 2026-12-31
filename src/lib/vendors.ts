@@ -1,7 +1,23 @@
-import { collection, addDoc, getDocs, orderBy, query, serverTimestamp, doc, deleteDoc, limit } from 'firebase/firestore';
+import { collection, addDoc, getDocs, getDoc, updateDoc, orderBy, query, serverTimestamp, doc, deleteDoc, limit, writeBatch } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from './firebase';
 import { fetchServerCachedCollection, invalidateServerCollectionCache } from './cachedCollectionApi';
+
+export interface VendorSpecField {
+  label: string;
+  value: string;
+}
+
+export interface VendorProduct {
+  id: string;
+  title: string;
+  specification: string;
+  specFields?: VendorSpecField[];
+  price: number;
+  metric?: string;
+  imageData?: string;
+  createdAt?: string;
+}
 
 export interface Vendor {
   id: string;
@@ -11,13 +27,16 @@ export interface Vendor {
   category?: string;
   email?: string;
   phone?: string;
+  gst?: string;
   address?: string;
+  additionalDetails?: string;
   bankName?: string;
   accountName?: string;
   accountNumber?: string;
   ifscCode?: string;
   qrCodeData?: string;
   qrCodeName?: string;
+  products?: VendorProduct[];
   createdAt: any;
 }
 
@@ -102,10 +121,133 @@ export const saveVendor = async (vendorData: Partial<Vendor>) => {
   return docRef.id;
 };
 
+export const bulkSaveVendors = async (
+  vendorsList: Partial<Vendor>[],
+  onProgress?: (uploaded: number, total: number) => void
+): Promise<number> => {
+  if (!vendorsList || vendorsList.length === 0) return 0;
+
+  const BATCH_SIZE = 400;
+  const colRef = getVendorsCollection();
+  const createdRecords: Vendor[] = [];
+  let uploaded = 0;
+
+  for (let i = 0; i < vendorsList.length; i += BATCH_SIZE) {
+    const chunk = vendorsList.slice(i, i + BATCH_SIZE);
+    const batch = writeBatch(db);
+
+    for (const raw of chunk) {
+      const clean = Object.fromEntries(
+        Object.entries(raw).filter(([_, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+      );
+      if (!clean.name) continue;
+      const newDocRef = doc(colRef);
+      batch.set(newDocRef, {
+        ...clean,
+        createdAt: serverTimestamp(),
+      });
+      createdRecords.push({
+        ...(clean as any),
+        id: newDocRef.id,
+        docId: newDocRef.id,
+        createdAt: new Date().toISOString(),
+      } as Vendor);
+    }
+
+    await batch.commit();
+    uploaded += chunk.length;
+    if (onProgress) onProgress(uploaded, vendorsList.length);
+  }
+
+  if (createdRecords.length > 0) {
+    notifyVendorListeners([...createdRecords, ...(vendorsCache || [])]);
+    invalidateServerCollectionCache('vendors');
+  }
+  return createdRecords.length;
+};
+
 export const deleteVendor = async (docId: string) => {
   await deleteDoc(doc(db, 'vendors', docId));
   if (vendorsCache) {
     notifyVendorListeners(vendorsCache.filter(v => v.docId !== docId && v.id !== docId));
+  }
+  invalidateServerCollectionCache('vendors');
+};
+
+export const addProductToVendor = async (
+  vendorDocId: string,
+  productInput: Omit<VendorProduct, 'id' | 'createdAt'>
+): Promise<VendorProduct> => {
+  const cleanProduct: VendorProduct = {
+    id: `vp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: productInput.title.trim(),
+    specification: productInput.specification.trim(),
+    price: Number(productInput.price) || 0,
+    metric: (productInput.metric || 'Pcs').trim() || 'Pcs',
+    createdAt: new Date().toISOString(),
+  };
+  if (productInput.specFields && productInput.specFields.length > 0) {
+    cleanProduct.specFields = productInput.specFields
+      .map(f => ({ label: f.label.trim(), value: f.value.trim() }))
+      .filter(f => f.label && f.value);
+  }
+  if (productInput.imageData) {
+    cleanProduct.imageData = productInput.imageData;
+  }
+
+  const vendorRef = doc(db, 'vendors', vendorDocId);
+  let existingProducts: VendorProduct[] = [];
+  const cachedVendor = vendorsCache?.find(v => v.docId === vendorDocId || v.id === vendorDocId);
+  if (cachedVendor && Array.isArray(cachedVendor.products)) {
+    existingProducts = cachedVendor.products;
+  } else {
+    const snap = await getDoc(vendorRef);
+    if (snap.exists() && Array.isArray(snap.data().products)) {
+      existingProducts = snap.data().products as VendorProduct[];
+    }
+  }
+
+  const updatedProducts = [cleanProduct, ...existingProducts];
+  await updateDoc(vendorRef, { products: updatedProducts });
+
+  if (vendorsCache) {
+    const updatedList = vendorsCache.map(v =>
+      (v.docId === vendorDocId || v.id === vendorDocId)
+        ? { ...v, products: updatedProducts }
+        : v
+    );
+    notifyVendorListeners(updatedList);
+  }
+  invalidateServerCollectionCache('vendors');
+  return cleanProduct;
+};
+
+export const removeProductFromVendor = async (
+  vendorDocId: string,
+  productId: string
+): Promise<void> => {
+  const vendorRef = doc(db, 'vendors', vendorDocId);
+  let existingProducts: VendorProduct[] = [];
+  const cachedVendor = vendorsCache?.find(v => v.docId === vendorDocId || v.id === vendorDocId);
+  if (cachedVendor && Array.isArray(cachedVendor.products)) {
+    existingProducts = cachedVendor.products;
+  } else {
+    const snap = await getDoc(vendorRef);
+    if (snap.exists() && Array.isArray(snap.data().products)) {
+      existingProducts = snap.data().products as VendorProduct[];
+    }
+  }
+
+  const updatedProducts = existingProducts.filter(p => p.id !== productId);
+  await updateDoc(vendorRef, { products: updatedProducts });
+
+  if (vendorsCache) {
+    const updatedList = vendorsCache.map(v =>
+      (v.docId === vendorDocId || v.id === vendorDocId)
+        ? { ...v, products: updatedProducts }
+        : v
+    );
+    notifyVendorListeners(updatedList);
   }
   invalidateServerCollectionCache('vendors');
 };

@@ -706,13 +706,6 @@ export function OrdersTab({ searchQuery = '' }: { searchQuery?: string }) {
             </div>
           </div>
 
-          <button 
-            onClick={handleNewOrderClick}
-            className="px-3.5 sm:px-4 py-2 bg-indigo-600 text-white rounded-lg text-xs sm:text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm flex items-center shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 mr-1.5" />
-            <span>New Order</span>
-          </button>
           <input 
             id="order-quotation-file-input"
             type="file" 

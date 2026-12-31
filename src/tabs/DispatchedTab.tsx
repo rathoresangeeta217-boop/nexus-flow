@@ -94,7 +94,9 @@ const getOrderDispatchMeta = (order: Order) => {
     installationItemsCount > 0 || (order.status || '').includes('Installation');
 
   const hasChallanDownloaded =
-    Boolean(order.details?.challanDownloadedForCurrentBatch) || challans.length > 0;
+    order.details?.challanDownloadedForCurrentBatch !== undefined
+      ? Boolean(order.details.challanDownloadedForCurrentBatch)
+      : challans.length > 0;
 
   // Earliest challan or recorded dispatch date
   const allChallanDates = [...archived, ...challans]

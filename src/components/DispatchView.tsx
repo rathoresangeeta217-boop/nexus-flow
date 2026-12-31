@@ -76,7 +76,10 @@ export function DispatchView({ order, onBack, isInstallationView = false, onStag
     'Completed',
   ].includes(order.status);
   const isPendingStage = !isScheduledStage && !isHistoryStage;
-  const hasChallanForCurrentBatch = challanDownloadedForBatch || challanHistory.length > 0;
+  const hasChallanForCurrentBatch =
+    order.details?.challanDownloadedForCurrentBatch !== undefined
+      ? challanDownloadedForBatch
+      : challanDownloadedForBatch || challanHistory.length > 0;
 
   const parseTimestampValue = (val: any): Date | null => {
     if (!val) return null;
@@ -375,19 +378,32 @@ export function DispatchView({ order, onBack, isInstallationView = false, onStag
 
   useEffect(() => {
     if (order) {
+      const orderChallans = order.details?.deliveryChallans || [];
+      const calcOrderChallanQty = (p: OrderProduct): number => {
+        if (!orderChallans.length) return 0;
+        let sum = 0;
+        for (const ch of orderChallans) {
+          const match = ch.items?.find(i => i.productId === p.id || (i.name && i.name.toLowerCase() === p.name.toLowerCase()));
+          if (match) sum += (Number(match.quantity) || 0);
+        }
+        return sum;
+      };
+
       if (order.details?.products && order.details.products.length > 0) {
         const initialProducts = order.details.products.map(p => {
-          const sched = getProductChallanQty(p);
+          const sched = calcOrderChallanQty(p);
           const isFull = p.quantity > 0 && sched >= p.quantity;
           const rem = Math.max(0, (p.quantity || 1) - sched);
           const isSelected = isFull ? false : (p.isDispatched !== undefined ? Boolean(p.isDispatched) : true);
+          const rawDispQty = Number(p.dispatchedQuantity) || 0;
+          const clampedDispQty = rem > 0
+            ? (rawDispQty > 0 ? Math.min(rem, rawDispQty) : rem)
+            : (rawDispQty > 0 ? rawDispQty : (p.quantity || 1));
           return {
             ...p,
             scheduledQuantity: sched,
             isDispatched: isSelected,
-            dispatchedQuantity: isSelected 
-              ? (Number(p.dispatchedQuantity) > 0 ? Number(p.dispatchedQuantity) : (rem > 0 ? rem : p.quantity))
-              : 0
+            dispatchedQuantity: isSelected ? clampedDispQty : 0
           };
         });
         setProducts(initialProducts);
@@ -414,6 +430,10 @@ export function DispatchView({ order, onBack, isInstallationView = false, onStag
   }, [order]);
 
   const toggleDispatch = (product: OrderProduct) => {
+    if (isProductFullyScheduled(product)) {
+      setAlertMessage(`"${product.name}" is already 100% covered in an earlier Delivery Challan.`);
+      return;
+    }
     const remaining = getRemainingQty(product);
     const defaultQty = remaining > 0 ? remaining : (product.quantity || 1);
 
@@ -444,6 +464,9 @@ export function DispatchView({ order, onBack, isInstallationView = false, onStag
     const allSelected = targetPool.length > 0 && targetPool.every(p => p.isDispatched);
 
     const updated = products.map(p => {
+      if (isProductFullyScheduled(p)) {
+        return { ...p, isDispatched: false, dispatchedQuantity: 0 };
+      }
       const rem = getRemainingQty(p);
       const defaultQty = rem > 0 ? rem : (p.quantity || 1);
       return {
@@ -542,6 +565,8 @@ export function DispatchView({ order, onBack, isInstallationView = false, onStag
           archivedChallans: archivedChallans.length > 0 ? archivedChallans : undefined,
           firstChallanDate: firstChallanDateOverride || order.details?.firstChallanDate,
           challanDownloadedForCurrentBatch: false,
+          challanApprovalStatus: undefined,
+          challanPendingReason: undefined,
           scheduledAt: new Date().toISOString(),
         }
       });
@@ -797,24 +822,27 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
   });
 
   const handleChallanClick = () => {
-    let itemsToDispatch = products.filter(p => p.isDispatched);
+    const unscheduledPool = products.filter(p => !isProductFullyScheduled(p));
+    let itemsToDispatch = products.filter(p => p.isDispatched && !isProductFullyScheduled(p));
 
-    // If no items are explicitly checked, auto-select all available items so the user is never blocked!
+    // If no unscheduled items are explicitly checked, auto-select all remaining unscheduled items!
     if (itemsToDispatch.length === 0) {
-      const unscheduled = products.filter(p => !isProductFullyScheduled(p));
-      const pool = unscheduled.length > 0 ? unscheduled : products;
+      if (unscheduledPool.length === 0) {
+        setAlertMessage('All products in this order are already covered by previous Delivery Challans. You can download any earlier Challan from Delivery Challan History below.');
+        return;
+      }
       const autoSelected = products.map(p => {
-        const inPool = pool.some(item => item.id === p.id);
+        const isRem = !isProductFullyScheduled(p);
         const rem = getRemainingQty(p);
         const defaultQty = rem > 0 ? rem : (p.quantity || 1);
         return {
           ...p,
-          isDispatched: inPool,
-          dispatchedQuantity: inPool ? defaultQty : 0
+          isDispatched: isRem,
+          dispatchedQuantity: isRem ? defaultQty : 0
         };
       });
       setProducts(autoSelected);
-      itemsToDispatch = autoSelected.filter(p => p.isDispatched);
+      itemsToDispatch = autoSelected.filter(p => p.isDispatched && !isProductFullyScheduled(p));
       if (order.id || order.docId) {
         saveOrder({
           ...order,
@@ -868,24 +896,35 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
   const generateNoticePDF = async (showFare: boolean) => {
     setIsGeneratingChallan(true);
     try {
-      // 1. Gather items actively selected for this specific challan
-      let itemsForThisChallan = products.filter(p => p.isDispatched);
+      // 1. Gather ONLY selected items that still have remaining un-challaned quantity
+      let itemsForThisChallan = products.filter(p => p.isDispatched && !isProductFullyScheduled(p));
       if (itemsForThisChallan.length === 0) {
-        itemsForThisChallan = products;
+        itemsForThisChallan = products.filter(p => !isProductFullyScheduled(p));
+      }
+      if (itemsForThisChallan.length === 0) {
+        setAlertMessage('All products in this order are already covered by previous Delivery Challans.');
+        setIsGeneratingChallan(false);
+        return;
       }
 
       const pastChallans = challanHistory.length > 0 ? challanHistory : (order.details?.deliveryChallans || []);
       const challanSeq = pastChallans.length + 1;
       const challanNumber = `CHL-${order.id || order.docId}${pastChallans.length > 0 ? `-${challanSeq}` : ''}`;
 
+      const getQtyForItem = (p: OrderProduct): number => {
+        const rem = getRemainingQty(p);
+        const raw = Number(p.dispatchedQuantity) || 0;
+        if (rem > 0) {
+          return raw > 0 ? Math.min(rem, raw) : rem;
+        }
+        return raw > 0 ? raw : (p.quantity || 1);
+      };
+
       const enhancedOrder = {
         ...order,
         challanNumber,
         challanItems: itemsForThisChallan.map(p => {
-          const rem = getRemainingQty(p);
-          const validQty = (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && Number(p.dispatchedQuantity) > 0)
-            ? Number(p.dispatchedQuantity)
-            : (rem > 0 ? rem : (p.quantity || 1));
+          const validQty = getQtyForItem(p);
           return {
             id: p.id,
             name: p.name,
@@ -924,20 +963,19 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
         setLastDownloadedChallan({ url: result.blobUrl, fileName: result.fileName });
       }
       
-      // 2. Compute updated products: increment scheduledQuantity by challan qty, preserving dispatchedQuantity & requiresInstallation for Confirm Dispatch
+      // 2. Compute updated products: increment scheduledQuantity by challan qty, and uncheck items now 100% covered so next challan only picks remaining items
       const updatedProducts = products.map(p => {
         const isInChallan = itemsForThisChallan.some(it => it.id === p.id);
         if (!isInChallan) return p;
-        const rem = getRemainingQty(p);
-        const qtyDispatched = (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && Number(p.dispatchedQuantity) > 0)
-          ? Number(p.dispatchedQuantity)
-          : (rem > 0 ? rem : (p.quantity || 1));
-        const newSched = Math.min(p.quantity || qtyDispatched, (Number(p.scheduledQuantity) || 0) + qtyDispatched);
+        const qtyDispatched = getQtyForItem(p);
+        const prevSched = getProductChallanQty(p);
+        const newSched = Math.min(p.quantity || qtyDispatched, prevSched + qtyDispatched);
+        const remainingAfter = Math.max(0, (p.quantity || 1) - newSched);
         return {
           ...p,
           scheduledQuantity: newSched,
-          dispatchedQuantity: qtyDispatched,
-          isDispatched: true
+          dispatchedQuantity: isHistoryStage ? newSched : (remainingAfter > 0 ? remainingAfter : 0),
+          isDispatched: isHistoryStage ? (remainingAfter === 0) : false
         };
       });
 
@@ -952,17 +990,12 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
         driverMobile: enhancedOrder.driverMobile,
         logisticCharges: enhancedOrder.logisticCharges,
         reasonForTransport: enhancedOrder.reasonForTransport,
-        items: itemsForThisChallan.map(p => {
-          const rem = getRemainingQty(p);
-          return {
-            productId: p.id,
-            name: p.name,
-            quantity: (p.dispatchedQuantity !== undefined && p.dispatchedQuantity !== null && Number(p.dispatchedQuantity) > 0)
-              ? Number(p.dispatchedQuantity)
-              : (rem > 0 ? rem : (p.quantity || 1)),
-            size: p.size || ''
-          };
-        })
+        items: itemsForThisChallan.map(p => ({
+          productId: p.id,
+          name: p.name,
+          quantity: getQtyForItem(p),
+          size: p.size || ''
+        }))
       };
 
       const updatedChallans = [...pastChallans, newChallanRecord];
@@ -2870,7 +2903,7 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                     Payment Reminder (PDF)
                   </button>
                   )}
-                  {!isInstallationView && isScheduledStage && !hasChallanForCurrentBatch && (
+                  {!isInstallationView && isScheduledStage && (!hasChallanForCurrentBatch || activeUnscheduledProducts.length > 0) && (
                     <button 
                       onClick={handleChallanClick}
                       className={`flex items-center px-4 py-2 text-sm font-bold rounded-lg transition-colors cursor-pointer ${
@@ -2886,7 +2919,20 @@ Please drive safely. The Dispatch Notice PDF has been downloaded to attach.`;
                         ? 'Download Challan (Approved)'
                         : order.details?.challanApprovalStatus === 'Pending'
                         ? (isSuperAdmin ? 'Review Challan' : 'Challan (Pending Approval)')
+                        : hasChallanForCurrentBatch
+                        ? `Create Next Challan (${activeUnscheduledProducts.length} remaining)`
                         : 'Download Challan'}
+                    </button>
+                  )}
+
+                  {/* Also allow direct Create Next Challan from History when partial items remain */}
+                  {!isInstallationView && isHistoryStage && activeUnscheduledProducts.length > 0 && (
+                    <button
+                      onClick={handleChallanClick}
+                      className="flex items-center px-4 py-2 text-sm font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors cursor-pointer"
+                    >
+                      <Download className="w-4 h-4 mr-2" />
+                      Create Next Challan ({activeUnscheduledProducts.length} remaining)
                     </button>
                   )}
 

@@ -185,22 +185,6 @@ export function ProductsTab({ searchQuery = '' }: { searchQuery?: string }) {
           <h2 className="text-xl font-bold text-slate-800 tracking-tight">Products Catalog</h2>
           <p className="text-sm text-slate-500 font-medium mt-1">Manage all products and catalog items</p>
         </div>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            onClick={() => setIsBulkUploadOpen(true)}
-            className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 transition-colors shadow-sm flex items-center cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4 mr-2" />
-            Bulk Upload (Excel)
-          </button>
-          <button 
-            onClick={() => { setSelectedProduct(null); setIsModalOpen(true); }}
-            className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm flex items-center cursor-pointer"
-          >
-            <Plus className="w-4 h-4 mr-2" />
-            Add Product
-          </button>
-        </div>
       </div>
 
       <div className="flex items-center gap-2 flex-wrap">

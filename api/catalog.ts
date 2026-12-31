@@ -11,8 +11,8 @@ export default async function handler(req: any, res: any) {
     const requestedForce = rawForce === '1' || rawForce === 'true';
     const staffUser = await verifyOptionalRequestAuth(req, STAFF_ROLES);
     const isAdmin = Boolean(staffUser && ADMIN_ROLES.includes(staffUser.role));
-    // Only authenticated admins can bypass the catalog cache via ?force=1
-    const forceRefresh = Boolean(requestedForce && isAdmin);
+    // Authenticated staff can bypass the warm cache via ?force=1 so newly uploaded products appear immediately
+    const forceRefresh = Boolean(requestedForce && (isAdmin || staffUser));
 
     const result = await fetchCatalogFromFirestoreRest(forceRefresh);
     if (result.quotaExceeded && result.products.length === 0) {
@@ -31,9 +31,9 @@ export default async function handler(req: any, res: any) {
     if (staffUser || forceRefresh) {
       res.setHeader('Cache-Control', 'private, no-store');
     } else {
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
-      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=15, stale-while-revalidate=30');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
     }
     return res.status(200).json({
       products: responseProducts,

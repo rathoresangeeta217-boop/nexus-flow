@@ -9,6 +9,7 @@ export interface Project {
   name: string;
   customerName?: string;
   orderNo?: string;
+  isOrderProject?: boolean;
   createdAt: any;
 }
 

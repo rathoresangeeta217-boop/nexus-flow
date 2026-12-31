@@ -9,6 +9,7 @@ export interface PurchaseDetails {
   productName?: string;
   specification?: string;
   price?: string;
+  vendorId?: string;
   vendorName?: string;
   details?: string;
   productImageName?: string;
@@ -20,6 +21,7 @@ export interface PurchaseDetails {
   totalUnitPrice?: string;
   perUnitPrice?: string;
   advancePayment?: string;
+  gstPercent?: number;
   eta?: string;
   deliveryQC?: any;
 }

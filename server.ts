@@ -715,7 +715,7 @@ async function startServer() {
       const requestedForce = rawForce === "1" || rawForce === "true";
       const staffUser = await verifyOptionalRequestAuth(req, STAFF_ROLES);
       const isAdmin = Boolean(staffUser && ADMIN_ROLES.includes(staffUser.role));
-      const force = Boolean(requestedForce && isAdmin);
+      const force = Boolean(requestedForce && (isAdmin || staffUser));
       const result = await fetchCatalogFromFirestoreRest(force);
       if (result.quotaExceeded && result.products.length === 0) {
         res.setHeader("Cache-Control", "no-store");
@@ -730,7 +730,7 @@ async function startServer() {
         : filterPublicCatalogProducts(result.products);
       res.setHeader(
         "Cache-Control",
-        force || staffUser ? "private, no-store" : "public, max-age=0, s-maxage=60, stale-while-revalidate=120"
+        force || staffUser ? "private, no-store" : "public, max-age=0, s-maxage=15, stale-while-revalidate=30"
       );
       return res.status(200).json({
         products: responseProducts,

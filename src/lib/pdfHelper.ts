@@ -222,7 +222,13 @@ export const generatePOPDF = async (
   poNumber: string,
   vendorName: string,
   vendor: any,
-  items: any[] // array of { product: any, quantity: number }
+  items: any[], // array of { product: any, quantity: number }
+  options?: {
+    gstPercent?: number;
+    projectName?: string;
+    eta?: string;
+    advancePayment?: string;
+  }
 ) => {
   const doc = new jsPDF();
   const setBlackText = () => doc.setTextColor(0, 0, 0);
@@ -281,12 +287,24 @@ export const generatePOPDF = async (
   doc.text(vendorName, 14, 71);
   
   doc.setFont("helvetica", "normal");
+  let vendorBottomY = 77;
   if (vendor) {
-    if (vendor.email) doc.text(`Email: ${vendor.email}`, 14, 77);
-    if (vendor.phone) doc.text(`Mobile: ${vendor.phone}`, 14, 83);
+    if (vendor.gst) {
+      doc.text(`GSTIN: ${vendor.gst}`, 14, vendorBottomY);
+      vendorBottomY += 5.5;
+    }
+    if (vendor.email) {
+      doc.text(`Email: ${vendor.email}`, 14, vendorBottomY);
+      vendorBottomY += 5.5;
+    }
+    if (vendor.phone) {
+      doc.text(`Mobile: ${vendor.phone}`, 14, vendorBottomY);
+      vendorBottomY += 5.5;
+    }
     if (vendor.address) {
       const addressLines = doc.splitTextToSize(`Address: ${vendor.address}`, 80);
-      doc.text(addressLines, 14, 89);
+      doc.text(addressLines, 14, vendorBottomY);
+      vendorBottomY += (addressLines.length * 5) + 4;
     }
   }
 
@@ -294,29 +312,37 @@ export const generatePOPDF = async (
   doc.setFont("helvetica", "bold");
   doc.text(`PO No: ${poNumber}`, 196, 65, { align: 'right' });
   doc.setFont("helvetica", "normal");
-  doc.text(`Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`, 196, 71, { align: 'right' });
+  let rightInfoY = 71;
+  doc.text(`Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`, 196, rightInfoY, { align: 'right' });
+  if (options?.projectName) {
+    rightInfoY += 5.5;
+    doc.setFont("helvetica", "bold");
+    doc.text(`Project: ${options.projectName}`, 196, rightInfoY, { align: 'right' });
+    doc.setFont("helvetica", "normal");
+  }
+  if (options?.eta) {
+    rightInfoY += 5.5;
+    doc.text(`ETA: ${new Date(options.eta).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`, 196, rightInfoY, { align: 'right' });
+  }
+  if (options?.advancePayment) {
+    rightInfoY += 5.5;
+    doc.text(`Advance: ${options.advancePayment}`, 196, rightInfoY, { align: 'right' });
+  }
 
   // Buyer Info (Right Side)
+  const buyerStartY = Math.max(83, rightInfoY + 8);
   doc.setFont("helvetica", "bold");
-  doc.text('Bill / Ship To:', 196, 83, { align: 'right' });
+  doc.text('Bill / Ship To:', 196, buyerStartY, { align: 'right' });
   doc.setFont("helvetica", "normal");
-  doc.text('Srk Modular furniture co.', 196, 89, { align: 'right' });
+  doc.text('Srk Modular furniture co.', 196, buyerStartY + 6, { align: 'right' });
   const buyerAddress = doc.splitTextToSize(COMPANY_FULL_ADDRESS, 80);
-  doc.text(buyerAddress, 196, 95, { align: 'right' });
-  const buyerEmailY = 95 + (buyerAddress.length * 5);
+  doc.text(buyerAddress, 196, buyerStartY + 12, { align: 'right' });
+  const buyerEmailY = buyerStartY + 12 + (buyerAddress.length * 5);
   doc.text('Mobile: +91-7878590209', 196, buyerEmailY, { align: 'right' });
   doc.text('GST: 08AAIPM7265R1ZR', 196, buyerEmailY + 5, { align: 'right' });
 
-  let greetingY = 105;
-  if (vendor && vendor.address) {
-     const addressLines = doc.splitTextToSize(`Address: ${vendor.address}`, 80);
-     const vendorBottomY = 89 + (addressLines.length * 5) + 5;
-     const buyerBottomY = buyerEmailY + 15;
-     greetingY = Math.max(vendorBottomY, buyerBottomY);
-  } else {
-     const buyerBottomY = buyerEmailY + 15;
-     greetingY = Math.max(105, buyerBottomY);
-  }
+  const buyerBottomY = buyerEmailY + 15;
+  const greetingY = Math.max(105, vendorBottomY + 4, buyerBottomY);
   
   doc.text('Dear Sir/Ma\'am,', 14, greetingY);
   doc.text('Please find our purchase order details below:', 14, greetingY + 6);
@@ -388,7 +414,8 @@ export const generatePOPDF = async (
   });
 
   const finalY = (doc as any).lastAutoTable.finalY + 10;
-  const gstAmount = totalAmount * 0.18;
+  const gstPct = typeof options?.gstPercent === 'number' ? options.gstPercent : 18;
+  const gstAmount = (totalAmount * gstPct) / 100;
   const grandTotal = totalAmount + gstAmount;
 
   doc.setFillColor(245, 245, 245);
@@ -400,7 +427,7 @@ export const generatePOPDF = async (
   doc.text('Subtotal:', 135, finalY + 10);
   doc.text(`${totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 191, finalY + 10, { align: 'right' });
   
-  doc.text('GST (18%):', 135, finalY + 20);
+  doc.text(`GST (${gstPct}%):`, 135, finalY + 20);
   doc.text(`${gstAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 191, finalY + 20, { align: 'right' });
   
   doc.setFont("helvetica", "bold");

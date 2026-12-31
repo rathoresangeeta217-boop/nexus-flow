@@ -1987,7 +1987,7 @@ export const saveProduct = async (productData: Partial<Product> & { productName?
   const hitQuota = mediaSyncResult.quotaExceeded || docSyncResult.quotaExceeded;
   if (cloudOk) {
     await markProductCloudSynced(docRef.id);
-    notifyServerCatalogInvalidated(docRef.id);
+    await notifyServerCatalogInvalidated(docRef.id);
   } else {
     const { createdAt: _ts, ...serializableDocPayload } = docPayloadFinal;
     await queuePendingCloudSync({
@@ -2026,10 +2026,11 @@ export const deleteProduct = async (docId: string, variants?: ProductVariant[]) 
   }
   productMediaCache.delete(docId);
   await deleteDoc(doc(db, 'products', docId));
+  removeLocalProductCache(docId);
   await deleteProductFile(docId);
   await deleteProductImages(docId);
   await deleteProduct360(docId);
-  notifyServerCatalogInvalidated(docId);
+  await notifyServerCatalogInvalidated(docId);
   if (variants && Array.isArray(variants)) {
     for (const v of variants) {
       if (v.id) {
@@ -2084,12 +2085,14 @@ export const deleteProductsBulk = async (
 
 const PRODUCTS_IDB_CACHE_KEY = 'srk_products_catalog_cache_v1';
 const PRODUCTS_LAST_SYNC_KEY = 'srk_products_last_sync_at_v1';
+const PRODUCTS_MUTATION_VERSION_KEY = 'srk_products_mutation_version_v1';
 const PRODUCTS_LOCAL_MUTATED_EVENT = 'srk-products-local-mutated';
 const PENDING_CLOUD_SYNC_IDB_KEY = 'srk_pending_product_cloud_sync_v1';
 const PENDING_CLOUD_SYNC_EVENT = 'srk-pending-cloud-sync-changed';
-const PRODUCTS_PUBLIC_CACHE_TTL_MS = 60 * 1000; // 60 seconds local IndexedDB freshness TTL so new uploads sync across devices promptly
+const PRODUCTS_PUBLIC_CACHE_TTL_MS = 15 * 1000; // 15 seconds local IndexedDB freshness TTL so new uploads sync immediately
 const PRODUCTS_QUERY_LIMIT = 800;
 let hasSyncedCatalogThisPageLoad = false;
+let hasSyncedLiveCatalogThisPageLoad = false;
 
 interface PendingCloudSyncEntry {
   docId: string;
@@ -2190,23 +2193,26 @@ const markProductCloudSynced = async (docId: string): Promise<void> => {
   broadcastPendingSyncCount();
 };
 
-const notifyServerCatalogInvalidated = (productId?: string) => {
+const notifyServerCatalogInvalidated = async (productId?: string): Promise<void> => {
   if (typeof window === 'undefined') return;
-  void (async () => {
+  try {
     const authHeaders = await getFirebaseBearerHeaders({ 'Content-Type': 'application/json' });
     if (!authHeaders) return;
-    fetch('/api/catalog/invalidate', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify(productId ? { productId } : {}),
-    }).catch(() => {});
+    await Promise.race([
+      fetch('/api/catalog/invalidate', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(productId ? { productId } : {}),
+      }).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
     // Also warm-refresh /api/catalog on serverless deployments where POST /invalidate isn't shared across instances
     fetch('/api/catalog?force=1', {
       method: 'GET',
       headers: { Authorization: authHeaders.Authorization },
       cache: 'no-store',
     }).catch(() => {});
-  })();
+  } catch {}
 };
 
 export const retryPendingCloudSync = async (
@@ -2452,7 +2458,19 @@ const upsertLocalProductCache = (product: Product) => {
   persistProductsIdbCache(latestProductsCache);
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage?.setItem(PRODUCTS_LAST_SYNC_KEY, String(Date.now()));
+      window.localStorage?.setItem(PRODUCTS_MUTATION_VERSION_KEY, String(Date.now()));
+    } catch {}
+    window.dispatchEvent(new CustomEvent(PRODUCTS_LOCAL_MUTATED_EVENT, { detail: latestProductsCache }));
+  }
+};
+
+const removeLocalProductCache = (docId: string) => {
+  if (!docId) return;
+  latestProductsCache = latestProductsCache.filter((p) => (p.docId || p.id) !== docId);
+  persistProductsIdbCache(latestProductsCache);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(PRODUCTS_MUTATION_VERSION_KEY, String(Date.now()));
     } catch {}
     window.dispatchEvent(new CustomEvent(PRODUCTS_LOCAL_MUTATED_EVENT, { detail: latestProductsCache }));
   }
@@ -2723,17 +2741,22 @@ export const subscribeToProducts = (
     // 3. Use CDN/server-cached /api/catalog for BOTH public visitors & staff sessions
     // (avoids expensive continuous full-collection onSnapshot scans; local saves emit PRODUCTS_LOCAL_MUTATED_EVENT immediately)
     let lastSync = 0;
+    let lastMutationVersion = 0;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         lastSync = Number(window.localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) || 0);
+        lastMutationVersion = Number(window.localStorage.getItem(PRODUCTS_MUTATION_VERSION_KEY) || 0);
       }
     } catch {
       lastSync = 0;
+      lastMutationVersion = 0;
     }
-    const effectiveTtl = options?.live ? 30 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
-    const isInitialPageSync = !hasSyncedCatalogThisPageLoad;
+    const effectiveTtl = options?.live ? 5 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
+    const isInitialPageSync = !hasSyncedCatalogThisPageLoad || (Boolean(options?.live) && !hasSyncedLiveCatalogThisPageLoad);
+    const hasNewerCrossTabMutation = lastMutationVersion > lastSync;
     const cacheFresh =
       !isInitialPageSync &&
+      !hasNewerCrossTabMutation &&
       (loadedFromIdb || hasEmittedProducts) &&
       !options?.forceRefresh &&
       lastSync > 0 &&
@@ -2745,12 +2768,19 @@ export const subscribeToProducts = (
     }
 
     try {
-      const catalogUrl = options?.forceRefresh ? '/api/catalog?force=1' : '/api/catalog';
-      const resp = await fetch(catalogUrl, { method: 'GET', cache: 'no-store' });
+      const authHeaders = auth.currentUser ? await getFirebaseBearerHeaders() : null;
+      const shouldForce = Boolean(options?.forceRefresh || (authHeaders && (options?.live || hasNewerCrossTabMutation || isInitialPageSync)));
+      const catalogUrl = shouldForce ? '/api/catalog?force=1' : '/api/catalog';
+      const resp = await fetch(catalogUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        ...(authHeaders ? { headers: authHeaders } : {}),
+      });
       if (resp.ok) {
         const json = (await resp.json()) as { products?: any[] };
         if (active && Array.isArray(json?.products)) {
           hasSyncedCatalogThisPageLoad = true;
+          if (options?.live) hasSyncedLiveCatalogThisPageLoad = true;
           const mapped = json.products.map((raw) =>
             mapProductDocSnap({ id: raw.docId || raw.id, data: () => raw })
           );
@@ -2788,12 +2818,35 @@ export const subscribeToProducts = (
 
   const onLocalMutated = (evt: Event) => {
     const detail = (evt as CustomEvent<Product[]>)?.detail;
-    if (Array.isArray(detail) && detail.length > 0) {
+    if (Array.isArray(detail)) {
       emitProducts(detail);
     }
   };
+  const onCrossTabStorage = (evt: StorageEvent) => {
+    if (evt.key !== PRODUCTS_MUTATION_VERSION_KEY || !active) return;
+    void (async () => {
+      try {
+        const idbCached = await idbGet<Product[]>(PRODUCTS_IDB_CACHE_KEY);
+        if (active && Array.isArray(idbCached)) {
+          emitProducts(idbCached);
+        }
+      } catch {}
+    })();
+  };
+  const onTabVisible = () => {
+    if (!active || document.visibilityState !== 'visible') return;
+    try {
+      const lastSync = Number(window.localStorage?.getItem(PRODUCTS_LAST_SYNC_KEY) || 0);
+      const mutVer = Number(window.localStorage?.getItem(PRODUCTS_MUTATION_VERSION_KEY) || 0);
+      if (mutVer > lastSync) {
+        void start();
+      }
+    } catch {}
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener(PRODUCTS_LOCAL_MUTATED_EVENT, onLocalMutated);
+    window.addEventListener('storage', onCrossTabStorage);
+    document.addEventListener('visibilitychange', onTabVisible);
   }
 
   void start();
@@ -2802,6 +2855,8 @@ export const subscribeToProducts = (
     active = false;
     if (typeof window !== 'undefined') {
       window.removeEventListener(PRODUCTS_LOCAL_MUTATED_EVENT, onLocalMutated);
+      window.removeEventListener('storage', onCrossTabStorage);
+      document.removeEventListener('visibilitychange', onTabVisible);
     }
     if (registeredLiveSub) {
       sharedLiveSubscribers.delete(registeredLiveSub);
@@ -3026,9 +3081,9 @@ export const updateProductData = async (docId: string, productData: Partial<Prod
   if (cloudOk) {
     await markProductCloudSynced(docId);
     if (Object.keys(privateMetaForUpdate).length > 0) {
-    await saveProductPrivateMeta(docId, privateMetaForUpdate);
-  }
-  notifyServerCatalogInvalidated(docId);
+      await saveProductPrivateMeta(docId, privateMetaForUpdate);
+    }
+    await notifyServerCatalogInvalidated(docId);
   } else {
     await queuePendingCloudSync({
       docId,

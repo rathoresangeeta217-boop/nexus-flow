@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'motion/react';
-import { ClipboardCheck, Edit, ShoppingBag, Camera, Loader2, ShoppingCart, Users, AlertCircle, Plus, Truck, Filter, MoreHorizontal, FileText, Building2, Trash2, Search, MessageCircle, X, Copy, Mail } from 'lucide-react';
+import { ClipboardCheck, Edit, ShoppingBag, Camera, Loader2, ShoppingCart, Users, AlertCircle, Plus, Truck, Filter, MoreHorizontal, FileText, Building2, Trash2, Search, MessageCircle, X, Copy, Mail, FileSpreadsheet, ChevronDown, ChevronRight } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { StatCard } from '../components/StatCard';
 import { Badge } from '../components/Badge';
 import { NewProductModal } from '../components/NewProductModal';
@@ -15,26 +16,42 @@ import { saveProductFile, getProductFile } from '../lib/fileStorage';
 import { updateProductData } from '../lib/products';
 import { subscribeToPurchases, savePurchase, deletePurchase, Purchase } from '../lib/purchases';
 import { subscribeToProducts, saveProduct, Product } from '../lib/products';
-import { subscribeToVendors, saveVendor, deleteVendor, Vendor } from '../lib/vendors';
+import { subscribeToVendors, saveVendor, deleteVendor, addProductToVendor, removeProductFromVendor, Vendor } from '../lib/vendors';
 import { getPublicUrl } from '../lib/utils';
 import { subscribeToQuotes, QuoteRequest, deleteQuoteRequest, buildSignedVendorQuoteUrl } from '../lib/quotes';
 import { generatePOPDF } from '../lib/pdfHelper';
 import { Download, FolderKanban } from 'lucide-react';
 import { ProjectModal } from '../components/ProjectModal';
 import { subscribeToProjects, Project } from '../lib/projects';
+import { subscribeToOrders, Order } from '../lib/orders';
 import { getFirebaseBearerHeaders } from '../lib/authHeaders';
 
+const CONFIRMED_DISPATCHED_STATUSES = [
+  'Dispatched',
+  'Installation Pending',
+  'Installation In Progress',
+  'Installation Complete',
+  'Installation Scheduled',
+  'Delivered',
+  'Completed',
+  'Cancelled',
+];
 
-const ProductImage = ({ productId, productName, className }: { productId?: string, productName: string, className?: string }) => {
-  const [imageSrc, setImageSrc] = useState<string | null>(null);
+
+const ProductImage = ({ productId, productName, className, fallbackSrc }: { productId?: string, productName: string, className?: string, fallbackSrc?: string }) => {
+  const [imageSrc, setImageSrc] = useState<string | null>(fallbackSrc || null);
 
   useEffect(() => {
+    if (fallbackSrc) {
+      setImageSrc(fallbackSrc);
+      return;
+    }
     if (productId) {
       getProductFile(productId).then((data) => {
         if (data) setImageSrc(data);
       }).catch(console.error);
     }
-  }, [productId]);
+  }, [productId, fallbackSrc]);
 
   if (!imageSrc) return (
     <div className={className || "w-8 h-8 rounded-md bg-slate-100 flex items-center justify-center border border-slate-200"}>
@@ -60,13 +77,16 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
   const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
   const [quoteToDelete, setQuoteToDelete] = useState<any>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  const [expandedPoKey, setExpandedPoKey] = useState<string | null>(null);
 
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [quotes, setQuotes] = useState<QuoteRequest[]>([]);
   const [productSearchQuery, setProductSearchQuery] = useState('');
   const [quoteSearchQuery, setQuoteSearchQuery] = useState('');
@@ -136,7 +156,7 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
       const base64Data = await base64Promise;
       
       const catalog = activeTab === 'products' 
-        ? products.map(p => ({ 
+        ? poProductsList.map(p => ({ 
             id: p.id, 
             name: p.name, 
             specification: p.specification, 
@@ -192,10 +212,6 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
 
 
   const addToCart = (product: Product) => {
-    if (!selectedProjectId) {
-      alert("Please select a project or create a new one before adding items to the cart.");
-      return;
-    }
     setCart(prev => {
       const pId = product.id || product.docId;
       const existing = prev.find(item => (item.product.id || item.product.docId) === pId);
@@ -223,6 +239,7 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
     const unsubVendors = subscribeToVendors(setVendors);
     const unsubQuotes = subscribeToQuotes(setQuotes);
     const unsubProjects = subscribeToProjects(setProjects);
+    const unsubOrders = subscribeToOrders(setOrders);
     
     return () => {
       unsubPurchases();
@@ -230,8 +247,126 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
       unsubVendors();
       unsubQuotes();
       unsubProjects();
+      unsubOrders();
     };
   }, []);
+
+  const activeOrderProjects: Project[] = React.useMemo(() => {
+    const getTime = (o: Order) => {
+      if (o.createdAt?.seconds) return o.createdAt.seconds * 1000;
+      if (o.date) {
+        const d = new Date(o.date);
+        if (!isNaN(d.getTime())) return d.getTime();
+      }
+      return 0;
+    };
+
+    return orders
+      .filter(order => {
+        const status = (order.status || '').trim();
+        if (CONFIRMED_DISPATCHED_STATUSES.includes(status)) return false;
+        if (order.details?.dispatchedConfirmedAt) return false;
+        return true;
+      })
+      .sort((a, b) => getTime(b) - getTime(a))
+      .map(order => {
+        const customerLabel = (order.customer || order.details?.customerName || order.details?.companyName || '').trim();
+        const projectLabel = (order.project || '').trim();
+        const displayName =
+          customerLabel && projectLabel && projectLabel.toLowerCase() !== customerLabel.toLowerCase()
+            ? `${customerLabel} (${projectLabel})`
+            : customerLabel || projectLabel || order.id;
+
+        return {
+          id: `order:${order.docId || order.id}`,
+          docId: order.docId || order.id,
+          name: displayName,
+          customerName: customerLabel,
+          orderNo: order.id,
+          isOrderProject: true,
+          createdAt: order.createdAt || order.date,
+        };
+      });
+  }, [orders]);
+
+  const allProjects: Project[] = React.useMemo(
+    () => [...activeOrderProjects, ...projects],
+    [activeOrderProjects, projects]
+  );
+
+  // Products tab inside Purchase ONLY shows PO / vendor products — never public website products
+  const poProductsList: (Product & { _vendorDocId?: string; _vendorProductId?: string; _isVendorProduct?: boolean })[] = React.useMemo(() => {
+    const items: (Product & { _vendorDocId?: string; _vendorProductId?: string; _isVendorProduct?: boolean })[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. Products saved directly on vendors (added via Create PO or Purchase Add Product)
+    for (const vendor of vendors) {
+      const vDocId = vendor.docId || vendor.id;
+      for (const vp of vendor.products || []) {
+        const key = `${(vendor.name || '').trim().toLowerCase()}|${(vp.title || '').trim().toLowerCase()}`;
+        if (!vp.title || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        items.push({
+          id: vp.id,
+          docId: vp.id,
+          name: vp.title,
+          category: vendor.category || '',
+          vendorId: vDocId,
+          vendorName: vendor.name,
+          price: `₹${Number(vp.price || 0).toLocaleString('en-IN')}`,
+          specification: vp.specification || '',
+          createdAt: vp.createdAt || vendor.createdAt,
+          details: {
+            productName: vp.title,
+            category: vendor.category || '',
+            measuringMetric: vp.metric || 'Pcs',
+            perUnitPrice: String(vp.price ?? ''),
+            totalUnitPrice: String(vp.price ?? ''),
+            productImageData: vp.imageData,
+          },
+          _vendorDocId: vDocId,
+          _vendorProductId: vp.id,
+          _isVendorProduct: true,
+        });
+      }
+    }
+
+    // 2. Any items present in historical POs that aren't already on vendor.products
+    for (const po of purchases) {
+      const title = (po.productName || '').trim();
+      const vName = (po.vendorName || '').trim();
+      if (!title) continue;
+      const key = `${vName.toLowerCase()}|${title.toLowerCase()}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      const matchedVendor = vendors.find(
+        v => (v.docId || v.id) === po.details?.vendorId || (v.name || '').trim().toLowerCase() === vName.toLowerCase()
+      );
+      const numericUnit = parsePrice(po.price);
+      items.push({
+        id: po.details?.productId || po.docId || po.id,
+        docId: po.details?.productId || po.docId || po.id,
+        name: title,
+        category: matchedVendor?.category || '',
+        vendorId: matchedVendor?.docId || matchedVendor?.id || po.details?.vendorId || '',
+        vendorName: vName || matchedVendor?.name || 'Vendor',
+        price: po.price || `₹${numericUnit.toLocaleString('en-IN')}`,
+        specification: po.details?.specification || '',
+        createdAt: po.createdAt,
+        details: {
+          productName: title,
+          category: matchedVendor?.category || '',
+          measuringMetric: po.details?.measuringMetric || 'Pcs',
+          perUnitPrice: numericUnit ? String(numericUnit) : '',
+          totalUnitPrice: numericUnit ? String(numericUnit) : '',
+          productImageData: po.details?.productImageData,
+        },
+      });
+    }
+
+    return items;
+  }, [vendors, purchases]);
 
   const handleAddVendor = async (vendorData: any) => {
     try {
@@ -245,37 +380,27 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
 
   const handleAddProduct = async (productData: any) => {
     try {
-      const newProduct: Partial<Product> = {
-        name: productData.productName || productData.name,
-        category: productData.category || '',
-        vendorId: productData.vendorId,
-        vendorName: productData.vendorName,
-        price: productData.totalUnitPrice || productData.price,
-        specification: productData.specification,
-        details: {
-          productImageName: productData.productImageName,
-          details: productData.details,
-          category: productData.category || '',
-          productName: productData.productName || productData.name,
-          measuringMetric: productData.measuringMetric,
-          totalUnitPrice: productData.totalUnitPrice,
-          perUnitPrice: productData.perUnitPrice,
-        }
-      };
+      const matchedVendor = vendors.find(
+        v =>
+          v.id === productData.vendorId ||
+          v.docId === productData.vendorId ||
+          (productData.vendorName && v.name?.trim().toLowerCase() === String(productData.vendorName).trim().toLowerCase())
+      );
 
-      let docId;
-      if (editingProduct) {
-        docId = await updateProductData(editingProduct.docId || editingProduct.id, newProduct);
-      } else {
-        docId = await saveProduct(newProduct);
+      if (matchedVendor) {
+        await addProductToVendor(matchedVendor.docId || matchedVendor.id, {
+          title: (productData.productName || productData.name || '').trim(),
+          specification: (productData.specification || productData.details || '').trim() || 'Standard',
+          price: parsePrice(productData.perUnitPrice || productData.totalUnitPrice || productData.price),
+          metric: productData.measuringMetric || 'Pcs',
+          imageData: productData.productImageData || undefined,
+        });
+        setIsNewProductModalOpen(false);
+        setEditingProduct(null);
+        return;
       }
-      
-      if (productData.productImageData) {
-        await saveProductFile(docId, productData.productImageData);
-      }
-      
-      setIsNewProductModalOpen(false);
-      setEditingProduct(null);
+
+      alert('Please select a vendor so this purchase item is saved to the vendor (and not the public website).');
     } catch (error: any) {
       console.error('Failed to save product', error);
       alert('Failed to save product: ' + error.message);
@@ -285,6 +410,18 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
   const handleDeletePurchase = async (docId: string) => {
     try {
       await deletePurchase(docId);
+      setConfirmingDeleteId(null);
+    } catch (error: any) {
+      console.error('Error deleting purchase order:', error);
+      alert(`Failed to delete purchase order: ${error.message}`);
+    }
+  };
+
+  const handleDeletePOGroup = async (groupItems: Purchase[]) => {
+    try {
+      for (const item of groupItems) {
+        await deletePurchase(item.docId || item.id);
+      }
       setConfirmingDeleteId(null);
     } catch (error: any) {
       console.error('Error deleting purchase order:', error);
@@ -320,6 +457,7 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
           id: rpo.details?.productId || rpo.id,
           name: rpo.productName,
           price: rpo.price,
+          specification: rpo.details?.specification || '',
           details: {
             perUnitPrice: rpo.price,
             measuringMetric: rpo.details?.measuringMetric,
@@ -330,28 +468,65 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
       };
     });
     
-    await generatePOPDF(poNumber, po.vendorName, vendor, items);
+    await generatePOPDF(poNumber, po.vendorName, vendor, items, {
+      gstPercent: po.details?.gstPercent,
+      projectName: po.details?.projectName,
+      eta: po.details?.eta,
+      advancePayment: po.details?.advancePayment,
+    });
   };
 
   const handleCreatePO = async (poData: any) => {
     try {
-      const activeProject = projects.find(p => p.id === selectedProjectId);
-      const newPurchase: Partial<Purchase> = {
-        productName: poData.productName,
-        vendorName: poData.vendorName,
-        price: poData.price,
-        status: 'Pending',
-        details: {
-          projectId: selectedProjectId || '',
-          projectName: activeProject?.name || '',
-          poNumber: poData.poNumber,
-          productId: poData.productId,
-          quantity: poData.quantity,
-          eta: poData.eta,
-        }
-      };
+      const targetProjectId = poData.projectId ?? selectedProjectId ?? '';
+      const activeProject = allProjects.find(p => p.id === targetProjectId || p.docId === targetProjectId);
+      const targetProjectName = poData.projectName || activeProject?.name || '';
 
-      await savePurchase(newPurchase);
+      if (Array.isArray(poData.items) && poData.items.length > 0) {
+        for (const item of poData.items) {
+          const newPurchase: Partial<Purchase> = {
+            productName: item.productName,
+            vendorName: poData.vendorName,
+            price: item.price,
+            status: 'Pending',
+            details: {
+              projectId: targetProjectId,
+              projectName: targetProjectName,
+              poNumber: poData.poNumber,
+              vendorId: poData.vendorId || '',
+              productId: item.productId,
+              specification: item.specification || '',
+              measuringMetric: item.measuringMetric || 'Pcs',
+              quantity: item.quantity,
+              eta: poData.eta || '',
+              advancePayment: poData.advancePayment || '',
+              gstPercent: poData.gstPercent ?? 18,
+              ...(item.productImageData ? { productImageData: item.productImageData } : {}),
+            }
+          };
+          await savePurchase(newPurchase);
+        }
+      } else {
+        const newPurchase: Partial<Purchase> = {
+          productName: poData.productName,
+          vendorName: poData.vendorName,
+          price: poData.price,
+          status: 'Pending',
+          details: {
+            projectId: targetProjectId,
+            projectName: targetProjectName,
+            poNumber: poData.poNumber,
+            productId: poData.productId,
+            specification: poData.specification || '',
+            measuringMetric: poData.measuringMetric || '',
+            quantity: poData.quantity,
+            eta: poData.eta,
+            advancePayment: poData.advancePayment || '',
+            ...(poData.productImageData ? { productImageData: poData.productImageData } : {}),
+          }
+        };
+        await savePurchase(newPurchase);
+      }
       setIsCreatePOModalOpen(false);
     } catch (error: any) {
       console.error('Failed to save purchase', error);
@@ -375,13 +550,14 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
     );
   });
 
-  const filteredProducts = products.filter(p => {
+  const filteredProducts = poProductsList.filter(p => {
     if (visualMatchIds) return visualMatchIds.includes(p.id);
     const sq = productSearchQuery || searchQuery;
     if (!sq) return true;
     return p.name?.toLowerCase().includes(sq.toLowerCase()) || 
       (p.vendorName || '').toLowerCase().includes(sq.toLowerCase()) ||
-      (p.specification || '').toLowerCase().includes(sq.toLowerCase());
+      (p.specification || '').toLowerCase().includes(sq.toLowerCase()) ||
+      (p.category || '').toLowerCase().includes(sq.toLowerCase());
   });
 
   return (
@@ -395,7 +571,7 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
         <div className="flex flex-wrap gap-3">
           <button 
             onClick={() => setIsNewVendorModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 text-slate-700 rounded-lg text-sm font-semibold hover:bg-slate-50 transition-colors shadow-sm"
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 text-slate-700 rounded-lg text-sm font-semibold hover:bg-slate-50 transition-colors shadow-sm cursor-pointer"
           >
             <Building2 className="w-4 h-4" />
             Add Vendor
@@ -419,14 +595,8 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
           </button>
           <div className="flex items-center gap-3">
             <button 
-              onClick={() => {
-                if (!selectedProjectId) {
-                  alert("Please select a project or create a new one before creating a PO.");
-                  return;
-                }
-                setIsCreatePOModalOpen(true);
-              }}
-              className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm"
+              onClick={() => setIsCreatePOModalOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm cursor-pointer"
             >
               <FileText className="w-4 h-4" />
               Create PO
@@ -458,8 +628,20 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
         isOpen={isCreatePOModalOpen}
         onClose={() => setIsCreatePOModalOpen(false)}
         onCreatePO={handleCreatePO}
-        products={products}
+        products={[]}
         vendors={vendors}
+        projects={allProjects}
+        selectedProjectId={selectedProjectId}
+        onSelectProject={setSelectedProjectId}
+        onOpenNewProject={() => {
+          setEditingProject(null);
+          setIsProjectModalOpen(true);
+        }}
+        onOpenEditProject={(proj) => {
+          if (proj.isOrderProject) return;
+          setEditingProject(proj);
+          setIsProjectModalOpen(true);
+        }}
       />
 
       <CartModal 
@@ -493,8 +675,8 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
         product={selectedProductDetails}
         vendor={selectedProductDetails ? (vendors.find(v => v.id === selectedProductDetails.vendorId) || null) : null}
         onAddToCart={(product, qty) => {
-          if (!selectedProjectId && projects.length > 0) {
-            setSelectedProjectId(projects[0].id);
+          if (!selectedProjectId && allProjects.length > 0) {
+            setSelectedProjectId(allProjects[0].id);
           }
           setCart(prev => {
             const pId = product.id || product.docId;
@@ -538,36 +720,14 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
       </div>
 
       
-      {/* Project Selector */}
-      <div className="bg-white px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <label className="text-sm font-semibold text-slate-700 flex items-center gap-2">
-            <FolderKanban className="w-4 h-4 text-indigo-500" />
-            Active Project:
-          </label>
-          <select
-            value={selectedProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
-            className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 min-w-[200px]"
-          >
-            <option value="">-- Select a Project --</option>
-            {projects.map((p, i) => (
-              <option key={`${p.docId || p.id || 'k'}-${i}`} value={p.id}>{p.name} {p.customerName ? `(${p.customerName})` : ''}</option>
-            ))}
-          </select>
-          <button
-            onClick={() => setIsProjectModalOpen(true)}
-            className="px-3 py-1.5 text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg text-sm font-semibold transition-colors flex items-center gap-1"
-          >
-            <Plus className="w-4 h-4" /> New
-          </button>
-        </div>
-      </div>
-
       {/* Project Modal */}
       <ProjectModal
         isOpen={isProjectModalOpen}
-        onClose={() => setIsProjectModalOpen(false)}
+        onClose={() => {
+          setIsProjectModalOpen(false);
+          setEditingProject(null);
+        }}
+        initialProject={editingProject}
         onProjectCreated={(id) => setSelectedProjectId(id)}
       />
 
@@ -707,129 +867,310 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
         </div>
         <div className="flex-1 bg-white border-x border-b border-slate-200 overflow-hidden rounded-b-xl">
           <div className="overflow-x-auto">
-            {activeTab === 'orders' && (
+            {activeTab === 'orders' && (() => {
+              const groupedMap = new Map<string, Purchase[]>();
+              for (const po of purchases) {
+                const groupKey = po.details?.poNumber ? `po:${po.details.poNumber}` : `doc:${po.docId || po.id}`;
+                const arr = groupedMap.get(groupKey);
+                if (arr) arr.push(po);
+                else groupedMap.set(groupKey, [po]);
+              }
+
+              const poGroups = Array.from(groupedMap.entries()).map(([key, items]) => {
+                const primary = items[0];
+                const poNumber = primary.details?.poNumber || primary.id.substring(0, 8);
+                const projectName = primary.details?.projectName || '-';
+                const vendorName = primary.vendorName || '-';
+                const totalSubtotal = items.reduce((sum, it) => {
+                  const unit = parsePrice(it.price);
+                  const qty = parseInt(it.details?.quantity || '1', 10) || 1;
+                  return sum + unit * qty;
+                }, 0);
+                const totalQty = items.reduce((sum, it) => sum + (parseInt(it.details?.quantity || '1', 10) || 1), 0);
+                const allDelivered = items.every(it => it.status === 'Delivered');
+                const allRejected = items.every(it => it.status === 'Rejected');
+                const someDelivered = items.some(it => it.status === 'Delivered');
+                const status = allDelivered
+                  ? 'Delivered'
+                  : allRejected
+                  ? 'Rejected'
+                  : someDelivered
+                  ? 'Partial'
+                  : primary.status;
+                return {
+                  key,
+                  poNumber,
+                  projectName,
+                  vendorName,
+                  items,
+                  primary,
+                  totalSubtotal,
+                  totalQty,
+                  status,
+                  eta: primary.details?.eta,
+                  advancePayment: primary.details?.advancePayment,
+                };
+              }).filter(group => {
+                if (!searchQuery) return true;
+                const q = searchQuery.toLowerCase();
+                return (
+                  group.poNumber.toLowerCase().includes(q) ||
+                  group.vendorName.toLowerCase().includes(q) ||
+                  group.projectName.toLowerCase().includes(q) ||
+                  group.items.some(it => (it.productName || '').toLowerCase().includes(q))
+                );
+              });
+
+              return (
               <table className="w-full text-left border-collapse">
                 <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase">
                   <tr>
                     <th className="px-6 py-3 border-b border-slate-200">PO Number</th>
                     <th className="px-6 py-3 border-b border-slate-200">Project</th>
                     <th className="px-6 py-3 border-b border-slate-200">Vendor</th>
-                    <th className="px-6 py-3 border-b border-slate-200">Primary Item</th>
-                    <th className="px-6 py-3 border-b border-slate-200">Amount</th>
+                    <th className="px-6 py-3 border-b border-slate-200">Items</th>
+                    <th className="px-6 py-3 border-b border-slate-200">Total Amount</th>
                     <th className="px-6 py-3 border-b border-slate-200">Status</th>
                     <th className="px-6 py-3 border-b border-slate-200">ETA</th>
                     <th className="px-6 py-3 border-b border-slate-200 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {purchases.length === 0 ? (
+                  {poGroups.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-6 py-8 text-center text-sm text-slate-500">
+                      <td colSpan={8} className="px-6 py-8 text-center text-sm text-slate-500">
                         No active purchase orders found. Click "Create PO" to create one.
                       </td>
                     </tr>
-                  ) : purchases.filter(po => !searchQuery || (po.details?.poNumber?.toLowerCase().includes(searchQuery.toLowerCase()) || po.vendorName?.toLowerCase().includes(searchQuery.toLowerCase()) || po.details?.projectName?.toLowerCase().includes(searchQuery.toLowerCase()))).map((po, i) => (
-                    <motion.tr 
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: 0.1 + i * 0.05 }}
-                      key={`${po.docId || po.id || 'k'}-${i}`} 
-                      className="hover:bg-slate-50 transition-colors"
-                    >
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer">{po.details?.poNumber || po.id.substring(0, 8)}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">{po.details?.projectName || '-'}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-800 font-semibold">{po.vendorName}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">
-                      <div className="flex items-center gap-2">
-                        <ProductImage productId={po.details?.productId} productName={po.productName} />
-                        {po.productName}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-800 font-bold">{po.price}</td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <Badge variant={
-                        po.status === 'Delivered' ? 'success' : 
-                        po.status === 'In Transit' ? 'info' : 
-                        po.status === 'Delayed' ? 'error' : 
-                        po.status === 'Rejected' ? 'error' : 
-                        po.status === 'Pending' ? 'warning' : 'info'
-                      }>
-                        {po.status}
-                      </Badge>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm">
-                      <div className="flex flex-col">
-                        <span className="text-slate-800 font-medium">{po.details?.eta ? new Date(po.details.eta).toLocaleDateString() : 'Not set'}</span>
-                        {po.details?.advancePayment && (
-                          <span className="text-xs text-indigo-600 font-semibold mt-0.5">Adv: {po.details.advancePayment}</span>
+                  ) : poGroups.map((group, i) => {
+                    const isMulti = group.items.length > 1;
+                    const isExpanded = expandedPoKey === group.key;
+                    const po = group.primary;
+
+                    return (
+                      <React.Fragment key={`${group.key}-${i}`}>
+                        <motion.tr
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          transition={{ delay: Math.min(0.25, i * 0.03) }}
+                          onClick={() => {
+                            if (isMulti) setExpandedPoKey(isExpanded ? null : group.key);
+                          }}
+                          className={`hover:bg-slate-50 transition-colors ${isMulti ? 'cursor-pointer' : ''} ${isExpanded ? 'bg-indigo-50/40' : ''}`}
+                        >
+                          <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-indigo-600">
+                            <div className="flex items-center gap-1.5">
+                              {isMulti && (
+                                isExpanded
+                                  ? <ChevronDown className="w-4 h-4 text-indigo-500" />
+                                  : <ChevronRight className="w-4 h-4 text-slate-400" />
+                              )}
+                              <span>{group.poNumber}</span>
+                            </div>
+                            {isMulti && (
+                              <span className="inline-block mt-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                {group.items.length} items
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">{group.projectName}</td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-800 font-semibold">{group.vendorName}</td>
+                          <td className="px-6 py-4 text-sm text-slate-600 font-medium">
+                            <div className="space-y-1.5">
+                              {group.items.slice(0, isExpanded ? group.items.length : 2).map((item, idx) => (
+                                <div key={`${item.docId || item.id}-${idx}`} className="flex items-center gap-2">
+                                  <ProductImage
+                                    productId={item.details?.productId}
+                                    productName={item.productName}
+                                    fallbackSrc={item.details?.productImageData}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-slate-700 text-xs sm:text-sm leading-tight">
+                                      {item.productName}
+                                      {item.details?.quantity && (
+                                        <span className="ml-1.5 text-[11px] font-bold text-indigo-600">
+                                          &times; {item.details.quantity}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {item.details?.specification && (
+                                      <div className="text-[11px] text-slate-500 max-w-[260px] truncate" title={item.details.specification}>
+                                        {item.details.specification}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                              {!isExpanded && group.items.length > 2 && (
+                                <span className="inline-block text-[11px] font-bold text-indigo-600">
+                                  +{group.items.length - 2} more item{group.items.length - 2 === 1 ? '' : 's'} (click to view)
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-800 font-bold">
+                            <div>₹{group.totalSubtotal.toLocaleString('en-IN')}</div>
+                            <div className="text-[11px] font-medium text-slate-500">
+                              Qty: {group.totalQty}{isMulti ? ` (${group.items.length} items)` : ''}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <Badge variant={
+                              group.status === 'Delivered' ? 'success' :
+                              group.status === 'In Transit' ? 'info' :
+                              group.status === 'Partial' ? 'info' :
+                              group.status === 'Delayed' ? 'error' :
+                              group.status === 'Rejected' ? 'error' :
+                              group.status === 'Pending' ? 'warning' : 'info'
+                            }>
+                              {group.status}
+                            </Badge>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm">
+                            <div className="flex flex-col">
+                              <span className="text-slate-800 font-medium">{group.eta ? new Date(group.eta).toLocaleDateString() : 'Not set'}</span>
+                              {group.advancePayment && (
+                                <span className="text-xs text-indigo-600 font-semibold mt-0.5">Adv: {group.advancePayment}</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                            <div className="flex items-center justify-end gap-2">
+                              {confirmingDeleteId === group.key ? (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs text-slate-500 font-medium">Delete PO?</span>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmingDeleteId(null);
+                                    }}
+                                    className="px-2 py-1 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded text-xs font-semibold cursor-pointer"
+                                  >
+                                    No
+                                  </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeletePOGroup(group.items);
+                                    }}
+                                    className="px-2 py-1 bg-red-600 text-white hover:bg-red-700 rounded text-xs font-semibold cursor-pointer"
+                                  >
+                                    Yes
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isMulti) {
+                                        setExpandedPoKey(isExpanded ? null : group.key);
+                                      } else {
+                                        setSelectedPO(po);
+                                        setIsReceiveDeliveryModalOpen(true);
+                                      }
+                                    }}
+                                    className={`p-1.5 rounded-md transition-colors cursor-pointer ${(group.status === 'Delivered' || group.status === 'Rejected') ? 'text-green-500 hover:text-green-700 hover:bg-green-50' : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'}`}
+                                    title={isMulti ? 'Expand items to receive delivery / QC' : ((po.status === 'Delivered' || po.status === 'Rejected') ? 'View QC Report' : 'Receive Delivery')}
+                                  >
+                                    {(group.status === 'Delivered' || group.status === 'Rejected') ? <FileText className="w-5 h-5" /> : <ClipboardCheck className="w-5 h-5" />}
+                                  </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDownloadPO(po);
+                                    }}
+                                    className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-md hover:bg-indigo-50 transition-colors cursor-pointer"
+                                    title="Download Combined PO PDF"
+                                  >
+                                    <Download className="w-5 h-5" />
+                                  </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmingDeleteId(group.key);
+                                    }}
+                                    className="text-slate-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors cursor-pointer"
+                                    title="Delete PO"
+                                  >
+                                    <Trash2 className="w-5 h-5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </motion.tr>
+
+                        {/* Expanded line-item breakdown for multi-item POs */}
+                        {isMulti && isExpanded && (
+                          <tr className="bg-slate-50/90">
+                            <td colSpan={8} className="px-6 py-3 border-b border-slate-200">
+                              <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                                <div className="px-4 py-2 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600 uppercase">
+                                  <span>{group.poNumber} — Line Items Breakdown ({group.items.length} items)</span>
+                                  <span>Combined Subtotal: ₹{group.totalSubtotal.toLocaleString('en-IN')}</span>
+                                </div>
+                                <div className="divide-y divide-slate-100">
+                                  {group.items.map((item, idx) => {
+                                    const qty = parseInt(item.details?.quantity || '1', 10) || 1;
+                                    const unit = parsePrice(item.price);
+                                    const lineTotal = unit * qty;
+                                    return (
+                                      <div key={`${item.docId || item.id}-sub-${idx}`} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <span className="text-[11px] font-bold text-slate-400 w-5">{idx + 1}.</span>
+                                          <ProductImage
+                                            productId={item.details?.productId}
+                                            productName={item.productName}
+                                            fallbackSrc={item.details?.productImageData}
+                                          />
+                                          <div className="min-w-0">
+                                            <p className="font-bold text-slate-800">{item.productName}</p>
+                                            {item.details?.specification && (
+                                              <p className="text-[11px] text-slate-500">{item.details.specification}</p>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <div className="flex items-center gap-4">
+                                          <span className="text-slate-600 font-medium">
+                                            ₹{unit.toLocaleString('en-IN')} &times; {qty} {item.details?.measuringMetric || 'Pcs'}
+                                          </span>
+                                          <span className="font-bold text-slate-900 min-w-[72px] text-right">
+                                            ₹{lineTotal.toLocaleString('en-IN')}
+                                          </span>
+                                          <Badge variant={
+                                            item.status === 'Delivered' ? 'success' :
+                                            item.status === 'Rejected' ? 'error' : 'warning'
+                                          }>
+                                            {item.status}
+                                          </Badge>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setSelectedPO(item);
+                                              setIsReceiveDeliveryModalOpen(true);
+                                            }}
+                                            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-md font-semibold transition-colors cursor-pointer"
+                                          >
+                                            {(item.status === 'Delivered' || item.status === 'Rejected') ? 'View QC' : 'Receive'}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                      <div className="flex items-center justify-end gap-2">
-                        {confirmingDeleteId === po.id ? (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-slate-500 font-medium">Sure?</span>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmingDeleteId(null);
-                              }}
-                              className="px-2 py-1 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded text-xs font-semibold"
-                            >
-                              No
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeletePurchase(po.docId || po.id);
-                              }}
-                              className="px-2 py-1 bg-red-600 text-white hover:bg-red-700 rounded text-xs font-semibold"
-                            >
-                              Yes
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <button 
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedPO(po);
-                                setIsReceiveDeliveryModalOpen(true);
-                              }}
-                              className={`p-1.5 rounded-md transition-colors ${(po.status === 'Delivered' || po.status === 'Rejected') ? 'text-green-500 hover:text-green-700 hover:bg-green-50' : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'}`}
-                              title={(po.status === 'Delivered' || po.status === 'Rejected') ? 'View QC Report' : 'Receive Delivery'}
-                            >
-                              {(po.status === 'Delivered' || po.status === 'Rejected') ? <FileText className="w-5 h-5" /> : <ClipboardCheck className="w-5 h-5" />}
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDownloadPO(po);
-                              }}
-                              className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-md hover:bg-indigo-50 transition-colors"
-                              title="Download PO PDF"
-                            >
-                              <Download className="w-5 h-5" />
-                            </button>
-                            <button 
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmingDeleteId(po.id);
-                              }}
-                              className="text-slate-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors"
-                            >
-                              <Trash2 className="w-5 h-5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </motion.tr>
-                ))}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
-            )}
+              );
+            })()}
 
             {activeTab === 'arrivals' && (() => {
               const todayStart = new Date();
@@ -890,8 +1231,15 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-800 font-semibold">{po.vendorName}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">
                       <div className="flex items-center gap-2">
-                        <ProductImage productId={po.details?.productId} productName={po.productName} />
-                        {po.productName}
+                        <ProductImage productId={po.details?.productId} productName={po.productName} fallbackSrc={po.details?.productImageData} />
+                        <div>
+                          <div className="font-semibold text-slate-700">{po.productName}</div>
+                          {po.details?.specification && (
+                            <div className="text-[11px] text-slate-500 max-w-[220px] truncate" title={po.details.specification}>
+                              {po.details.specification}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -963,8 +1311,15 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-800 font-semibold">{po.vendorName}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">
                       <div className="flex items-center gap-2">
-                        <ProductImage productId={po.details?.productId} productName={po.productName} />
-                        {po.productName}
+                        <ProductImage productId={po.details?.productId} productName={po.productName} fallbackSrc={po.details?.productImageData} />
+                        <div>
+                          <div className="font-semibold text-slate-700">{po.productName}</div>
+                          {po.details?.specification && (
+                            <div className="text-[11px] text-slate-500 max-w-[220px] truncate" title={po.details.specification}>
+                              {po.details.specification}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -1004,14 +1359,12 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
             {activeTab === 'products' && (
               <div className="p-6">
                 {filteredProducts.length === 0 ? (
-                  <div className="text-center py-12 text-slate-500">
-                    
-                      products.length === 0 
-                        ? 'No products found. Click "Add Product" to create one.' 
-                        : (visualMatchIds 
-                            ? 'No visually similar products were found in your Product Directory.' 
-                            : 'No products match your search.')
-                    
+                  <div className="text-center py-12 text-slate-500 text-sm">
+                    {poProductsList.length === 0
+                      ? 'No PO products found yet. Products added while creating a PO will automatically appear here.'
+                      : visualMatchIds
+                      ? 'No visually similar PO products were found.'
+                      : 'No PO products match your search.'}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
@@ -1019,36 +1372,55 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
                       <motion.div
                         initial={{ opacity: 0, scale: 0.95 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        transition={{ delay: 0.1 + i * 0.05 }}
+                        transition={{ delay: Math.min(0.25, i * 0.03) }}
                         key={`${product.docId || product.id || 'k'}-${i}`}
                         className="bg-white border border-slate-200 rounded-xl overflow-hidden hover:shadow-lg transition-all duration-300 flex flex-col cursor-pointer"
                         onClick={() => setSelectedProductDetails(product)}
                       >
-                        <div className="aspect-square bg-slate-50 flex items-center justify-center relative group w-full h-full overflow-hidden">
-                          <ProductImage productId={product.id} productName={product.name} className="w-full h-full object-cover" />
-                          <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button
-                               onClick={(e) => {
-                                 e.stopPropagation();
-                                 setEditingProduct(product);
-                                 setIsNewProductModalOpen(true);
-                               }}
-                               className="p-1.5 bg-white text-emerald-500 hover:bg-emerald-50 rounded-md shadow-sm border border-slate-200"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-                          </div>
+                        <div className="aspect-square bg-slate-50 flex items-center justify-center relative group w-full overflow-hidden">
+                          <ProductImage
+                            productId={product.id}
+                            productName={product.name}
+                            fallbackSrc={product.details?.productImageData}
+                            className="w-full h-full object-cover"
+                          />
+                          {product._isVendorProduct && product._vendorDocId && product._vendorProductId && (
+                            <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                              <button
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  if (window.confirm(`Remove "${product.name}" from ${product.vendorName}?`)) {
+                                    await removeProductFromVendor(product._vendorDocId!, product._vendorProductId!);
+                                  }
+                                }}
+                                title="Remove from vendor"
+                                className="p-1.5 bg-white text-rose-500 hover:bg-rose-50 rounded-md shadow-sm border border-slate-200 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                         <div className="p-4 flex-1 flex flex-col">
-                          <div className="text-xs font-medium text-indigo-600 mb-1">{product.vendorName}</div>
+                          <div className="text-xs font-semibold text-indigo-600 mb-1 truncate">{product.vendorName}</div>
                           <h3 className="font-bold text-slate-800 line-clamp-2 leading-tight mb-1">{product.name}</h3>
-                          <div className="text-xs text-slate-500 mb-1">{product.category ? <span className="inline-block bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded mr-2">{product.category}</span> : null}</div>
-                          <div className="text-xs text-slate-500 mb-3">{product.specification || 'No specification'} • {product.details?.measuringMetric || '-'}</div>
+                          <div className="text-xs text-slate-500 mb-1">
+                            {product.category ? (
+                              <span className="inline-block bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded mr-2">
+                                {product.category}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-xs text-slate-500 mb-3">
+                            {product.specification || 'No specification'} • {product.details?.measuringMetric || 'Pcs'}
+                          </div>
                           <div className="mt-auto pt-4 border-t border-slate-100 flex items-end justify-between">
                             <div>
                               <div className="text-xs text-slate-500 font-medium mb-0.5">Unit Price</div>
                               <div className="font-bold text-lg text-emerald-600 leading-none">
-                                {product.details?.perUnitPrice ? `₹${product.details.perUnitPrice}` : '-'}
+                                {product.details?.perUnitPrice
+                                  ? `₹${Number(product.details.perUnitPrice).toLocaleString('en-IN')}`
+                                  : product.price || '-'}
                               </div>
                             </div>
                             <button 
@@ -1057,7 +1429,7 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
                                 e.preventDefault();
                                 addToCart(product);
                               }}
-                              className="px-4 py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2"
+                              className="px-4 py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2 cursor-pointer"
                             >
                               <ShoppingCart className="w-4 h-4" />
                               Add
@@ -1072,83 +1444,154 @@ export function PurchaseTab({ searchQuery = '' }: { searchQuery?: string }) {
             )}
 
             {activeTab === 'vendors' && (
-              <table className="w-full text-left border-collapse">
-                <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase">
-                  <tr>
-                    <th className="px-6 py-3 border-b border-slate-200">Vendor Name</th>
-                    <th className="px-6 py-3 border-b border-slate-200">Contact Person</th>
-                    <th className="px-6 py-3 border-b border-slate-200">Email</th>
-                    <th className="px-6 py-3 border-b border-slate-200">Phone</th>
-                    <th className="px-6 py-3 border-b border-slate-200">Address</th>
-                    <th className="px-6 py-3 border-b border-slate-200 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {vendors.length === 0 ? (
+              <div>
+                <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-600">
+                    Total Vendors: <strong className="text-slate-900">{vendors.length}</strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {vendors.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const rows = vendors.map((v, idx) => ({
+                            'S.No': idx + 1,
+                            Name: v.name || '',
+                            Category: v.category || '',
+                            'Contact Person': v.contactPerson || '',
+                            Email: v.email || '',
+                            Phone: v.phone || '',
+                            GST: v.gst || '',
+                            Address: v.address || '',
+                            'Additional Details': v.additionalDetails || '',
+                          }));
+                          const wb = XLSX.utils.book_new();
+                          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Vendors');
+                          XLSX.writeFile(wb, `SRK_Vendors_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Export Excel
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase">
                     <tr>
-                      <td colSpan={6} className="px-6 py-8 text-center text-sm text-slate-500">
-                        No vendors found. Click "Add Vendor" to create one.
-                      </td>
+                      <th className="px-5 py-3 border-b border-slate-200">Vendor Name &amp; Category</th>
+                      <th className="px-5 py-3 border-b border-slate-200">Email</th>
+                      <th className="px-5 py-3 border-b border-slate-200">Phone</th>
+                      <th className="px-5 py-3 border-b border-slate-200">GST</th>
+                      <th className="px-5 py-3 border-b border-slate-200">Address &amp; Additional Details</th>
+                      <th className="px-5 py-3 border-b border-slate-200 text-right">Actions</th>
                     </tr>
-                  ) : vendors.filter(v => !searchQuery || v.name?.toLowerCase().includes(searchQuery.toLowerCase()) || v.category?.toLowerCase().includes(searchQuery.toLowerCase())).map((vendor, i) => (
-                    <motion.tr 
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: 0.1 + i * 0.05 }}
-                      key={`${vendor.docId || vendor.id || 'k'}-${i}`} 
-                      className="hover:bg-slate-50 transition-colors"
-                    >
-                      <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-slate-800">{vendor.name}</td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">{vendor.contactPerson || '-'}</td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">{vendor.email || '-'}</td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 font-medium">{vendor.phone || '-'}</td>
-                      <td className="px-6 py-4 text-sm text-slate-600 font-medium min-w-[200px]">{vendor.address || '-'}</td>
-                      <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                        <div className="flex items-center justify-end gap-2">
-                          {confirmingDeleteId === vendor.id ? (
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-slate-500 font-medium">Sure?</span>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setConfirmingDeleteId(null);
-                                }}
-                                className="px-2 py-1 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded text-xs font-semibold"
-                              >
-                                No
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDeleteVendor(vendor.id!);
-                                }}
-                                className="px-2 py-1 bg-red-600 text-white hover:bg-red-700 rounded text-xs font-semibold"
-                              >
-                                Yes
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <button className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-md hover:bg-indigo-50 transition-colors">
-                                <MoreHorizontal className="w-5 h-5" />
-                              </button>
-                              <button 
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setConfirmingDeleteId(vendor.id!);
-                                }}
-                                className="text-slate-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors"
-                              >
-                                <Trash2 className="w-5 h-5" />
-                              </button>
-                            </>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {vendors.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-6 py-8 text-center text-sm text-slate-500">
+                          No vendors found. Click "Add Vendor" to add a vendor.
+                        </td>
+                      </tr>
+                    ) : vendors.filter(v => {
+                      if (!searchQuery) return true;
+                      const q = searchQuery.toLowerCase();
+                      return (
+                        v.name?.toLowerCase().includes(q) ||
+                        v.category?.toLowerCase().includes(q) ||
+                        v.email?.toLowerCase().includes(q) ||
+                        v.phone?.toLowerCase().includes(q) ||
+                        v.gst?.toLowerCase().includes(q) ||
+                        v.contactPerson?.toLowerCase().includes(q) ||
+                        v.additionalDetails?.toLowerCase().includes(q)
+                      );
+                    }).map((vendor, i) => (
+                      <motion.tr 
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ delay: Math.min(0.25, 0.02 * i) }}
+                        key={`${vendor.docId || vendor.id || 'k'}-${i}`} 
+                        className="hover:bg-slate-50 transition-colors"
+                      >
+                        <td className="px-5 py-4">
+                          <p className="text-sm font-bold text-slate-800">{vendor.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {vendor.category && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                {vendor.category}
+                              </span>
+                            )}
+                            {vendor.products && vendor.products.length > 0 && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                {vendor.products.length} Saved Product{vendor.products.length === 1 ? '' : 's'}
+                              </span>
+                            )}
+                            {vendor.contactPerson && (
+                              <span className="text-[11px] text-slate-500 font-medium">
+                                {vendor.contactPerson}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-5 py-4 whitespace-nowrap text-xs text-slate-600 font-medium">{vendor.email || '-'}</td>
+                        <td className="px-5 py-4 whitespace-nowrap text-xs text-slate-700 font-semibold">{vendor.phone || '-'}</td>
+                        <td className="px-5 py-4 whitespace-nowrap text-xs font-mono font-semibold text-slate-700">{vendor.gst || '-'}</td>
+                        <td className="px-5 py-4 text-xs text-slate-600 font-medium max-w-[260px]">
+                          {vendor.address && <p className="truncate" title={vendor.address}>{vendor.address}</p>}
+                          {vendor.additionalDetails && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2" title={vendor.additionalDetails}>
+                              {vendor.additionalDetails}
+                            </p>
                           )}
-                        </div>
-                      </td>
-                    </motion.tr>
-                  ))}
-                </tbody>
-              </table>
+                          {!vendor.address && !vendor.additionalDetails && '-'}
+                        </td>
+                        <td className="px-5 py-4 whitespace-nowrap text-right text-sm font-medium">
+                          <div className="flex items-center justify-end gap-2">
+                            {confirmingDeleteId === vendor.id ? (
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs text-slate-500 font-medium">Sure?</span>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmingDeleteId(null);
+                                  }}
+                                  className="px-2 py-1 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded text-xs font-semibold cursor-pointer"
+                                >
+                                  No
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteVendor(vendor.id!);
+                                  }}
+                                  className="px-2 py-1 bg-red-600 text-white hover:bg-red-700 rounded text-xs font-semibold cursor-pointer"
+                                >
+                                  Yes
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <button 
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmingDeleteId(vendor.id!);
+                                  }}
+                                  className="text-slate-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors cursor-pointer"
+                                  title="Delete Vendor"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </motion.tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
             
             {activeTab === 'quotes' && (
