@@ -2989,6 +2989,17 @@ export function StorefrontTab({
                               )}
                               <button
                                 type="button"
+                                onClick={() => setIsProductQrModalOpen(true)}
+                                title="Add or scan a QR code for this product"
+                                className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">
+                                  {selectedProductQrLinks.length > 0 ? `QR (${selectedProductQrLinks.length})` : 'Add QR Code'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => {
                                   setEditingStorefrontProduct(selectedProduct);
                                   setIsNewProductModalOpen(true);
@@ -3863,8 +3874,8 @@ export function StorefrontTab({
                           <QrCode className="w-4 h-4 shrink-0" />
                           <span>
                             {selectedProductQrLinks.length > 0
-                              ? `Setup QR Code (${selectedProductQrLinks.length} Linked)`
-                              : 'Setup QR Code'}
+                              ? `Add / Manage QR Code (${selectedProductQrLinks.length} Linked)`
+                              : 'Add QR Code'}
                           </span>
                         </button>
                       )}
