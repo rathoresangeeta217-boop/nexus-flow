@@ -4493,7 +4493,7 @@ export function StorefrontTab({
                       const baseCardPrice =
                         parsePriceNumber(product.price || product.details?.price || product.details?.perUnitPrice || product.details?.totalUnitPrice) ||
                         product.salesRate ||
-                        (isCardExecTable ? 0 : 14500);
+                        0;
                       const totalVariantPrices = validVariants
                         .filter(v => resolveVariantPriceMode(v, baseCardPrice) === 'total')
                         .map(v => parsePriceNumber(v?.price))
