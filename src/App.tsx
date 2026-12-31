@@ -331,6 +331,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [approvalOrderId, setApprovalOrderId] = useState<string | null>(null);
   const [scannedQrCode, setScannedQrCode] = useState<string | null>(null);
+  const [qrLandingProduct, setQrLandingProduct] = useState<{ token: string; qrCode: string } | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
 
@@ -360,6 +361,9 @@ export default function App() {
     const qToken = params.get('token');
     const aId = params.get('approveChallan');
     const qrParam = params.get('qr');
+    const pidParam = params.get('pid');
+    const nameParam = params.get('n');
+    const viewParam = params.get('view');
     if (qId) {
       setQuoteId(qId);
       setQuoteToken(qToken || '');
@@ -368,7 +372,14 @@ export default function App() {
       setApprovalOrderId(aId);
     }
     if (qrParam) {
-      setScannedQrCode(qrParam.trim().toUpperCase());
+      const cleanQr = qrParam.trim().toUpperCase();
+      const productToken = (pidParam || nameParam || '').trim();
+      if (productToken && viewParam !== 'tag') {
+        // Scanning a product QR code via Google Lens / phone camera opens the live Storefront Product Page directly
+        setQrLandingProduct({ token: productToken, qrCode: cleanQr });
+      } else {
+        setScannedQrCode(window.location.href);
+      }
     }
   }, []);
 
@@ -379,7 +390,7 @@ export default function App() {
   const requiresAuthSplash =
     isAdminLoginUrl(currentPath) || isAdminPanelUrl(currentPath) || isAdminSession;
 
-  if (loading && requiresAuthSplash && !isProductUrl(currentPath)) {
+  if (loading && requiresAuthSplash && !isProductUrl(currentPath) && !qrLandingProduct) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
         <div className="w-12 h-12 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg animate-pulse mb-3">
@@ -403,6 +414,33 @@ export default function App() {
           }
         }}
       />
+    );
+  }
+
+  if (qrLandingProduct) {
+    const isStaffViewer = Boolean(user && profile && profile.isActive);
+    return (
+      <>
+        <StorefrontTab
+          setActiveTab={setActiveTab}
+          onOpenAdminLogin={handleOpenAdminLogin}
+          onOpenAdminPanel={handleOpenAdminPanel}
+          initialProductToken={qrLandingProduct.token}
+        />
+        {isStaffViewer && (
+          <button
+            type="button"
+            onClick={() => {
+              setScannedQrCode(qrLandingProduct.qrCode);
+              setQrLandingProduct(null);
+            }}
+            className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-50 min-h-[44px] px-4 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-white border border-slate-700/80 shadow-xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
+          >
+            <ScanLine className="w-4 h-4 text-emerald-400" />
+            Showroom Tag ({qrLandingProduct.qrCode})
+          </button>
+        )}
+      </>
     );
   }
 

@@ -1206,12 +1206,22 @@ export function parseUnitQrCode(rawInput: string): ParsedUnitQr | null {
   };
 }
 
+const PUBLIC_LIVE_QR_ORIGIN = 'https://srkwork.vercel.app';
+
 export function buildShowroomQrScanUrl(qrCode: string, meta?: QrUrlMetadata): string {
   const clean = (qrCode || '').trim().toUpperCase();
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://srkmodular.com';
+  let origin = PUBLIC_LIVE_QR_ORIGIN;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const host = (window.location.hostname || '').toLowerCase();
+    const isLocalOrigin =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      host.endsWith('.local');
+    origin = isLocalOrigin ? PUBLIC_LIVE_QR_ORIGIN : window.location.origin;
+  }
   const params = new URLSearchParams();
   params.set('qr', clean);
   if (meta?.productId) params.set('pid', meta.productId.slice(0, 64));
