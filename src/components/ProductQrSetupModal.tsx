@@ -533,7 +533,7 @@ export function ProductQrSetupModal({
               {activeTab === 'scan' && (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-600">
-                    Scan any printed Dynamic QR sticker (<span className="font-mono font-semibold">srkwork.vercel.app/q/SRK-001</span>) pasted on this product to link it immediately.
+                    Scan any printed Dynamic QR sticker (<span className="font-mono font-semibold">nexus-flow.srkwork.workers.dev/q/SRK-001</span>) pasted on this product to link it immediately.
                   </p>
 
                   <div className="flex flex-wrap gap-2">

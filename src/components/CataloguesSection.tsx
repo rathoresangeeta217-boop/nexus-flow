@@ -69,7 +69,7 @@ function WhatsAppIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
   );
 }
 
-const PUBLIC_SHARE_FALLBACK_ORIGIN = 'https://srkwork.vercel.app';
+const PUBLIC_SHARE_FALLBACK_ORIGIN = 'https://nexus-flow.srkwork.workers.dev';
 
 function getCatalogueShareOrigin(): string {
   if (typeof window === 'undefined') return PUBLIC_SHARE_FALLBACK_ORIGIN;

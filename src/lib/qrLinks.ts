@@ -12,7 +12,7 @@ import QRCode from 'qrcode';
 import jsPDF from 'jspdf';
 import { db } from './firebase';
 
-export const PUBLIC_DYNAMIC_QR_ORIGIN = 'https://srkwork.vercel.app';
+export const PUBLIC_DYNAMIC_QR_ORIGIN = 'https://nexus-flow.srkwork.workers.dev';
 
 export interface DynamicQrLink {
   code: string;
@@ -75,7 +75,8 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
       const url = new URL(trimmed);
       const host = url.hostname.toLowerCase();
       const isOurLiveHost =
-        host === 'srkwork.vercel.app' ||
+        host === 'nexus-flow.srkwork.workers.dev' ||
+        host.endsWith('.workers.dev') ||
         host === 'srkmodular.com' ||
         host === 'www.srkmodular.com' ||
         host.endsWith('.pages.dev') ||
@@ -95,7 +96,7 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
             ...(host === 'localhost' || host === '127.0.0.1'
               ? { warning: 'This QR points to localhost. Reprint with live URL for Google Lens.' }
               : !isOurLiveHost
-              ? { warning: `This QR points to ${host}, not srkwork.vercel.app.` }
+              ? { warning: `This QR points to ${host}, not your live SRK Modular domain.` }
               : {}),
           };
         }
@@ -105,7 +106,11 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
       const qrParam = url.searchParams.get('qr') || url.searchParams.get('code');
       if (qrParam) {
         const code = sanitizeQrCodeId(qrParam);
-        const isOldPreview = host.endsWith('.run.app') || host === 'localhost' || host === '127.0.0.1';
+        const isOldPreview =
+          host.endsWith('.run.app') ||
+          host === 'srkwork.vercel.app' ||
+          host === 'localhost' ||
+          host === '127.0.0.1';
         return {
           kind: 'legacy_showroom_url',
           code,
@@ -113,7 +118,7 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
           googleLensReady: isOurLiveHost && !isOldPreview,
           ...(isOldPreview
             ? {
-                warning: `This sticker has an old domain (${host}) printed on it. Linking works in your app scanner (/scanner), but for Google Lens please print a new Dynamic QR sticker pointing to srkwork.vercel.app/q/...`,
+                warning: `This sticker has an old domain (${host}) printed on it. Linking works in your app scanner (/scanner), but for Google Lens please print a new Dynamic QR sticker pointing to nexus-flow.srkwork.workers.dev/q/...`,
               }
             : {}),
         };
@@ -124,7 +129,7 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
         code: sanitizeQrCodeId(url.pathname.split('/').filter(Boolean).pop() || ''),
         rawText: trimmed,
         googleLensReady: false,
-        warning: `This QR points to an external URL (${host}), so Google Lens will open that website instead of srkwork.vercel.app.`,
+        warning: `This QR points to an external URL (${host}), so Google Lens will open that website instead of nexus-flow.srkwork.workers.dev.`,
       };
     } catch {
       // fall through to raw code

@@ -1206,7 +1206,7 @@ export function parseUnitQrCode(rawInput: string): ParsedUnitQr | null {
   };
 }
 
-const PUBLIC_LIVE_QR_ORIGIN = 'https://srkwork.vercel.app';
+const PUBLIC_LIVE_QR_ORIGIN = 'https://nexus-flow.srkwork.workers.dev';
 
 export function buildShowroomQrScanUrl(qrCode: string, meta?: QrUrlMetadata): string {
   const clean = (qrCode || '').trim().toUpperCase();
