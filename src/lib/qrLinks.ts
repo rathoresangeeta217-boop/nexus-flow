@@ -78,6 +78,8 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
         host === 'srkwork.vercel.app' ||
         host === 'srkmodular.com' ||
         host === 'www.srkmodular.com' ||
+        host.endsWith('.pages.dev') ||
+        host.endsWith('.web.app') ||
         (typeof window !== 'undefined' && host === window.location.hostname.toLowerCase());
 
       // Match /q/<code...>

@@ -31,9 +31,9 @@ export default async function handler(req: any, res: any) {
     if (staffUser || forceRefresh) {
       res.setHeader('Cache-Control', 'private, no-store');
     } else {
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=15, stale-while-revalidate=30');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
-      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=86400');
+      res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=86400');
     }
     return res.status(200).json({
       products: responseProducts,

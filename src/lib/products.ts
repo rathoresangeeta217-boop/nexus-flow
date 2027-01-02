@@ -1565,7 +1565,8 @@ export async function loadProductMediaFromFirestore(
           const resp = await fetch(`/api/product-media?${params.toString()}`, {
             method: 'GET',
           });
-          if (resp.ok) {
+          const respCt = resp.headers.get('content-type') || '';
+          if (resp.ok && respCt.includes('application/json')) {
             const json = (await resp.json()) as { media?: LoadedProductMedia };
             if (json?.media) {
               const vImgs =
@@ -2089,7 +2090,7 @@ const PRODUCTS_MUTATION_VERSION_KEY = 'srk_products_mutation_version_v1';
 const PRODUCTS_LOCAL_MUTATED_EVENT = 'srk-products-local-mutated';
 const PENDING_CLOUD_SYNC_IDB_KEY = 'srk_pending_product_cloud_sync_v1';
 const PENDING_CLOUD_SYNC_EVENT = 'srk-pending-cloud-sync-changed';
-const PRODUCTS_PUBLIC_CACHE_TTL_MS = 15 * 1000; // 15 seconds local IndexedDB freshness TTL so new uploads sync immediately
+const PRODUCTS_PUBLIC_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes local IndexedDB freshness TTL to minimize bandwidth
 const PRODUCTS_QUERY_LIMIT = 800;
 let hasSyncedCatalogThisPageLoad = false;
 let hasSyncedLiveCatalogThisPageLoad = false;
@@ -2206,12 +2207,6 @@ const notifyServerCatalogInvalidated = async (productId?: string): Promise<void>
       }).catch(() => {}),
       new Promise((resolve) => setTimeout(resolve, 2500)),
     ]);
-    // Also warm-refresh /api/catalog on serverless deployments where POST /invalidate isn't shared across instances
-    fetch('/api/catalog?force=1', {
-      method: 'GET',
-      headers: { Authorization: authHeaders.Authorization },
-      cache: 'no-store',
-    }).catch(() => {});
   } catch {}
 };
 
@@ -2751,7 +2746,7 @@ export const subscribeToProducts = (
       lastSync = 0;
       lastMutationVersion = 0;
     }
-    const effectiveTtl = options?.live ? 5 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
+    const effectiveTtl = options?.live ? 60 * 1000 : PRODUCTS_PUBLIC_CACHE_TTL_MS;
     const isInitialPageSync = !hasSyncedCatalogThisPageLoad || (Boolean(options?.live) && !hasSyncedLiveCatalogThisPageLoad);
     const hasNewerCrossTabMutation = lastMutationVersion > lastSync;
     const cacheFresh =
@@ -2767,16 +2762,40 @@ export const subscribeToProducts = (
       return;
     }
 
+    // For signed-in staff, read directly from Firestore instead of pulling 7MB through Vercel /api/catalog?force=1
+    // (saves ~95% of Vercel Fast Origin Transfer while giving instant fresh reads after every upload)
+    if (auth.currentUser) {
+      try {
+        const snap = await getDocs(orderedQuery);
+        if (active) {
+          hasSyncedCatalogThisPageLoad = true;
+          if (options?.live) hasSyncedLiveCatalogThisPageLoad = true;
+          await processSnapshot(snap);
+          return;
+        }
+      } catch (staffErr: any) {
+        if (isQuotaError(staffErr)) {
+          await handleLoadError(staffErr);
+          return;
+        }
+        try {
+          const fallbackSnap = await getDocs(unorderedQuery);
+          if (active) {
+            hasSyncedCatalogThisPageLoad = true;
+            if (options?.live) hasSyncedLiveCatalogThisPageLoad = true;
+            await processSnapshot(fallbackSnap);
+            return;
+          }
+        } catch {
+          // Fall through to /api/catalog below
+        }
+      }
+    }
+
     try {
-      const authHeaders = auth.currentUser ? await getFirebaseBearerHeaders() : null;
-      const shouldForce = Boolean(options?.forceRefresh || (authHeaders && (options?.live || hasNewerCrossTabMutation || isInitialPageSync)));
-      const catalogUrl = shouldForce ? '/api/catalog?force=1' : '/api/catalog';
-      const resp = await fetch(catalogUrl, {
-        method: 'GET',
-        cache: 'no-store',
-        ...(authHeaders ? { headers: authHeaders } : {}),
-      });
-      if (resp.ok) {
+      const resp = await fetch('/api/catalog', { method: 'GET' });
+      const respCt = resp.headers.get('content-type') || '';
+      if (resp.ok && respCt.includes('application/json')) {
         const json = (await resp.json()) as { products?: any[] };
         if (active && Array.isArray(json?.products)) {
           hasSyncedCatalogThisPageLoad = true;

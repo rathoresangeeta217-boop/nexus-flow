@@ -730,7 +730,7 @@ async function startServer() {
         : filterPublicCatalogProducts(result.products);
       res.setHeader(
         "Cache-Control",
-        force || staffUser ? "private, no-store" : "public, max-age=0, s-maxage=15, stale-while-revalidate=30"
+        force || staffUser ? "private, no-store" : "public, max-age=60, s-maxage=300, stale-while-revalidate=86400"
       );
       return res.status(200).json({
         products: responseProducts,

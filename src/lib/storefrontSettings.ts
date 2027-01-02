@@ -138,7 +138,8 @@ export function subscribeToStorefrontBanner(
     // 1. Try CDN-cached /api/banner endpoint first (zero Firestore reads per mobile visitor)
     try {
       const resp = await fetch('/api/banner', { method: 'GET' });
-      if (resp.ok) {
+      const respCt = resp.headers.get('content-type') || '';
+      if (resp.ok && respCt.includes('application/json')) {
         const json = (await resp.json()) as { bannerUrl?: string | null };
         if (!active) return;
         const cdnBanner = (json?.bannerUrl || '').trim();
