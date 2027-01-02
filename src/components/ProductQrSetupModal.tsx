@@ -151,17 +151,66 @@ export function ProductQrSetupModal({
     }
   }, [isOpen, productId]);
 
-  const inspectScannedText = async (rawText: string) => {
+  const handleConfirmLink = async (rawCode: string, preParsed?: ParsedScannedQr) => {
+    if (!productId) return;
+    const parsed = preParsed || parseScannedQrInput(rawCode);
+    if (!parsed.code) {
+      setNotice({ type: 'error', text: 'Please scan or enter a valid QR code (e.g. SRK-001).' });
+      return;
+    }
+    setIsLinking(true);
+    setNotice(null);
+    try {
+      const saved = await linkQrCodeToProduct({
+        code: parsed.code,
+        productId,
+        productName,
+        productCategory,
+        productSlug,
+        linkedBy: staffName,
+        googleLensReady: parsed.googleLensReady,
+        sourceDomain: parsed.sourceDomain,
+      });
+      await refreshLinks();
+      setParsedScan(null);
+      setExistingAssignment(null);
+      setManualCode('');
+      setNewQrCodeInput(suggestDynamicQrCode(productName));
+      setNotice({
+        type: 'success',
+        text: parsed.googleLensReady
+          ? `Linked ${saved.code} to "${productName}"! Ready for Google Lens & SRK Scanner.`
+          : `Linked ${saved.code} to "${productName}"! Scans in SRK Scanner (/scanner) right away. (Tap PNG below if you also want a new sticker for Google Lens.)`,
+      });
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Failed to link QR code.' });
+    } finally {
+      setIsLinking(false);
+    }
+  };
+
+  const inspectScannedText = async (rawText: string, autoLink = true) => {
     const parsed = parseScannedQrInput(rawText);
     setParsedScan(parsed);
     setManualCode(parsed.code || rawText);
     setExistingAssignment(null);
     setNotice(null);
-    if (parsed.code) {
-      try {
-        const existing = await getDynamicQrLink(parsed.code);
-        if (existing) setExistingAssignment(existing);
-      } catch {}
+    if (!parsed.code) {
+      setNotice({
+        type: 'error',
+        text: 'Could not read a valid QR code from that sticker. Please try again or type the code below.',
+      });
+      return;
+    }
+    let existing: DynamicQrLink | null = null;
+    try {
+      existing = await getDynamicQrLink(parsed.code);
+      if (existing) setExistingAssignment(existing);
+    } catch {}
+
+    // Auto-link immediately if it isn't already assigned to a different product!
+    if (autoLink && (!existing || existing.productId === productId)) {
+      await handleConfirmLink(rawText, parsed);
     }
   };
 
@@ -192,12 +241,12 @@ export function ProductQrSetupModal({
             if (ctx) {
               ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
               const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-              const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
-                inversionAttempts: 'dontInvert',
+                const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
+                inversionAttempts: 'attemptBoth',
               });
               if (decoded && decoded.data) {
                 stopCamera();
-                void inspectScannedText(decoded.data);
+                void inspectScannedText(decoded.data, true);
                 return;
               }
             }
@@ -235,7 +284,7 @@ export function ProductQrSetupModal({
         const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const decoded = jsQR(imgData.data, imgData.width, imgData.height);
         if (decoded && decoded.data) {
-          void inspectScannedText(decoded.data);
+          void inspectScannedText(decoded.data, true);
         } else {
           setNotice({
             type: 'error',
@@ -246,40 +295,6 @@ export function ProductQrSetupModal({
       img.src = reader.result as string;
     };
     reader.readAsDataURL(file);
-  };
-
-  const handleConfirmLink = async (rawCode: string) => {
-    if (!productId) return;
-    const parsed = parseScannedQrInput(rawCode);
-    if (!parsed.code) {
-      setNotice({ type: 'error', text: 'Please scan or enter a valid QR code (e.g. SRK-001).' });
-      return;
-    }
-    setIsLinking(true);
-    setNotice(null);
-    try {
-      const saved = await linkQrCodeToProduct({
-        code: parsed.code,
-        productId,
-        productName,
-        productCategory,
-        productSlug,
-        linkedBy: staffName,
-      });
-      await refreshLinks();
-      setParsedScan(null);
-      setExistingAssignment(null);
-      setManualCode('');
-      setNewQrCodeInput(suggestDynamicQrCode(productName));
-      setNotice({
-        type: 'success',
-        text: `Linked ${saved.code} -> "${productName}"! Scanning ${buildDynamicQrUrl(saved.code)} with Google Lens now opens this product page.`,
-      });
-    } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Failed to link QR code.' });
-    } finally {
-      setIsLinking(false);
-    }
   };
 
   const handleUnlink = async (code: string) => {
@@ -348,10 +363,10 @@ export function ProductQrSetupModal({
                 </div>
                 <div className="min-w-0">
                   <h3 className="font-bold text-slate-900 text-base sm:text-lg leading-tight truncate">
-                    Setup Dynamic QR Code
+                    Setup QR Code
                   </h3>
                   <p className="text-xs text-slate-500 font-medium truncate">
-                    {productName} • Google Lens opens this product page directly
+                    {productName} • Scan existing sticker or print a new QR
                   </p>
                 </div>
               </div>
@@ -422,8 +437,16 @@ export function ProductQrSetupModal({
                                 <span className="font-mono font-extrabold text-sm text-slate-900">
                                   {item.code}
                                 </span>
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                                  Google Lens Ready
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    item.googleLensReady === false
+                                      ? 'bg-indigo-100 text-indigo-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                                >
+                                  {item.googleLensReady === false
+                                    ? 'Linked • App Scanner'
+                                    : 'Google Lens Ready'}
                                 </span>
                               </div>
                               <p className="text-[11px] text-slate-500 font-mono truncate max-w-[260px] mt-0.5">
@@ -533,7 +556,7 @@ export function ProductQrSetupModal({
               {activeTab === 'scan' && (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-600">
-                    Scan any printed Dynamic QR sticker (<span className="font-mono font-semibold">nexus-flow.srkwork.workers.dev/q/SRK-001</span>) pasted on this product to link it immediately.
+                    Scan any QR sticker already pasted on this product — it will be linked to <strong>{productName}</strong> automatically.
                   </p>
 
                   <div className="flex flex-wrap gap-2">
@@ -593,36 +616,21 @@ export function ProductQrSetupModal({
                     </div>
                   )}
 
-                  {/* Scanned result preview */}
+                  {/* Scanned result preview (only shown if reassigning from another product or awaiting manual confirm) */}
                   {parsedScan && parsedScan.code && (
-                    <div
-                      className={`p-3.5 rounded-xl border space-y-2 ${
-                        parsedScan.googleLensReady
-                          ? 'bg-emerald-50/70 border-emerald-200'
-                          : 'bg-amber-50 border-amber-300'
-                      }`}
-                    >
+                    <div className="p-3.5 rounded-xl border bg-indigo-50/70 border-indigo-200 space-y-2">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="text-xs font-bold text-slate-800">
                           Detected QR Code:{' '}
                           <span className="font-mono text-sm text-indigo-700">{parsedScan.code}</span>
                         </span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            parsedScan.googleLensReady
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-amber-600 text-white'
-                          }`}
-                        >
-                          {parsedScan.googleLensReady ? 'Google Lens Ready' : 'Old / External Sticker'}
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-600 text-white">
+                          Ready to Link
                         </span>
                       </div>
-                      {parsedScan.warning && (
-                        <p className="text-[11px] text-amber-900 font-medium">{parsedScan.warning}</p>
-                      )}
                       {existingAssignment && existingAssignment.productId !== productId && (
                         <p className="text-[11px] text-indigo-900 font-semibold">
-                          Currently linked to <strong>{existingAssignment.productName}</strong> — clicking Link will reassign it to this product.
+                          Currently linked to <strong>{existingAssignment.productName}</strong> — tap <strong>Link to Product</strong> below to move it to <strong>{productName}</strong>.
                         </p>
                       )}
                     </div>
@@ -643,7 +651,7 @@ export function ProductQrSetupModal({
                     <button
                       type="button"
                       disabled={isLinking || !manualCode.trim()}
-                      onClick={() => handleConfirmLink(manualCode)}
+                      onClick={() => handleConfirmLink(manualCode, parsedScan || undefined)}
                       className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm disabled:opacity-50 flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
                       {isLinking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Link2 className="w-4 h-4" />}

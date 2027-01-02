@@ -360,10 +360,21 @@ export function ScannerOnlyApp({
             const matchedDynProduct =
               catalogProducts.find((p) => p && (p.docId === dynLink.productId || p.id === dynLink.productId)) ||
               null;
+            pushSessionLog({
+              qrCode: dynLink.code,
+              productName: matchedDynProduct?.name || dynLink.productName || dynLink.code,
+              floorZone: SHOWROOM_FLOOR_ZONES[0],
+              unitNumber: 1,
+              status: 'found',
+            });
+            setManualCode('');
+            setScanResult(null);
             if (onOpenProduct) {
               onOpenProduct(dynLink.productId, matchedDynProduct);
-              return;
+            } else {
+              window.location.assign(`/product/${encodeURIComponent(dynLink.productId)}`);
             }
+            return;
           }
         } catch {
           // fall through to standard showroom QR lookup

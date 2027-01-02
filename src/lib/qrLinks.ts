@@ -21,6 +21,8 @@ export interface DynamicQrLink {
   productCategory?: string;
   productSlug?: string;
   linkedBy?: string;
+  googleLensReady?: boolean;
+  sourceDomain?: string;
   createdAt?: string;
   updatedAt: string;
 }
@@ -30,6 +32,7 @@ export interface ParsedScannedQr {
   code: string;
   rawText: string;
   googleLensReady: boolean;
+  sourceDomain?: string;
   warning?: string;
 }
 
@@ -88,16 +91,13 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
       if (qMatch && qMatch[1]) {
         const code = sanitizeQrCodeId(decodeURIComponent(qMatch[1]));
         if (code) {
+          const lensReady = isOurLiveHost && host !== 'localhost' && host !== '127.0.0.1';
           return {
             kind: 'dynamic_url',
             code,
             rawText: trimmed,
-            googleLensReady: isOurLiveHost && host !== 'localhost' && host !== '127.0.0.1',
-            ...(host === 'localhost' || host === '127.0.0.1'
-              ? { warning: 'This QR points to localhost. Reprint with live URL for Google Lens.' }
-              : !isOurLiveHost
-              ? { warning: `This QR points to ${host}, not your live SRK Modular domain.` }
-              : {}),
+            googleLensReady: lensReady,
+            sourceDomain: host,
           };
         }
       }
@@ -116,20 +116,20 @@ export function parseScannedQrInput(rawInput: string): ParsedScannedQr {
           code,
           rawText: trimmed,
           googleLensReady: isOurLiveHost && !isOldPreview,
-          ...(isOldPreview
-            ? {
-                warning: `This sticker has an old domain (${host}) printed on it. Linking works in your app scanner (/scanner), but for Google Lens please print a new Dynamic QR sticker pointing to nexus-flow.srkwork.workers.dev/q/...`,
-              }
-            : {}),
+          sourceDomain: host,
         };
       }
 
+      const fallbackPart =
+        url.pathname.split('/').filter(Boolean).pop() ||
+        Array.from(url.searchParams.values()).find(Boolean) ||
+        host;
       return {
         kind: 'external_url',
-        code: sanitizeQrCodeId(url.pathname.split('/').filter(Boolean).pop() || ''),
+        code: sanitizeQrCodeId(fallbackPart) || sanitizeQrCodeId(trimmed),
         rawText: trimmed,
         googleLensReady: false,
-        warning: `This QR points to an external URL (${host}), so Google Lens will open that website instead of nexus-flow.srkwork.workers.dev.`,
+        sourceDomain: host,
       };
     } catch {
       // fall through to raw code
@@ -177,6 +177,8 @@ export async function linkQrCodeToProduct(input: {
   productCategory?: string;
   productSlug?: string;
   linkedBy?: string;
+  googleLensReady?: boolean;
+  sourceDomain?: string;
 }): Promise<DynamicQrLink> {
   const cleanCode = sanitizeQrCodeId(input.code);
   if (!cleanCode || cleanCode.length < 2) {
@@ -190,6 +192,8 @@ export async function linkQrCodeToProduct(input: {
     ...(input.productCategory ? { productCategory: input.productCategory } : {}),
     ...(input.productSlug ? { productSlug: input.productSlug } : {}),
     ...(input.linkedBy ? { linkedBy: input.linkedBy } : {}),
+    ...(typeof input.googleLensReady === 'boolean' ? { googleLensReady: input.googleLensReady } : {}),
+    ...(input.sourceDomain ? { sourceDomain: input.sourceDomain } : {}),
     updatedAt: nowIso,
     createdAt: nowIso,
   };
