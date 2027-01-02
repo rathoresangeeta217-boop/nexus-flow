@@ -1,5 +1,6 @@
-const CACHE_NAME = 'srk-pages-v1';
+const CACHE_NAME = 'srk-scanner-pwa-v2';
 const STATIC_ASSETS = [
+  '/manifest.webmanifest',
   '/logo.png',
   '/apple-touch-icon.png',
   '/scanner-icon.svg',
@@ -49,7 +50,9 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(request))
+        .catch(() =>
+          caches.match(request).then((cached) => cached || caches.match('/scan') || caches.match('/'))
+        )
     );
     return;
   }

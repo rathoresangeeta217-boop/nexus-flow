@@ -186,17 +186,23 @@ export function ScannerOnlyApp({
     };
   }, []);
 
-  // Subscribe to showroom stock, QR units, and catalog products (fast local + live sync)
+  // Subscribe to public catalog products (works with ZERO login!).
+  // Only subscribe to staff-only showroom stock/units when signed in as staff.
   useEffect(() => {
+    const unsubProducts = subscribeToProducts(setCatalogProducts);
+    if (!profile) {
+      return () => {
+        unsubProducts();
+      };
+    }
     const unsubStock = subscribeToShowroomStock(setStockItems);
     const unsubUnits = subscribeToShowroomQrUnits(setQrUnits);
-    const unsubProducts = subscribeToProducts(setCatalogProducts);
     return () => {
       unsubStock();
       unsubUnits();
       unsubProducts();
     };
-  }, []);
+  }, [profile]);
 
   // Persist session scans & actor name
   useEffect(() => {
@@ -450,8 +456,8 @@ export function ScannerOnlyApp({
         catalogMatch?.meta?.productId ||
         '';
 
-      // 3. Only query Firestore if no productId was embedded in the QR or cached locally
-      if (!targetProductToken) {
+      // 3. Only query staff Firestore showroom tables if signed in and no productId was embedded/linked
+      if (!targetProductToken && profile) {
         setIsLookingUp(true);
         try {
           const remote = await fetchShowroomQrFullDetails(trimmed, {
@@ -513,7 +519,22 @@ export function ScannerOnlyApp({
         return;
       }
 
-      // 5. Fallback for non-catalog manual showroom stock items -> Showroom QR Detail Page
+      // 5. If not linked yet and viewer is not signed in as staff -> clean "Not Linked" card with Scan Next
+      if (!profile) {
+        setScanResult({
+          status: 'not_found',
+          rawCode: trimmed,
+          normalizedCode: normalized,
+          unit: null,
+          stockItem: null,
+          catalogProduct: null,
+          errorMessage:
+            'This QR sticker is not linked to a product yet. Link it from the product page (Add QR Code) and scan again.',
+        });
+        return;
+      }
+
+      // 6. Fallback for signed-in staff on non-catalog manual showroom stock items -> Showroom QR Detail Page
       if (typeof window !== 'undefined') {
         try {
           const nextUrl = `/scan?qr=${encodeURIComponent(normalized)}`;
@@ -534,6 +555,7 @@ export function ScannerOnlyApp({
       catalogProducts,
       currentWeekKey,
       pushSessionLog,
+      profile,
       onOpenProduct,
     ]
   );
@@ -1090,25 +1112,20 @@ export function ScannerOnlyApp({
               {soundEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5 text-slate-500" />}
             </button>
 
-            {!isInstalled && isInstallable && (
+            {!isInstalled && (
               <button
                 type="button"
-                onClick={() => void install()}
+                onClick={() => {
+                  if (isInstallable) {
+                    void install();
+                  } else {
+                    setShowIOSGuide(true);
+                  }
+                }}
                 className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer touch-manipulation"
               >
                 <Download className="w-4 h-4" />
-                Install
-              </button>
-            )}
-
-            {!isInstalled && !isInstallable && isIOS && (
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(true)}
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-700 text-slate-200 hover:bg-slate-800 active:scale-95 text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer touch-manipulation"
-              >
-                <Download className="w-4 h-4" />
-                Install
+                Install App
               </button>
             )}
           </div>
@@ -1754,7 +1771,7 @@ export function ScannerOnlyApp({
         </div>
       </nav>
 
-      {/* iOS Add to Home Screen Bottom Sheet */}
+      {/* Install App Guide Bottom Sheet (iOS Safari + Android Chrome fallback) */}
       {showIOSGuide && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
@@ -1766,7 +1783,7 @@ export function ScannerOnlyApp({
           >
             <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Install SRK Scanner</h3>
+              <h3 className="text-base font-bold text-white">Install SRK Scanner App</h3>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
@@ -1776,17 +1793,34 @@ export function ScannerOnlyApp({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <ol className="space-y-2.5 text-sm text-slate-300 list-decimal list-inside leading-relaxed">
-              <li>
-                Tap the <strong className="text-white">Share</strong> button at the bottom of Safari.
-              </li>
-              <li>
-                Scroll down and tap <strong className="text-white">Add to Home Screen</strong>.
-              </li>
-              <li>
-                Tap <strong className="text-white">Add</strong> to open SRK Scanner full-screen.
-              </li>
-            </ol>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Install as a standalone app on your phone Home Screen — opens straight into the camera scanner with no login required.
+            </p>
+            {isIOS ? (
+              <ol className="space-y-2.5 text-sm text-slate-300 list-decimal list-inside leading-relaxed">
+                <li>
+                  Tap the <strong className="text-white">Share</strong> button at the bottom of Safari.
+                </li>
+                <li>
+                  Scroll down and tap <strong className="text-white">Add to Home Screen</strong>.
+                </li>
+                <li>
+                  Tap <strong className="text-white">Add</strong> — tap the <strong className="text-white">SRK Scan</strong> icon anytime to scan immediately.
+                </li>
+              </ol>
+            ) : (
+              <ol className="space-y-2.5 text-sm text-slate-300 list-decimal list-inside leading-relaxed">
+                <li>
+                  Tap the <strong className="text-white">⋮ menu</strong> at the top-right corner of Chrome.
+                </li>
+                <li>
+                  Tap <strong className="text-white">Install app</strong> (or <strong className="text-white">Add to Home screen</strong>).
+                </li>
+                <li>
+                  Tap <strong className="text-white">Install</strong> — the <strong className="text-white">SRK Scan</strong> app icon will appear on your Home Screen ready to scan with no login.
+                </li>
+              </ol>
+            )}
             <button
               type="button"
               onClick={() => setShowIOSGuide(false)}
